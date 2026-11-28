@@ -881,7 +881,8 @@ Each one, with the reason it exists:
   `.update/old` and the new ones in (undone if any move fails, or if the new
   launcher cannot be started). `.update/swap.txt` journals the swap (phase
   out / in / undo, the staged folder, the release's own entries; flushed to
-  disk before each phase), so a launcher started after a crash mid-swap
+  disk and put in place with one rename (swap.tmp, then swap.txt) before
+  each phase; undo only starts once "undo" is written), so a launcher started after a crash mid-swap
   finishes it or puts the old files back before it reads release.json, and
   keeps the journal until every move has worked. It leaves an
   `update-rebuild` marker in the player's folder and starts the new
