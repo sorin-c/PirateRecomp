@@ -879,9 +879,11 @@ Each one, with the reason it exists:
   matches the digest GitHub lists, and unpacks it there (paths outside the
   folder refused). The launcher then moves the release's files to
   `.update/old` and the new ones in (undone if any move fails, or if the new
-  launcher cannot be started; `.update/swap.txt` journals the swap, so a
-  launcher started after a crash mid-swap puts the old files back or
-  finishes moving the new ones in before it reads release.json), leaves an
+  launcher cannot be started). `.update/swap.txt` journals the swap (phase
+  out / in / undo, the staged folder, the release's own entries; flushed to
+  disk before each phase), so a launcher started after a crash mid-swap
+  finishes it or puts the old files back before it reads release.json, and
+  keeps the journal until every move has worked. It leaves an
   `update-rebuild` marker in the player's folder and starts the new
   launcher, which rebuilds the game from the remembered disc (the builder's
   carry_saves keeps the saves; pirates.ini is in the player's folder). The
