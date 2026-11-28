@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 25ae448..b9970da 100644
+index 25ae448..8c948c0 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -20,17 +20,24 @@
@@ -79,7 +79,7 @@ index 25ae448..b9970da 100644
      if (!release_user_dir(g_title_id, g_user_dir, sizeof g_user_dir)) {
          g_rel = REL_SETUP;
          snprintf(g_rel_error, sizeof g_rel_error,
-@@ -836,1519 +855,2910 @@ static void release_init(void)
+@@ -836,1519 +855,2924 @@ static void release_init(void)
  #endif
  }
  
@@ -994,7 +994,12 @@ index 25ae448..b9970da 100644
 +    if (!m)
 +        return 0;
 +    w = WaitForSingleObject(m, 10000);
-+    return w == WAIT_OBJECT_0 || w == WAIT_ABANDONED;   /* the handle stays open */
++    if (w != WAIT_OBJECT_0 && w != WAIT_ABANDONED)
++        return 0;
++    /* The handle stays open. The builders this launcher starts may run
++     * update-check and update-fetch (tools/builder/src/update.rs). */
++    SetEnvironmentVariableA("XBOXRECOMP_UPDATE_LOCK_HELD", "1");
++    return 1;
  #else
 -    /* The file holds more than the switch: how far the camera is widened
 -     * and which register its projection is in. Neither is asked for here --
@@ -1020,8 +1025,11 @@ index 25ae448..b9970da 100644
          return 0;
 -    return recomp_settings_write(path, &g_settings);
 +    for (i = 0; i < 100; i++) {
-+        if (flock(fd, LOCK_EX | LOCK_NB) == 0)
-+            return 1;                       /* fd stays open */
++        if (flock(fd, LOCK_EX | LOCK_NB) == 0) {
++            /* fd stays open; as on Windows, for the builders. */
++            setenv("XBOXRECOMP_UPDATE_LOCK_HELD", "1", 1);
++            return 1;
++        }
 +        usleep(100000);
 +    }
 +    close(fd);
@@ -1040,23 +1048,27 @@ index 25ae448..b9970da 100644
 -    if (g_release) {
 -        snprintf(exe, sizeof exe, "%s/%s", g_user_dir, g_release_exe);
 -        return lhost_launch(exe, g_user_dir);
-+    if (!upd_lock()) {
-+        /* Another launcher of this release is open: it does the updating. */
-+        g_upd_blocked = 1;
-+        return;
-     }
+-    }
 -
 -    /* Beside this executable, whatever the working directory is: a
 -     * shortcut on a desktop must work as well as a double-click. */
 -    if (!host_exe_path(dir, sizeof dir))
 -        dir[0] = '\0';
 -    host_path_dirname(dir);
--#ifdef _WIN32
++    /* Inherited from the launcher that started this one (a swap): not ours. */
+ #ifdef _WIN32
 -    snprintf(exe, sizeof exe, "%s\\%s", dir, LAUNCHER_GAME_EXE);
--#else
++    SetEnvironmentVariableA("XBOXRECOMP_UPDATE_LOCK_HELD", NULL);
+ #else
 -    snprintf(exe, sizeof exe, "%s/%s", dir, LAUNCHER_GAME_EXE);
--#endif
++    unsetenv("XBOXRECOMP_UPDATE_LOCK_HELD");
+ #endif
 -    return lhost_launch(exe, dir);
++    if (!upd_lock()) {
++        /* Another launcher of this release is open: it does the updating. */
++        g_upd_blocked = 1;
++        return;
++    }
 +    if (upd_recover_run())
 +        return;
 +    /* Left as it is: the journal and the files aside stay for the next
@@ -1127,6 +1139,7 @@ index 25ae448..b9970da 100644
  {
 -    const int16_t dead = 16000;
 -    return v > dead ? 1 : (v < -dead ? -1 : 0);
+-}
 +    if (g_upd_job != UPD_IDLE) {
 +        upd_tick();
 +        return;
@@ -1134,17 +1147,23 @@ index 25ae448..b9970da 100644
 +    if (!g_upd_checked_now && g_upd_on_start && upd_available() &&
 +        (g_rel == REL_READY || g_rel == REL_SETUP)) {
 +        const char *off = getenv("RECOMP_LAUNCHER_NO_UPDATE_CHECK");
-+
+ 
+-/* Fills dx/dy/accept/cancel/tab with edges: each is non-zero for one
+- * frame per press, or repeatedly while a direction is held. */
+-static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
+-{
+-    RecompPadState st;
+-    uint64_t now = lhost_ticks();
+-    uint16_t b;
+-    int x, y, i, connected = 0;
 +        if (off && *off && strcmp(off, "0") != 0)
 +            g_upd_checked_now = 1;
 +        else
 +            upd_start_check();
 +    }
- }
++}
  
--/* Fills dx/dy/accept/cancel/tab with edges: each is non-zero for one
-- * frame per press, or repeatedly while a direction is held. */
--static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
+-    *dx = *dy = *accept = *cancel = *tab = 0;
 +/* The name and id out of the game's own XBE, so the launcher says what it
 + * launches without being told at build time -- and, more to the point, so
 + * it writes the settings file the game will read, which is named after the
@@ -1162,13 +1181,7 @@ index 25ae448..b9970da 100644
 + * XBE read is the one the game boots (LAUNCHER_GAME_XBE): a disc whose
 + * default.xbe only picks a language has the title's id there but no name. */
 +static int read_cert(const char *xbe)
- {
--    RecompPadState st;
--    uint64_t now = lhost_ticks();
--    uint16_t b;
--    int x, y, i, connected = 0;
--
--    *dx = *dy = *accept = *cancel = *tab = 0;
++{
 +    FILE *f = fopen(xbe, "rb");
 +    unsigned char head[0x200], cert[0xA4];
 +    uint32_t cert_va, base_va, off;
@@ -1238,27 +1251,38 @@ index 25ae448..b9970da 100644
  }
  
 -/* ----------------------------------------------------------------- state */
-+static void read_title(void)
-+{
-+    const char *env = getenv("RECOMP_GAME_DIR");
-+    char dir[LAUNCHER_PATH], xbe[LAUNCHER_PATH + 64], app[LAUNCHER_PATH];
- 
+-
 -typedef enum { TAB_VIDEO, TAB_INPUT, TAB_LINK, TAB_ABOUT, TAB_COUNT } Tab;
 -static const char *const k_tab_names[TAB_COUNT] = { "VIDEO", "INPUT", "SYSTEM LINK", "ABOUT" };
-+    /* A release's game is the one its builder made; until there is one, the
-+     * name and id are release.json's. */
-+    if (g_release) {
-+        snprintf(xbe, sizeof xbe, "%s/game/" LAUNCHER_GAME_XBE, g_user_dir);
-+        read_cert(xbe);
-+        return;
-+    }
- 
+-
 -static Tab    g_tab;
 -static Tab    g_tab_from;
 -static double g_tab_t = 1.0;
 -static int    g_rows_on_tab;
 -static double g_pulse;
 -static int    g_pad_seen;
+-
+-/* The list of settings rows on this tab, or NULL for a tab without one. */
+-static Row *tab_rows(int *count)
++static void read_title(void)
+ {
+-    if (g_tab == TAB_VIDEO) {
+-        *count = g_video_count;
+-        return g_video_rows;
++    const char *env = getenv("RECOMP_GAME_DIR");
++    char dir[LAUNCHER_PATH], xbe[LAUNCHER_PATH + 64], app[LAUNCHER_PATH];
++
++    /* A release's game is the one its builder made; until there is one, the
++     * name and id are release.json's. */
++    if (g_release) {
++        snprintf(xbe, sizeof xbe, "%s/game/" LAUNCHER_GAME_XBE, g_user_dir);
++        read_cert(xbe);
++        return;
+     }
+-    if (g_tab == TAB_LINK) {
+-        *count = g_link_count;
+-        return g_link_rows;
++
 +    /* Set means only this, as it does for the game: finding the XBE
 +     * somewhere else would name a settings file for a different copy.
 +     * Forward slashes throughout, which Windows takes as well. */
@@ -1266,14 +1290,12 @@ index 25ae448..b9970da 100644
 +        snprintf(xbe, sizeof xbe, "%s/" LAUNCHER_GAME_XBE, env);
 +        read_cert(xbe);
 +        return;
-+    }
+     }
+-    *count = 0;
+-    return NULL;
+-}
  
--/* The list of settings rows on this tab, or NULL for a tab without one. */
--static Row *tab_rows(int *count)
--{
--    if (g_tab == TAB_VIDEO) {
--        *count = g_video_count;
--        return g_video_rows;
+-/* ---- the System Link tab's addresses ---- */
 +    if (host_app_bundle_dir(app, sizeof app)) {
 +        snprintf(dir, sizeof dir, "%s", app);
 +        host_path_dirname(dir);
@@ -1283,15 +1305,31 @@ index 25ae448..b9970da 100644
 +        snprintf(xbe, sizeof xbe, "%s/Contents/Resources/game/" LAUNCHER_GAME_XBE, app);
 +        if (read_cert(xbe))
 +            return;
-     }
--    if (g_tab == TAB_LINK) {
--        *count = g_link_count;
--        return g_link_rows;
-+
++    }
+ 
+-static void probe_thread(void)
+-{
+-    net_upnp_probe(&g_probe);
+-    lhost_publish(&g_probe_state, 2);
+-}
 +    if (!host_exe_path(dir, sizeof dir))
 +        return;
 +    host_path_dirname(dir);
-+
+ 
+-/* While the tab is showing: this PC's address, once, and -- for a host that
+- * lets the router be asked -- the router's internet address, asked once on a
+- * thread of its own, since a router that does not answer takes two seconds
+- * to say so. Nothing is opened from here; the game does that while it hosts. */
+-static void link_tab_tick(void)
+-{
+-    if (!g_lan_addr[0] && !net_local_address(g_lan_addr, sizeof g_lan_addr))
+-        snprintf(g_lan_addr, sizeof g_lan_addr, "?");
+-    /* Only this thread moves it off 0, so asking and starting are one. */
+-    if (g_link_mode == LINK_HOST && g_settings.syslink_upnp &&
+-        lhost_read(&g_probe_state) == 0) {
+-        lhost_publish(&g_probe_state, 1);
+-        if (!lhost_thread(probe_thread))
+-            lhost_publish(&g_probe_state, 0);
 +    snprintf(xbe, sizeof xbe, "%s/game/" LAUNCHER_GAME_XBE, dir);
 +    if (read_cert(xbe))
 +        return;
@@ -1303,15 +1341,22 @@ index 25ae448..b9970da 100644
 +        snprintf(xbe, sizeof xbe, "%s/%s/" LAUNCHER_GAME_XBE, dir, &LAUNCHER_GAME_DIR[3]);
 +        read_cert(xbe);
      }
--    *count = 0;
--    return NULL;
 +#endif
  }
  
--/* ---- the System Link tab's addresses ---- */
+-/* What a host tells its friends: the internet address when the router gave
+- * one, else this PC's address on its own network. */
+-static void link_share_address(char *out, size_t n)
+-{
+-    if (g_settings.syslink_upnp && lhost_read(&g_probe_state) == 2 &&
+-        g_probe.state == NET_UPNP_FOUND)
+-        snprintf(out, n, "%s:%d", g_probe.external, link_port());
+-    else
+-        snprintf(out, n, "%s:%d", g_lan_addr, link_port());
+-}
 +/* ------------------------------------------------------------- capture */
  
--static void probe_thread(void)
+-static void copy_text(const char *s)
 +/* What is pressed right now, as a source string, or NULL. Reads the pad
 + * and the keyboard together: which one a person reaches for is the
 + * answer to "what do you want this to be", and asking them to say first
@@ -1321,8 +1366,8 @@ index 25ae448..b9970da 100644
 + * what the file binds and what a person means when they push one. */
 +static const char *capture_pad(int pad_index)
  {
--    net_upnp_probe(&g_probe);
--    lhost_publish(&g_probe_state, 2);
+-    if (lhost_copy(s))
+-        g_copied_until = lhost_ticks() + 1500;
 -}
 +    static char out[BIND_SOURCE_LEN];
 +    RecompPadState st;
@@ -1343,34 +1388,24 @@ index 25ae448..b9970da 100644
 +    const int16_t push = 22000;           /* well past any resting stick */
 +    int i;
  
--/* While the tab is showing: this PC's address, once, and -- for a host that
-- * lets the router be asked -- the router's internet address, asked once on a
-- * thread of its own, since a router that does not answer takes two seconds
-- * to say so. Nothing is opened from here; the game does that while it hosts. */
--static void link_tab_tick(void)
+-/* After the mode row moved: the list is a different length now. */
+-static void link_rows_changed(void)
 -{
--    if (!g_lan_addr[0] && !net_local_address(g_lan_addr, sizeof g_lan_addr))
--        snprintf(g_lan_addr, sizeof g_lan_addr, "?");
--    /* Only this thread moves it off 0, so asking and starting are one. */
--    if (g_link_mode == LINK_HOST && g_settings.syslink_upnp &&
--        lhost_read(&g_probe_state) == 0) {
--        lhost_publish(&g_probe_state, 1);
--        if (!lhost_thread(probe_thread))
--            lhost_publish(&g_probe_state, 0);
--    }
+-    build_link_rows();
+-    if (g_sel >= g_link_count)
+-        g_sel = g_link_count - 1;
 -}
 +    if (!recomp_pad_read(pad_index, &st))
 +        return NULL;
  
--/* What a host tells its friends: the internet address when the router gave
-- * one, else this PC's address on its own network. */
--static void link_share_address(char *out, size_t n)
+-static ThemeRect tab_rect(int i)
 -{
--    if (g_settings.syslink_upnp && lhost_read(&g_probe_state) == 2 &&
--        g_probe.state == NET_UPNP_FOUND)
--        snprintf(out, n, "%s:%d", g_probe.external, link_port());
--    else
--        snprintf(out, n, "%s:%d", g_lan_addr, link_port());
+-    ThemeRect r;
+-    r.w = 130;
+-    r.h = 40;
+-    r.x = 60 + i * (r.w + 14);
+-    r.y = 92;
+-    return r;
 -}
 +    for (i = 0; k_buttons[i].name; i++)
 +        if (st.buttons & k_buttons[i].mask) {
@@ -1380,10 +1415,14 @@ index 25ae448..b9970da 100644
 +    if (st.left_trigger > 160)  { snprintf(out, sizeof out, "pad:lt"); return out; }
 +    if (st.right_trigger > 160) { snprintf(out, sizeof out, "pad:rt"); return out; }
  
--static void copy_text(const char *s)
+-static ThemeRect row_rect(int i)
 -{
--    if (lhost_copy(s))
--        g_copied_until = lhost_ticks() + 1500;
+-    ThemeRect r;
+-    r.x = 60;
+-    r.y = 168 + i * 62;
+-    r.w = g_cw - 120;
+-    r.h = 52;
+-    return r;
 +    if (st.lx >  push) { snprintf(out, sizeof out, "pad:lx+"); return out; }
 +    if (st.lx < -push) { snprintf(out, sizeof out, "pad:lx-"); return out; }
 +    if (st.ly >  push) { snprintf(out, sizeof out, "pad:ly+"); return out; }
@@ -1395,12 +1434,18 @@ index 25ae448..b9970da 100644
 +    return NULL;
  }
  
--/* After the mode row moved: the list is a different length now. */
--static void link_rows_changed(void)
+-/* Where a row's arrows are drawn: theme_arrows puts the left one at this
+- * box's left edge and the right one at its right edge. Drawing and clicking
+- * both come from here -- the click test once kept its own numbers, which
+- * put the drawn left arrow inside its "right" zone, so clicking it moved a
+- * setting the wrong way. */
+-static ThemeRect arrows_rect(ThemeRect row)
 -{
--    build_link_rows();
--    if (g_sel >= g_link_count)
--        g_sel = g_link_count - 1;
+-    ThemeRect a = row;
+-
+-    a.x = row.x + row.w - 46;
+-    a.w = 30;
+-    return a;
 -}
 +/* The key names the runtime knows by name; everything else is a letter
 + * or a digit and spells itself. Escape is not offered: it is how a
@@ -1414,41 +1459,23 @@ index 25ae448..b9970da 100644
 +    { 0, NULL }
 +};
  
--static ThemeRect tab_rect(int i)
+-/* Which arrow a click at mx on this row means: -1 the left, +1 the right,
+- * 0 neither. Each target is half the arrows' box, stretched outward -- the
+- * left back to where the value column ends, the right out to the row's
+- * edge -- so a 7-pixel triangle is not all there is to hit. */
+-static int hit_arrow(ThemeRect row, int mx)
 +static const char *capture_key(void)
  {
--    ThemeRect r;
--    r.w = 130;
--    r.h = 40;
--    r.x = 60 + i * (r.w + 14);
--    r.y = 92;
--    return r;
--}
+-    ThemeRect a = arrows_rect(row);
+-    int mid = a.x + a.w / 2;
 +    static char out[BIND_SOURCE_LEN];
 +    int i, vk;
  
--static ThemeRect row_rect(int i)
--{
--    ThemeRect r;
--    r.x = 60;
--    r.y = 168 + i * 62;
--    r.w = g_cw - 120;
--    r.h = 52;
--    return r;
--}
--
--/* Where a row's arrows are drawn: theme_arrows puts the left one at this
-- * box's left edge and the right one at its right edge. Drawing and clicking
-- * both come from here -- the click test once kept its own numbers, which
-- * put the drawn left arrow inside its "right" zone, so clicking it moved a
-- * setting the wrong way. */
--static ThemeRect arrows_rect(ThemeRect row)
--{
--    ThemeRect a = row;
--
--    a.x = row.x + row.w - 46;
--    a.w = 30;
--    return a;
+-    if (mx >= row.x + row.w - 60 && mx < mid)
+-        return -1;
+-    if (mx >= mid && mx < row.x + row.w)
+-        return 1;
+-    return 0;
 +    for (i = 0; k_named_keys[i].name; i++)
 +        if (lhost_key_held(k_named_keys[i].key)) {
 +            snprintf(out, sizeof out, "key:%s", k_named_keys[i].name);
@@ -1467,22 +1494,16 @@ index 25ae448..b9970da 100644
 +    return NULL;
  }
  
--/* Which arrow a click at mx on this row means: -1 the left, +1 the right,
-- * 0 neither. Each target is half the arrows' box, stretched outward -- the
-- * left back to where the value column ends, the right out to the row's
-- * edge -- so a 7-pixel triangle is not all there is to hit. */
--static int hit_arrow(ThemeRect row, int mx)
+-static void set_tab(Tab t)
 +/* The name a "mouse:" source gives each LMOUSE_* button. */
 +static const char *mouse_source(int button)
  {
--    ThemeRect a = arrows_rect(row);
--    int mid = a.x + a.w / 2;
--
--    if (mx >= row.x + row.w - 60 && mx < mid)
--        return -1;
--    if (mx >= mid && mx < row.x + row.w)
--        return 1;
--    return 0;
+-    if (t == g_tab)
+-        return;
+-    g_tab_from = g_tab;
+-    g_tab = t;
+-    g_tab_t = 0.0;
+-    g_sel = 0;
 +    switch (button) {
 +    case LMOUSE_LEFT:   return "mouse:left";
 +    case LMOUSE_RIGHT:  return "mouse:right";
@@ -1493,47 +1514,34 @@ index 25ae448..b9970da 100644
 +    }
  }
  
--static void set_tab(Tab t)
+-static void rows_for_tab(void)
 +/* The control the selected row binds, or -1 on a head row. */
 +static int capture_control(void)
  {
--    if (t == g_tab)
--        return;
--    g_tab_from = g_tab;
--    g_tab = t;
--    g_tab_t = 0.0;
--    g_sel = 0;
--}
-+    int k = g_bind_top + g_sel - BIND_HEAD_ROWS;
- 
--static void rows_for_tab(void)
--{
 -    g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
 -                  : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
 -                  : (g_tab == TAB_LINK)  ? g_link_count : 0;
 -    if (g_sel >= g_rows_on_tab)
 -        g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
-+    return (k >= 0 && k < BIND_CONTROLS) ? k : -1;
- }
+-}
++    int k = g_bind_top + g_sel - BIND_HEAD_ROWS;
  
 -static void do_play(void)
-+/* Nothing at all held. Entering the capture with A still down would
-+ * otherwise bind A to whatever the person was trying to rebind. */
-+static int everything_released(int pad_index)
- {
+-{
 -    settings_save();
 -    bindings_save();
 -    if (launch_game())
 -        lhost_close();
-+    return capture_pad(pad_index) == NULL && capture_key() == NULL &&
-+           !lhost_key_held(LKEY_ESCAPE);
++    return (k >= 0 && k < BIND_CONTROLS) ? k : -1;
  }
  
 -/* The input list is longer than the screen, so moving off either end
 - * scrolls it rather than wrapping: a list that wraps from "A" to "right
 - * stick press" is a list nobody can walk down. */
 -static void input_move(int dy)
-+static void capture_tick(void)
++/* Nothing at all held. Entering the capture with A still down would
++ * otherwise bind A to whatever the person was trying to rebind. */
++static int everything_released(int pad_index)
  {
 -    int k = g_bind_top + g_sel + dy;
 -
@@ -1544,19 +1552,23 @@ index 25ae448..b9970da 100644
 -    else if (k >= g_bind_top + BIND_ROWS_VISIBLE)
 -        g_bind_top = k - BIND_ROWS_VISIBLE + 1;
 -    g_sel = k - g_bind_top;
--}
--
++    return capture_pad(pad_index) == NULL && capture_key() == NULL &&
++           !lhost_key_held(LKEY_ESCAPE);
+ }
+ 
 -static void setup_nav(int dx, int dy, int accept, int cancel);
 -static int  sea_footer_click(int mx, int my);
 -static ThemeRect sea_ok_rect(void);
+-
+-static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
++static void capture_tick(void)
+ {
+-    if (g_release && g_rel != REL_READY) {
+-        setup_nav(dx, dy, accept, cancel);
 +    const BindPort *bp = &g_bind.port[g_bind_port];
 +    int pad = bp->device == BIND_DEV_PAD ? bp->pad : 0;
 +    const char *got;
- 
--static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
--{
--    if (g_release && g_rel != REL_READY) {
--        setup_nav(dx, dy, accept, cancel);
++
 +    if (!g_capture_armed) {
 +        g_capture_armed = everything_released(pad);
          return;
@@ -4189,7 +4201,7 @@ index 25ae448..b9970da 100644
  
      theme_hdash(here, last, cy, 2, THEME_ROUTE);
      if (here > first) {
-@@ -2356,7 +3766,7 @@ static void sea_route(int top)
+@@ -2356,7 +3780,7 @@ static void sea_route(int top)
  
          theme_fill(sailed, 0, THEME_BRASS_MID, 1.0);
      }
@@ -4198,7 +4210,7 @@ index 25ae448..b9970da 100644
          double cx = x0 + col * (i + 0.5);
          ThemeRect r;
          int done = i < step, now_on = i == step;
-@@ -2374,35 +3784,46 @@ static void sea_route(int top)
+@@ -2374,35 +3798,46 @@ static void sea_route(int top)
              theme_disc(cx, cy + 1, 6.5, THEME_NAVY, 1.0);
          }
          r.x = (int)(x0 + col * i); r.w = (int)col; r.y = cy + 18; r.h = 20;
@@ -4257,7 +4269,7 @@ index 25ae448..b9970da 100644
      theme_set_serif(0);
      sea_ornament(254);
  
-@@ -2410,99 +3831,85 @@ static void sea_building(void)
+@@ -2410,99 +3845,85 @@ static void sea_building(void)
      theme_bar(b, g_build_progress, g_pulse * 2.0);
      snprintf(t, sizeof t, "%d%%", (int)(g_build_progress * 100.0 + 0.5));
      text_shadowed(b, t, 12, 700, THEME_CREAM, THEME_CENTRE);
@@ -4421,7 +4433,7 @@ index 25ae448..b9970da 100644
  }
  
  static void draw(void)
-@@ -2510,30 +3917,34 @@ static void draw(void)
+@@ -2510,30 +3931,34 @@ static void draw(void)
      ThemeRect r;
      int i;
  
@@ -4472,7 +4484,7 @@ index 25ae448..b9970da 100644
              draw_building();
          else if (g_rel == REL_DONE)
              draw_done();
-@@ -2542,11 +3953,11 @@ static void draw(void)
+@@ -2542,11 +3967,11 @@ static void draw(void)
          return;
      }
  
@@ -4486,7 +4498,7 @@ index 25ae448..b9970da 100644
      }
      {
          ThemeRect a = tab_rect(g_tab_from), b = tab_rect(g_tab);
-@@ -2555,7 +3966,11 @@ static void draw(void)
+@@ -2555,7 +3980,11 @@ static void draw(void)
          theme_tab_underline(a, b, g_tab_t);
      }
  
@@ -4499,7 +4511,7 @@ index 25ae448..b9970da 100644
          draw_rows(g_video_rows, g_video_count, 0);
      } else if (g_tab == TAB_LINK) {
          draw_link();
-@@ -2758,6 +4173,17 @@ static void draw(void)
+@@ -2758,6 +4187,17 @@ static void draw(void)
              "A native build of an Xbox game, not an emulator. Settings "
              "chosen here are written to a file the game reads when it starts.",
              11, THEME_TEXT_DIM);
@@ -4517,7 +4529,7 @@ index 25ae448..b9970da 100644
      }
  
      /* The footer says how to drive it, and changes with what is plugged in. */
-@@ -2830,7 +4256,40 @@ void launcher_init(void)
+@@ -2830,7 +4270,40 @@ void launcher_init(void)
      settings_load();
      bindings_load();
      build_rows();
@@ -4558,7 +4570,7 @@ index 25ae448..b9970da 100644
      /* RECOMP_LAUNCHER_BUILD=<image or folder>: build from it straight away,
       * for a front end that already knows where the disc is, and for a
       * script checking the whole path. */
-@@ -2914,11 +4373,41 @@ void launcher_click(int mx, int my)
+@@ -2914,11 +4387,41 @@ void launcher_click(int mx, int my)
          setup_click(mx, my);
          return;
      }
@@ -4602,7 +4614,7 @@ index 25ae448..b9970da 100644
      }
      if (g_tab == TAB_INPUT) {
          int j;
-@@ -2977,7 +4466,21 @@ void launcher_click(int mx, int my)
+@@ -2977,7 +4480,21 @@ void launcher_click(int mx, int my)
  
  void launcher_hover(int mx, int my)
  {
@@ -4625,7 +4637,7 @@ index 25ae448..b9970da 100644
  
      /* The highlight follows the mouse on both lists -- but not away from
       * a row waiting for the key to bind to it. */
-@@ -2995,6 +4498,17 @@ void launcher_wheel(int rows, int mx, int my)
+@@ -2995,6 +4512,17 @@ void launcher_wheel(int rows, int mx, int my)
  {
      int last = BIND_TOTAL_ROWS - BIND_ROWS_VISIBLE, top, k;
  
@@ -4643,7 +4655,7 @@ index 25ae448..b9970da 100644
      if (!rows || g_tab != TAB_INPUT || g_capturing)
          return;
      if (last < 0)
-@@ -3024,6 +4538,8 @@ void launcher_tick(void)
+@@ -3024,6 +4552,8 @@ void launcher_tick(void)
          link_tab_tick();
      if (g_rel == REL_BUILDING)
          release_tick();
@@ -5020,18 +5032,19 @@ index 1bf53fd..47192f4 100644
  [profile.release]
  opt-level = 3
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index 5e335fe..970f0d5 100644
+index 5e335fe..51f6f59 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -4,6 +4,7 @@
+@@ -4,6 +4,8 @@
  //!     xboxrecomp-build build  [--source <iso or folder>] [--release <dir>]
  //!     xboxrecomp-build relink --source <iso or folder> [--release <dir>]
  //!     xboxrecomp-build status [--release <dir>]
-+//!     xboxrecomp-build update-check | update-fetch [--release <dir>]   (update.rs)
++//!     xboxrecomp-build update-check | update-fetch [--release <dir>]   (update.rs; only under
++//!                      the launcher's update lock, XBOXRECOMP_UPDATE_LOCK_HELD=1)
  //!
  //! A release (tools/release/make_release.py) carries no game code. It carries
  //! this program, the pipeline and a Python to run it, an engine package, a
-@@ -47,6 +48,8 @@ use std::process::{Command, ExitCode, Stdio};
+@@ -47,6 +49,8 @@ use std::process::{Command, ExitCode, Stdio};
  use std::sync::{Arc, Mutex};
  use std::time::UNIX_EPOCH;
  
@@ -5040,7 +5053,7 @@ index 5e335fe..970f0d5 100644
  // ── release.json ────────────────────────────────────────────────────────────
  
  /// A default.xbe this release was made for.
-@@ -87,6 +90,16 @@ struct Release {
+@@ -87,6 +91,16 @@ struct Release {
      /// the one checked against `images` and lifted.
      #[serde(default)]
      xbe: Option<String>,
@@ -5057,7 +5070,7 @@ index 5e335fe..970f0d5 100644
      #[serde(skip)]
      dir: PathBuf,
  }
-@@ -1240,7 +1253,9 @@ fn cmd_status(release: &Release) -> Result<(), Failure> {
+@@ -1240,7 +1254,9 @@ fn cmd_status(release: &Release) -> Result<(), Failure> {
  fn usage() -> ExitCode {
      eprintln!("usage: xboxrecomp-build build [--source <iso or folder>] [--release <dir>]\n       \
                 xboxrecomp-build relink --source <iso or folder> [--release <dir>]\n       \
@@ -5068,7 +5081,7 @@ index 5e335fe..970f0d5 100644
      ExitCode::from(64)
  }
  
-@@ -1267,6 +1282,8 @@ fn main() -> ExitCode {
+@@ -1267,6 +1283,8 @@ fn main() -> ExitCode {
              "build" => cmd_build(&release, source),
              "relink" => cmd_relink(&release, source),
              "status" => cmd_status(&release),
@@ -5079,10 +5092,10 @@ index 5e335fe..970f0d5 100644
      match result {
 diff --git a/tools/builder/src/update.rs b/tools/builder/src/update.rs
 new file mode 100644
-index 0000000..05318bf
+index 0000000..8bd2c96
 --- /dev/null
 +++ b/tools/builder/src/update.rs
-@@ -0,0 +1,467 @@
+@@ -0,0 +1,483 @@
 +//! Updates: a newer release of this title, from its GitHub releases.
 +//!
 +//!     xboxrecomp-build update-check [--release <dir>]
@@ -5125,6 +5138,20 @@ index 0000000..05318bf
 +
 +/// A swap the launcher began and has not finished or undone: its journal
 +/// (see launcher.c, upd_journal) is still in .update.
++/// Set by the launcher, for the builders it starts, once it holds the
++/// release's update lock (launcher.c, upd_lock): one launcher per release
++/// recovers, checks, fetches or swaps, so .update is never cleared under a
++/// swap. The update commands run only under that lock.
++const LOCK_HELD_ENV: &str = "XBOXRECOMP_UPDATE_LOCK_HELD";
++
++fn require_launcher_lock() -> Result<(), Failure> {
++    if std::env::var_os(LOCK_HELD_ENV).is_some_and(|v| v == "1") {
++        Ok(())
++    } else {
++        fail("update-check and update-fetch are run by the release's launcher, which holds its update lock; start the launcher instead")
++    }
++}
++
 +fn swap_pending(release_dir: &Path) -> bool {
 +    release_dir.join(UPDATE_DIR).join("swap.txt").exists()
 +}
@@ -5254,6 +5281,7 @@ index 0000000..05318bf
 +}
 +
 +pub fn cmd_update_check(release: &Release) -> Result<(), Failure> {
++    require_launcher_lock()?;
 +    let Some(repo) = release.update_repo.as_deref() else {
 +        return fail("this release does not say where its updates are (no update_repo)");
 +    };
@@ -5427,6 +5455,7 @@ index 0000000..05318bf
 +}
 +
 +pub fn cmd_update_fetch(release: &Release) -> Result<(), Failure> {
++    require_launcher_lock()?;
 +    let user = user_dir(&release.title_id)?;
 +    let info: UpdateInfo = read_json(&user.join("update.json"))
 +        .map_or_else(|| fail("check for updates first (no update.json)"), Ok)?;

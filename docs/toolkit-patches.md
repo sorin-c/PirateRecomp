@@ -890,7 +890,9 @@ Each one, with the reason it exists:
   then read from `.update/old` if need be, so the error shows). Only one
   launcher per release folder recovers, checks, fetches or swaps (a named
   mutex on Windows, flock on the folder elsewhere; a second one waits 10 s,
-  then leaves updates alone). It leaves an
+  then leaves updates alone). The builder's update-check and update-fetch
+  run only under that lock: the launcher sets XBOXRECOMP_UPDATE_LOCK_HELD=1
+  for the builders it starts, and they refuse without it. It leaves an
   `update-rebuild` marker in the player's folder and starts the new
   launcher, which rebuilds the game from the remembered disc (the builder's
   carry_saves keeps the saves; pirates.ini is in the player's folder). The
