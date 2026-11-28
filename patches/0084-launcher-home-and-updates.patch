@@ -5092,10 +5092,10 @@ index 5e335fe..51f6f59 100644
      match result {
 diff --git a/tools/builder/src/update.rs b/tools/builder/src/update.rs
 new file mode 100644
-index 0000000..8bd2c96
+index 0000000..5340e5e
 --- /dev/null
 +++ b/tools/builder/src/update.rs
-@@ -0,0 +1,483 @@
+@@ -0,0 +1,495 @@
 +//! Updates: a newer release of this title, from its GitHub releases.
 +//!
 +//!     xboxrecomp-build update-check [--release <dir>]
@@ -5212,8 +5212,20 @@ index 0000000..8bd2c96
 +    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 +}
 +
++/// Windows' own curl (Windows 10 1803 and later), by its full path, so no
++/// other curl.exe on the search path runs instead.
++#[cfg(windows)]
++fn curl_path() -> PathBuf {
++    let root = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
++    Path::new(&root).join("System32").join("curl.exe")
++}
++#[cfg(not(windows))]
++fn curl_path() -> PathBuf {
++    PathBuf::from("curl")
++}
++
 +fn curl() -> Command {
-+    let mut c = Command::new(if cfg!(windows) { "curl.exe" } else { "curl" });
++    let mut c = Command::new(curl_path());
 +    #[cfg(windows)]
 +    {
 +        use std::os::windows::process::CommandExt;
@@ -5233,7 +5245,7 @@ index 0000000..8bd2c96
 +        .arg(url)
 +        .stdin(Stdio::null()).stderr(Stdio::piped())
 +        .output()
-+        .or_else(|e| fail(format!("cannot start curl to check for updates: {e}")))?;
++        .or_else(|e| fail(format!("cannot start {} to check for updates (it comes with Windows 10 1803 and later): {e}", curl_path().display())))?;
 +    let text = String::from_utf8_lossy(&out.stdout);
 +    let (body, code) = text.rsplit_once('\n').unwrap_or(("", text.as_ref()));
 +    let code: u32 = code.trim().parse().unwrap_or(0);
@@ -5370,7 +5382,7 @@ index 0000000..8bd2c96
 +        .args(["--fail", "--retry", "3", "--output"]).arg(to).arg(&info.asset_url)
 +        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
 +        .spawn()
-+        .or_else(|e| fail(format!("cannot start curl to download the update: {e}")))?;
++        .or_else(|e| fail(format!("cannot start {} to download the update: {e}", curl_path().display())))?;
 +    let started = Instant::now();
 +    let total = info.asset_size;
 +    loop {
