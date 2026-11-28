@@ -1,5 +1,5 @@
 diff --git a/src/d3d/d3d8_menu.cpp b/src/d3d/d3d8_menu.cpp
-index 2e5f2dd..17100e7 100644
+index 2e5f2dd..6f792e7 100644
 --- a/src/d3d/d3d8_menu.cpp
 +++ b/src/d3d/d3d8_menu.cpp
 @@ -10,12 +10,16 @@
@@ -253,7 +253,20 @@ index 2e5f2dd..17100e7 100644
 +        const float tx = x0 + 30 * u, ty = hcy - g.title->FontSize * 0.55f;
 +        spaced(g.title, tx + 1 * u, ty + 1 * u, kInkShadow, t, 0.6f * u);
 +        spaced(g.title, tx, ty, kBrass, t, 0.6f * u);
-+    }
+     }
+-    dl->AddLine(ImVec2(x0 + 14 * u, tab_y1), ImVec2(x1 - 14 * u, tab_y1), col(kLine), 1.0f * u);
+-
+-    /* Body: rows left, description right; the buttons under the description. */
+-    const float foot_y0 = y1 - 66 * u;
+-    const float split = x0 + 610 * u;
+-    /* The list starts a little under the tab line, so a scrolled card is cut
+-     * off in the open, not against the line. */
+-    const Box list = { x0 + 20 * u, tab_y1 + 12 * u, split - 18 * u, y1 - 18 * u };
+-    dl->AddLine(ImVec2(split, list.y0), ImVec2(split, list.y1), col(kLine), 1.0f * u);
+-
+-    /* Row heights, to scroll. */
+-    const float pad_top = 2 * u, gap = 6 * u, group_h = 40 * u, row_h = 48 * u, info_h = 40 * u;
+-    float total = pad_top, sel_top = -1, sel_bot = -1;
 +    {
 +        const float sp = 1.3f * u, padx = 12 * u, h = 30 * u, gap = 6 * u;
 +        float total = 0;
@@ -274,20 +287,7 @@ index 2e5f2dd..17100e7 100644
 +                push_action(D3D8_MENU_ACT_TAB, i, 0);
 +            tx = b.x1 + gap;
 +        }
-     }
--    dl->AddLine(ImVec2(x0 + 14 * u, tab_y1), ImVec2(x1 - 14 * u, tab_y1), col(kLine), 1.0f * u);
--
--    /* Body: rows left, description right; the buttons under the description. */
--    const float foot_y0 = y1 - 66 * u;
--    const float split = x0 + 610 * u;
--    /* The list starts a little under the tab line, so a scrolled card is cut
--     * off in the open, not against the line. */
--    const Box list = { x0 + 20 * u, tab_y1 + 12 * u, split - 18 * u, y1 - 18 * u };
--    dl->AddLine(ImVec2(split, list.y0), ImVec2(split, list.y1), col(kLine), 1.0f * u);
--
--    /* Row heights, to scroll. */
--    const float pad_top = 2 * u, gap = 6 * u, group_h = 40 * u, row_h = 48 * u, info_h = 40 * u;
--    float total = pad_top, sel_top = -1, sel_bot = -1;
++    }
 +    /* The rope: brass strands at a slant, under the header. */
 +    {
 +        const float ry0 = hdr_y1, ry1 = hdr_y1 + 9 * u, step = 9 * u, lean = 4 * u;
@@ -486,7 +486,7 @@ index 2e5f2dd..17100e7 100644
          }
          y += row_h + gap;
      }
-@@ -550,41 +675,91 @@ void layout_and_draw(const D3D8Menu &m, float W, float H, float px0, float py0)
+@@ -550,41 +675,103 @@ void layout_and_draw(const D3D8Menu &m, float W, float H, float px0, float py0)
          if (hover >= 0 && hover != m.sel)
              push_action(D3D8_MENU_ACT_HOVER, hover, 0);
      }
@@ -577,7 +577,7 @@ index 2e5f2dd..17100e7 100644
                  push_action(D3D8_MENU_ACT_BUTTON, i, 0);
 -            bx = b.x0 - 12 * u;
 +            bx = b.x1 + 10 * u;
-         }
++        }
 +
 +        /* Right-aligned, from the right edge leftwards: what each pad key
 +         * does here. */
@@ -594,10 +594,40 @@ index 2e5f2dd..17100e7 100644
 +        };
 +        chip("B"); x -= sp; label("Close"); x -= item_gap;
 +        chip("RB"); x -= 4 * u; chip("LB"); x -= sp; label("Tabs"); x -= item_gap;
-+        chip("Y"); x -= sp; label("Default");
++        chip("Y"); x -= sp; label("Default"); x -= item_gap;
++        /* The D-pad (or stick): a plus in a pill. */
++        {
++            const float h = 20 * U, a = 6 * U, th = 1.6f * U;
++            x -= h;
++            const float pcx = x + h * 0.5f;
++            Box b = { x, fcy - h * 0.5f, x + h, fcy + h * 0.5f };
++            rect(b, kButton, h * 0.5f);
++            frame(b, kRoute, h * 0.5f, 1.0f * U);
++            rect(Box{ pcx - th, fcy - a, pcx + th, fcy + a }, kBrassLt, 0.5f * U);
++            rect(Box{ pcx - a, fcy - th, pcx + a, fcy + th }, kBrassLt, 0.5f * U);
+         }
++        x -= sp; label("Choose / change");
      }
  }
  
+@@ -765,7 +952,7 @@ extern "C" int d3d8_menu_present(RhiView *out, unsigned w, unsigned h,
+         }
+         m = g_menu;
+     }
+-    (void)pic_x;
++    (void)pic_x;                        /* the picture is centred across the window */
+     if (!out || !w || !h) return 0;
+     if (!gpu_create()) return 0;
+ 
+@@ -774,7 +961,7 @@ extern "C" int d3d8_menu_present(RhiView *out, unsigned w, unsigned h,
+     float u = (float)(pic_h ? pic_h : h) / 720.0f;
+     if (u * (PANEL_W + 40.0f) > (float)w) u = (float)w / (PANEL_W + 40.0f);
+     if (u * (PANEL_H + 20.0f) > (float)h) u = (float)h / (PANEL_H + 20.0f);
+-    if (u < 0.5f) u = 0.5f;
++    if (u < 0.25f) u = 0.25f;           /* only a window too small to read anyway */
+     ImGui::SetCurrentContext(g.ctx);
+     if (!fonts_for(u)) return 0;
+     U = u;
 diff --git a/src/d3d/d3d8_overlay.h b/src/d3d/d3d8_overlay.h
 index a4b2609..a360e87 100644
 --- a/src/d3d/d3d8_overlay.h
