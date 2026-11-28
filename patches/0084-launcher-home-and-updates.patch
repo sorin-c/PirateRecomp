@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 25ae448..272a679 100644
+index 25ae448..19ac927 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -20,6 +20,9 @@
@@ -51,7 +51,7 @@ index 25ae448..272a679 100644
      if (!release_user_dir(g_title_id, g_user_dir, sizeof g_user_dir)) {
          g_rel = REL_SETUP;
          snprintf(g_rel_error, sizeof g_rel_error,
-@@ -836,6 +845,541 @@ static void release_init(void)
+@@ -836,6 +845,558 @@ static void release_init(void)
  #endif
  }
  
@@ -376,6 +376,26 @@ index 25ae448..272a679 100644
 +    return i;
 +}
 +
++/* Undo a swap as far as it got: the first n_in new entries back to
++ * staged, the first n_out old ones back in place. The journal stays when
++ * any move back fails, for upd_recover to finish at the next start, and
++ * the player is told. */
++static void upd_undo(const UpdMoves *in, int n_in, const UpdMoves *out, int n_out)
++{
++    char marker[LAUNCHER_PATH + 32];
++
++    if (upd_move_all(in, n_in, 1) == n_in && upd_move_all(out, n_out, 1) == n_out) {
++        upd_journal(NULL, NULL);
++        upd_path(marker, sizeof marker, "update-rebuild");
++        remove(marker);
++        return;
++    }
++    snprintf(g_upd_error, sizeof g_upd_error,
++             "The update failed and the release folder (%s) could not be put back as it "
++             "was. Close anything using it and start the launcher again: it finishes "
++             "putting it back then.", g_release_dir);
++}
++
 +/* The swap: the release's files to .update/old, the new release's in.
 + * Undone, as far as it got, when a move fails. 1 when done. */
 +static int upd_swap(void)
@@ -432,42 +452,36 @@ index 25ae448..272a679 100644
 +    }
 +    moved = upd_move_all(&out, out.count, 0);
 +    if (moved < out.count) {
-+        upd_move_all(&out, moved, 1);
-+        upd_journal(NULL, NULL);
 +        snprintf(g_upd_error, sizeof g_upd_error,
 +                 "%s/%s could not be moved aside: is a file in the release folder open in "
 +                 "another program? Nothing was changed.", g_release_dir, out.names[moved]);
++        upd_undo(&in, 0, &out, moved);
 +        return 0;
 +    }
-+    upd_journal("in", staged);
-+    moved = upd_move_all(&in, in.count, 0);
-+    if (moved < in.count) {
-+        upd_move_all(&in, moved, 1);
-+        upd_move_all(&out, out.count, 1);
-+        upd_journal(NULL, NULL);
-+        snprintf(g_upd_error, sizeof g_upd_error,
-+                 "The new version's %s could not be put in place. Nothing was changed.",
-+                 in.names[moved]);
-+        return 0;
-+    }
-+    /* For the new launcher: rebuild the game straight away. */
++    /* For the new launcher: rebuild the game straight away. Written before
++     * the new files go in, so a swap finished by upd_recover rebuilds too. */
 +    upd_path(probe, sizeof probe, "update-rebuild");
 +    f = fopen(probe, "wb");
 +    if (f) {
 +        fprintf(f, "%s\n", g_upd_latest);
 +        fclose(f);
 +    }
++    upd_journal("in", staged);
++    moved = upd_move_all(&in, in.count, 0);
++    if (moved < in.count) {
++        snprintf(g_upd_error, sizeof g_upd_error,
++                 "The new version's %s could not be put in place. Nothing was changed.",
++                 in.names[moved]);
++        upd_undo(&in, moved, &out, out.count);
++        return 0;
++    }
 +    snprintf(probe, sizeof probe, "%s/%s", g_release_dir, base);
 +    if (!lhost_launch(probe, g_release_dir)) {
 +        /* It said why. Put the version this is back, which it can run. */
-+        upd_move_all(&in, in.count, 1);
-+        upd_move_all(&out, out.count, 1);
-+        upd_journal(NULL, NULL);
-+        upd_path(probe, sizeof probe, "update-rebuild");
-+        remove(probe);
 +        snprintf(g_upd_error, sizeof g_upd_error,
 +                 "The new version's launcher could not be started, so the update was "
 +                 "undone. Nothing was changed.");
++        upd_undo(&in, in.count, &out, out.count);
 +        return 0;
 +    }
 +    upd_journal(NULL, NULL);
@@ -485,7 +499,7 @@ index 25ae448..272a679 100644
 +    static UpdMoves m;
 +    char journal[LAUNCHER_PATH + 32], text[LAUNCHER_PATH + 64], old[LAUNCHER_PATH + 32];
 +    char probe[LAUNCHER_PATH + 300], *nl;
-+    int i, forward;
++    int i, forward, failed = 0;
 +
 +    snprintf(journal, sizeof journal, "%s/.update/swap.txt", g_release_dir);
 +    if (!read_small_file(journal, text, sizeof text))
@@ -510,9 +524,12 @@ index 25ae448..272a679 100644
 +        if (stat(probe, &st) == 0)
 +            continue;                       /* already there */
 +        snprintf(from, sizeof from, "%s/%s", m.from, m.names[i]);
-+        upd_move(from, probe);
++        if (!upd_move(from, probe))
++            failed = 1;
 +    }
-+    remove(journal);
++    /* The journal stays until every move is done, to try again next start. */
++    if (!failed)
++        remove(journal);
 +}
 +
 +/* The swap's journal: what it is doing ("out", "in") and the staged
@@ -593,7 +610,7 @@ index 25ae448..272a679 100644
  /* The name and id out of the game's own XBE, so the launcher says what it
   * launches without being told at build time -- and, more to the point, so
   * it writes the settings file the game will read, which is named after the
-@@ -1321,8 +1865,11 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
+@@ -1321,8 +1882,11 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
  
  /* ----------------------------------------------------------------- state */
  
@@ -607,7 +624,7 @@ index 25ae448..272a679 100644
  
  static Tab    g_tab;
  static Tab    g_tab_from;
-@@ -1396,13 +1943,20 @@ static void link_rows_changed(void)
+@@ -1396,13 +1960,20 @@ static void link_rows_changed(void)
          g_sel = g_link_count - 1;
  }
  
@@ -630,7 +647,7 @@ index 25ae448..272a679 100644
      return r;
  }
  
-@@ -1460,7 +2014,8 @@ static void rows_for_tab(void)
+@@ -1460,7 +2031,8 @@ static void rows_for_tab(void)
  {
      g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
                    : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
@@ -640,7 +657,7 @@ index 25ae448..272a679 100644
      if (g_sel >= g_rows_on_tab)
          g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
  }
-@@ -1492,6 +2047,13 @@ static void input_move(int dy)
+@@ -1492,6 +2064,13 @@ static void input_move(int dy)
  static void setup_nav(int dx, int dy, int accept, int cancel);
  static int  sea_footer_click(int mx, int my);
  static ThemeRect sea_ok_rect(void);
@@ -654,7 +671,7 @@ index 25ae448..272a679 100644
  
  static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
  {
-@@ -1507,8 +2069,24 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+@@ -1507,8 +2086,24 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
              g_capturing = 0;
          return;
      }
@@ -681,7 +698,7 @@ index 25ae448..272a679 100644
  
      if (g_tab == TAB_INPUT) {
          int k = g_bind_top + g_sel;
-@@ -2152,7 +2730,7 @@ static void setup_nav(int dx, int dy, int accept, int cancel)
+@@ -2152,7 +2747,7 @@ static void setup_nav(int dx, int dy, int accept, int cancel)
       * a player presses without thinking, and a cancelled build starts
       * over from the beginning. The CANCEL button (a click) and closing
       * the window still do. */
@@ -690,7 +707,7 @@ index 25ae448..272a679 100644
          return;
      if (dy < 0) g_setup_sel = 0;
      if (dy > 0 && g_setup_sel == 0) g_setup_sel = 1;
-@@ -2186,6 +2764,13 @@ static void setup_click(int mx, int my)
+@@ -2186,6 +2781,13 @@ static void setup_click(int mx, int my)
          }
          return;
      }
@@ -704,7 +721,7 @@ index 25ae448..272a679 100644
      for (i = 0; i <= 3; i++)
          if (in_rect(setup_rect(i), mx, my)) {
              g_setup_sel = i;
-@@ -2505,48 +3090,678 @@ static int sea_footer_click(int mx, int my)
+@@ -2505,48 +3107,680 @@ static int sea_footer_click(int mx, int my)
      return 0;
  }
  
@@ -793,21 +810,14 @@ index 25ae448..272a679 100644
 -    /* Title. The game's own name, from its certificate. */
 -    r.x = 60; r.y = 30; r.w = g_cw - 120; r.h = 46;
 -    theme_text(r, g_title_name, 26, 700, THEME_TEXT, THEME_LEFT);
--
++/* One block of release notes: a heading, a list item or a paragraph. */
++typedef enum { NOTE_PARA, NOTE_HEAD, NOTE_ITEM, NOTE_GAP } NoteKind;
+ 
 -    /* A release without its game yet: the disc, or the build. */
 -    if (g_release && g_rel != REL_READY) {
 -        if (g_rel == REL_BUILDING)
 -            draw_building();
 -        else if (g_rel == REL_DONE)
--            draw_done();
--        else
--            draw_setup();
--        return;
--    }
-+/* One block of release notes: a heading, a list item or a paragraph. */
-+typedef enum { NOTE_PARA, NOTE_HEAD, NOTE_ITEM, NOTE_GAP } NoteKind;
- 
--    for (i = 0; i < TAB_COUNT; i++) {
 +/* The next block of `*p`, cleaned into out; NOTE_GAP at the end too, with
 + * *p left at its end. */
 +static NoteKind notes_next(const char **p, char *out, size_t n)
@@ -1136,9 +1146,11 @@ index 25ae448..272a679 100644
 +        r.y += 34;
 +    }
 +    if (g_upd_error[0]) {
-+        r.h = g_ch - 110 - r.y;
-+        theme_text(r, "The last update check did not work", 11, 700, THEME_BRASS, THEME_LEFT);
-+        r.y += 22; r.h -= 22;
++        int bottom = g_ch - 110;
++
++        r.h = 20;
++        theme_text(r, "The update did not work", 11, 700, THEME_BRASS, THEME_LEFT);
++        r.y += 22; r.h = bottom - r.y;
 +        theme_text_wrapped(r, g_upd_error, 10, THEME_MIST);
 +    }
 +
@@ -1401,12 +1413,13 @@ index 25ae448..272a679 100644
 +        if (g_rel == REL_BUILDING || g_rel == REL_UPDATING)
 +            draw_building();
 +        else if (g_rel == REL_DONE)
-+            draw_done();
-+        else
-+            draw_setup();
-+        return;
-+    }
-+
+             draw_done();
+         else
+             draw_setup();
+         return;
+     }
+ 
+-    for (i = 0; i < TAB_COUNT; i++) {
 +    for (i = first_tab(); i < TAB_COUNT; i++) {
          ThemeRect t = tab_rect(i);
  
@@ -1416,7 +1429,7 @@ index 25ae448..272a679 100644
      }
      {
          ThemeRect a = tab_rect(g_tab_from), b = tab_rect(g_tab);
-@@ -2555,7 +3770,11 @@ static void draw(void)
+@@ -2555,7 +3789,11 @@ static void draw(void)
          theme_tab_underline(a, b, g_tab_t);
      }
  
@@ -1429,7 +1442,7 @@ index 25ae448..272a679 100644
          draw_rows(g_video_rows, g_video_count, 0);
      } else if (g_tab == TAB_LINK) {
          draw_link();
-@@ -2758,6 +3977,17 @@ static void draw(void)
+@@ -2758,6 +3996,17 @@ static void draw(void)
              "A native build of an Xbox game, not an emulator. Settings "
              "chosen here are written to a file the game reads when it starts.",
              11, THEME_TEXT_DIM);
@@ -1447,7 +1460,7 @@ index 25ae448..272a679 100644
      }
  
      /* The footer says how to drive it, and changes with what is plugged in. */
-@@ -2830,7 +4060,38 @@ void launcher_init(void)
+@@ -2830,7 +4079,38 @@ void launcher_init(void)
      settings_load();
      bindings_load();
      build_rows();
@@ -1486,7 +1499,7 @@ index 25ae448..272a679 100644
      /* RECOMP_LAUNCHER_BUILD=<image or folder>: build from it straight away,
       * for a front end that already knows where the disc is, and for a
       * script checking the whole path. */
-@@ -2914,11 +4175,41 @@ void launcher_click(int mx, int my)
+@@ -2914,11 +4194,41 @@ void launcher_click(int mx, int my)
          setup_click(mx, my);
          return;
      }
@@ -1530,7 +1543,7 @@ index 25ae448..272a679 100644
      }
      if (g_tab == TAB_INPUT) {
          int j;
-@@ -2977,7 +4268,21 @@ void launcher_click(int mx, int my)
+@@ -2977,7 +4287,21 @@ void launcher_click(int mx, int my)
  
  void launcher_hover(int mx, int my)
  {
@@ -1553,7 +1566,7 @@ index 25ae448..272a679 100644
  
      /* The highlight follows the mouse on both lists -- but not away from
       * a row waiting for the key to bind to it. */
-@@ -2995,6 +4300,17 @@ void launcher_wheel(int rows, int mx, int my)
+@@ -2995,6 +4319,17 @@ void launcher_wheel(int rows, int mx, int my)
  {
      int last = BIND_TOTAL_ROWS - BIND_ROWS_VISIBLE, top, k;
  
@@ -1571,7 +1584,7 @@ index 25ae448..272a679 100644
      if (!rows || g_tab != TAB_INPUT || g_capturing)
          return;
      if (last < 0)
-@@ -3024,6 +4340,8 @@ void launcher_tick(void)
+@@ -3024,6 +4359,8 @@ void launcher_tick(void)
          link_tab_tick();
      if (g_rel == REL_BUILDING)
          release_tick();
