@@ -878,7 +878,10 @@ Each one, with the reason it exists:
   into the release's own `.update` folder, refuses it unless its SHA-256
   matches the digest GitHub lists, and unpacks it there (paths outside the
   folder refused). The launcher then moves the release's files to
-  `.update/old` and the new ones in (undone if any move fails), leaves an
+  `.update/old` and the new ones in (undone if any move fails, or if the new
+  launcher cannot be started; `.update/swap.txt` journals the swap, so a
+  launcher started after a crash mid-swap puts the old files back or
+  finishes moving the new ones in before it reads release.json), leaves an
   `update-rebuild` marker in the player's folder and starts the new
   launcher, which rebuilds the game from the remembered disc (the builder's
   carry_saves keeps the saves; pirates.ini is in the player's folder). The
