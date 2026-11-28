@@ -884,11 +884,13 @@ Each one, with the reason it exists:
   disk and put in place with one rename (swap.tmp, then swap.txt) before
   each phase; undo only starts once "undo" is written), so a launcher started after a crash mid-swap
   finishes it or puts the old files back before it reads release.json, and
-  keeps the journal until every move has worked. It leaves an
+  keeps the journal until every move has worked. If that recovery fails,
+  the launcher says so and neither checks nor fetches that run, and the
+  builder never clears `.update` while swap.txt is there. It leaves an
   `update-rebuild` marker in the player's folder and starts the new
   launcher, which rebuilds the game from the remembered disc (the builder's
   carry_saves keeps the saves; pirates.ini is in the player's folder). The
-  next check deletes `.update`. Banner with Update / Skip this version, "A
+  next check deletes `.update` (unless a journal is pending). Banner with Update / Skip this version, "A
   new version is out"; the About tab has "Check for a new version when the
   launcher starts" (on) and "Install new versions without asking" (off),
   kept in update.txt in the player's folder. The whole release now uses the

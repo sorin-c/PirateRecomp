@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 25ae448..ff8d75c 100644
+index 25ae448..509a826 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -20,16 +20,22 @@
@@ -64,7 +64,7 @@ index 25ae448..ff8d75c 100644
      if (!release_user_dir(g_title_id, g_user_dir, sizeof g_user_dir)) {
          g_rel = REL_SETUP;
          snprintf(g_rel_error, sizeof g_rel_error,
-@@ -836,6 +848,672 @@ static void release_init(void)
+@@ -836,6 +848,683 @@ static void release_init(void)
  #endif
  }
  
@@ -95,6 +95,7 @@ index 25ae448..ff8d75c 100644
 +static double g_upd_size;            /* bytes */
 +static uint64_t g_upd_when;          /* seconds since 1970 it was asked */
 +static char   g_upd_error[600];      /* the last check's or update's failure */
++static int    g_upd_blocked;         /* a cut-short swap is still to be put right */
 +static char   g_notes_installed[12288], g_notes_latest[12288];
 +static int    g_notes_top;           /* the first block shown: the wheel scrolls */
 +/* The player's choices (update.txt in their folder): check on start, install
@@ -222,7 +223,7 @@ index 25ae448..ff8d75c 100644
 +    char exe[LAUNCHER_PATH + 64];
 +    const char *argv[3];
 +
-+    if (!upd_available() || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
++    if (!upd_available() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
 +        return;
 +    upd_builder(exe, sizeof exe);
 +    argv[0] = exe; argv[1] = "update-check"; argv[2] = NULL;
@@ -239,7 +240,7 @@ index 25ae448..ff8d75c 100644
 +    char exe[LAUNCHER_PATH + 64];
 +    const char *argv[3];
 +
-+    if (!upd_offered() || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
++    if (!upd_offered() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
 +        return;
 +    if (!g_upd_has_asset) {
 +        /* No archive this launcher can install: the release's page. */
@@ -675,7 +676,17 @@ index 25ae448..ff8d75c 100644
 + * that phase says) or undone. */
 +static void upd_recover(void)
 +{
-+    upd_recover_run();
++    if (upd_recover_run())
++        return;
++    /* Left as it is: the journal and the files aside stay for the next
++     * start, and nothing this run checks or fetches (either would clear
++     * .update first). */
++    g_upd_blocked = 1;
++    snprintf(g_upd_error, sizeof g_upd_error,
++             "An update that was cut short could not be put right (a file in %s may be in use). "
++             "Close anything using that folder and start the launcher again.", g_release_dir);
++    /* The setup screen shows this one (a build can still go ahead). */
++    snprintf(g_rel_error, sizeof g_rel_error, "%s", g_upd_error);
 +}
 +
 +static void upd_tick(void)
@@ -737,7 +748,7 @@ index 25ae448..ff8d75c 100644
  /* The name and id out of the game's own XBE, so the launcher says what it
   * launches without being told at build time -- and, more to the point, so
   * it writes the settings file the game will read, which is named after the
-@@ -1321,8 +1999,11 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
+@@ -1321,8 +2010,11 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
  
  /* ----------------------------------------------------------------- state */
  
@@ -751,7 +762,7 @@ index 25ae448..ff8d75c 100644
  
  static Tab    g_tab;
  static Tab    g_tab_from;
-@@ -1396,13 +2077,20 @@ static void link_rows_changed(void)
+@@ -1396,13 +2088,20 @@ static void link_rows_changed(void)
          g_sel = g_link_count - 1;
  }
  
@@ -774,7 +785,7 @@ index 25ae448..ff8d75c 100644
      return r;
  }
  
-@@ -1460,7 +2148,8 @@ static void rows_for_tab(void)
+@@ -1460,7 +2159,8 @@ static void rows_for_tab(void)
  {
      g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
                    : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
@@ -784,7 +795,7 @@ index 25ae448..ff8d75c 100644
      if (g_sel >= g_rows_on_tab)
          g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
  }
-@@ -1492,6 +2181,13 @@ static void input_move(int dy)
+@@ -1492,6 +2192,13 @@ static void input_move(int dy)
  static void setup_nav(int dx, int dy, int accept, int cancel);
  static int  sea_footer_click(int mx, int my);
  static ThemeRect sea_ok_rect(void);
@@ -798,7 +809,7 @@ index 25ae448..ff8d75c 100644
  
  static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
  {
-@@ -1507,8 +2203,24 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+@@ -1507,8 +2214,24 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
              g_capturing = 0;
          return;
      }
@@ -825,7 +836,15 @@ index 25ae448..ff8d75c 100644
  
      if (g_tab == TAB_INPUT) {
          int k = g_bind_top + g_sel;
-@@ -2152,7 +2864,7 @@ static void setup_nav(int dx, int dy, int accept, int cancel)
+@@ -1966,6 +2689,7 @@ static void draw_setup(void)
+         r.x += 24; r.y += 16; r.w -= 48; r.h = 24;
+         theme_text(r, g_rel_unsupported ? "This disc can't be used"
+                       : g_rel_relinking ? "The game's files were not linked"
++                      : strcmp(g_rel_error, g_upd_error) == 0 ? "The update did not work"
+                       : "The build did not finish",
+                    13, 700, THEME_GREEN, THEME_LEFT);
+         r.y += 30; r.h = 230;
+@@ -2152,7 +2876,7 @@ static void setup_nav(int dx, int dy, int accept, int cancel)
       * a player presses without thinking, and a cancelled build starts
       * over from the beginning. The CANCEL button (a click) and closing
       * the window still do. */
@@ -834,11 +853,10 @@ index 25ae448..ff8d75c 100644
          return;
      if (dy < 0) g_setup_sel = 0;
      if (dy > 0 && g_setup_sel == 0) g_setup_sel = 1;
-@@ -2186,7 +2898,14 @@ static void setup_click(int mx, int my)
+@@ -2186,6 +2910,13 @@ static void setup_click(int mx, int my)
          }
          return;
      }
--    for (i = 0; i <= 3; i++)
 +    if (g_rel == REL_UPDATING) {
 +        if (upd_can_cancel() && in_rect(upd_cancel_rect(), mx, my)) {
 +            g_upd_cancelled = 1;
@@ -846,11 +864,10 @@ index 25ae448..ff8d75c 100644
 +        }
 +        return;
 +    }
-+    for (i = 0; i <= 3; i++)
+     for (i = 0; i <= 3; i++)
          if (in_rect(setup_rect(i), mx, my)) {
              g_setup_sel = i;
-             if (i)
-@@ -2505,35 +3224,667 @@ static int sea_footer_click(int mx, int my)
+@@ -2505,35 +3236,667 @@ static int sea_footer_click(int mx, int my)
      return 0;
  }
  
@@ -1534,7 +1551,7 @@ index 25ae448..ff8d75c 100644
              draw_building();
          else if (g_rel == REL_DONE)
              draw_done();
-@@ -2542,11 +3893,11 @@ static void draw(void)
+@@ -2542,11 +3905,11 @@ static void draw(void)
          return;
      }
  
@@ -1548,7 +1565,7 @@ index 25ae448..ff8d75c 100644
      }
      {
          ThemeRect a = tab_rect(g_tab_from), b = tab_rect(g_tab);
-@@ -2555,7 +3906,11 @@ static void draw(void)
+@@ -2555,7 +3918,11 @@ static void draw(void)
          theme_tab_underline(a, b, g_tab_t);
      }
  
@@ -1561,7 +1578,7 @@ index 25ae448..ff8d75c 100644
          draw_rows(g_video_rows, g_video_count, 0);
      } else if (g_tab == TAB_LINK) {
          draw_link();
-@@ -2758,6 +4113,17 @@ static void draw(void)
+@@ -2758,6 +4125,17 @@ static void draw(void)
              "A native build of an Xbox game, not an emulator. Settings "
              "chosen here are written to a file the game reads when it starts.",
              11, THEME_TEXT_DIM);
@@ -1579,7 +1596,7 @@ index 25ae448..ff8d75c 100644
      }
  
      /* The footer says how to drive it, and changes with what is plugged in. */
-@@ -2830,7 +4196,38 @@ void launcher_init(void)
+@@ -2830,7 +4208,40 @@ void launcher_init(void)
      settings_load();
      bindings_load();
      build_rows();
@@ -1607,7 +1624,9 @@ index 25ae448..ff8d75c 100644
 +        /* Started by an update: the game is built by the release before,
 +         * so build it again from the same disc, straight away. */
 +        upd_path(marker, sizeof marker, "update-rebuild");
-+        f = fopen(marker, "rb");
++        /* Not while a cut-short swap is still to be put right: the marker
++         * stays for the start that finishes it. */
++        f = g_upd_blocked ? NULL : fopen(marker, "rb");
 +        if (f) {
 +            fclose(f);
 +            remove(marker);
@@ -1618,7 +1637,7 @@ index 25ae448..ff8d75c 100644
      /* RECOMP_LAUNCHER_BUILD=<image or folder>: build from it straight away,
       * for a front end that already knows where the disc is, and for a
       * script checking the whole path. */
-@@ -2914,11 +4311,41 @@ void launcher_click(int mx, int my)
+@@ -2914,11 +4325,41 @@ void launcher_click(int mx, int my)
          setup_click(mx, my);
          return;
      }
@@ -1662,7 +1681,7 @@ index 25ae448..ff8d75c 100644
      }
      if (g_tab == TAB_INPUT) {
          int j;
-@@ -2977,7 +4404,21 @@ void launcher_click(int mx, int my)
+@@ -2977,7 +4418,21 @@ void launcher_click(int mx, int my)
  
  void launcher_hover(int mx, int my)
  {
@@ -1685,7 +1704,7 @@ index 25ae448..ff8d75c 100644
  
      /* The highlight follows the mouse on both lists -- but not away from
       * a row waiting for the key to bind to it. */
-@@ -2995,6 +4436,17 @@ void launcher_wheel(int rows, int mx, int my)
+@@ -2995,6 +4450,17 @@ void launcher_wheel(int rows, int mx, int my)
  {
      int last = BIND_TOTAL_ROWS - BIND_ROWS_VISIBLE, top, k;
  
@@ -1703,7 +1722,7 @@ index 25ae448..ff8d75c 100644
      if (!rows || g_tab != TAB_INPUT || g_capturing)
          return;
      if (last < 0)
-@@ -3024,6 +4476,8 @@ void launcher_tick(void)
+@@ -3024,6 +4490,8 @@ void launcher_tick(void)
          link_tab_tick();
      if (g_rel == REL_BUILDING)
          release_tick();
@@ -2139,10 +2158,10 @@ index 5e335fe..970f0d5 100644
      match result {
 diff --git a/tools/builder/src/update.rs b/tools/builder/src/update.rs
 new file mode 100644
-index 0000000..6fafa95
+index 0000000..05318bf
 --- /dev/null
 +++ b/tools/builder/src/update.rs
-@@ -0,0 +1,454 @@
+@@ -0,0 +1,467 @@
 +//! Updates: a newer release of this title, from its GitHub releases.
 +//!
 +//!     xboxrecomp-build update-check [--release <dir>]
@@ -2182,6 +2201,12 @@ index 0000000..6fafa95
 +
 +/// The folder in the release the update is made in, and the old files go to.
 +pub const UPDATE_DIR: &str = ".update";
++
++/// A swap the launcher began and has not finished or undone: its journal
++/// (see launcher.c, upd_journal) is still in .update.
++fn swap_pending(release_dir: &Path) -> bool {
++    release_dir.join(UPDATE_DIR).join("swap.txt").exists()
++}
 +
 +/// What `update-check` found, as update.json keeps it for the launcher.
 +#[derive(Serialize, Deserialize, Default, Clone)]
@@ -2319,8 +2344,12 @@ index 0000000..6fafa95
 +    let user = user_dir(&release.title_id)?;
 +    fs::create_dir_all(&user).or_else(|e| fail(format!("cannot make {}: {e}", user.display())))?;
 +    // What an update left behind: the old release's files, once nothing of
-+    // it runs any more. Whatever cannot go yet goes next time.
-+    let _ = fs::remove_dir_all(release.dir.join(UPDATE_DIR));
++    // it runs any more. Whatever cannot go yet goes next time. Never while
++    // a swap's journal is there: the launcher still has to finish or undo
++    // that swap from what .update holds.
++    if !swap_pending(&release.dir) {
++        let _ = fs::remove_dir_all(release.dir.join(UPDATE_DIR));
++    }
 +
 +    let latest = api_get(&format!("https://api.github.com/repos/{repo}/releases/latest"))?;
 +    let mut info = UpdateInfo { checked: now_secs(), installed: release.version.clone(),
@@ -2498,6 +2527,9 @@ index 0000000..6fafa95
 +        return fail("this release does not name its archive's folder (release_name)");
 +    }
 +
++    if swap_pending(&release.dir) {
++        return fail("an earlier update was cut short and is not put right yet; start the launcher again first");
++    }
 +    let work = release.dir.join(UPDATE_DIR);
 +    let _ = fs::remove_dir_all(&work);
 +    if work.exists() {
