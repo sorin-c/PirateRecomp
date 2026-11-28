@@ -7,6 +7,7 @@
   "release_name": "PirateRecomp",
   "look": "sea",
   "home_url": "https://github.com/sorin-c/PirateRecomp",
+  "update_repo": "sorin-c/PirateRecomp",
   "xbe": "default.xbe",
   "images": [
     {

@@ -41,7 +41,11 @@ With Visual Studio, Git and Python. See [docs/building.md](docs/building.md).
 
 ## Playing
 
-- **Launcher:** resolution, fullscreen, widescreen, frame rate, frame
+- **Launcher:** opens on a Home tab with Play, your version and its release
+  notes. When a new version is out on GitHub it says so, and **Update**
+  downloads it, checks it, and rebuilds the game from your disc, keeping
+  your saves and settings (from the first version with the updater on).
+  Its other tabs: resolution, fullscreen, widescreen, frame rate, frame
   interpolation, texture sharpness, and keyboard and controller bindings.
 - **In game:** **F2**, or **Start + Back** on a controller, opens a settings
   menu.

@@ -863,3 +863,47 @@ Each one, with the reason it exists:
   `D3D8Menu.info_tags` are new. Its "Town sneak" row (0080) moves to the
   Debug tab with the others. Numbered 0083, after the HDR output (0082); the HDR group on
   Display keeps its rows.
+
+- **0084-launcher-home-and-updates** (`src/launcher/launcher.c`, the three
+  `launcher_theme_*.c` text backends, `launcher_theme.c/.h`,
+  `tools/builder/src/update.rs` (new), `tools/builder/src/main.rs`,
+  `Cargo.toml`/`Cargo.lock`, `tools/release/make_release.py`). A
+  self-building release opens on a Home tab (Play, the installed version,
+  its release notes) and updates itself from GitHub. The recipe's
+  `update_repo` goes into release.json with `release_name` and `platform`.
+  `xboxrecomp-build update-check` asks GitHub's API for the latest published
+  release (through the system's curl, so no TLS in the builder) and writes
+  update.json, notes-latest.txt and notes-installed.txt to the player's
+  folder; `update-fetch` downloads `<release_name>-<version>-<platform>.zip`
+  into the release's own `.update` folder, refuses it unless its SHA-256
+  matches the digest GitHub lists, and unpacks it there (paths outside the
+  folder refused). The launcher then moves the release's files to
+  `.update/old` and the new ones in (undone if any move fails, or if the new
+  launcher cannot be started). `.update/swap.txt` journals the swap (phase
+  out / in / undo, the staged folder, the release's own entries; flushed to
+  disk and put in place with one rename (swap.tmp, then swap.txt) before
+  each phase; undo only starts once "undo" is written), so a launcher started after a crash mid-swap
+  finishes it or puts the old files back before it reads release.json, and
+  keeps the journal until every move has worked. If that recovery fails,
+  the launcher says so and neither checks nor fetches that run, and the
+  builder never clears `.update` while swap.txt is there (release.json is
+  then read from `.update/old` if need be, so the error shows). Only one
+  launcher per release folder recovers, checks, fetches or swaps (a named
+  mutex on Windows, flock on the folder elsewhere; a second one waits 10 s,
+  then leaves updates alone). The builder's update-check and update-fetch
+  run only under that lock: the launcher sets XBOXRECOMP_UPDATE_LOCK_HELD=1
+  for the builders it starts, and they refuse without it. It leaves an
+  `update-rebuild` marker in the player's folder and starts the new
+  launcher, which rebuilds the game from the remembered disc (the builder's
+  carry_saves keeps the saves; pirates.ini is in the player's folder). The
+  next check deletes `.update` (unless a journal is pending). Banner with Update / Skip this version, "A
+  new version is out"; the About tab has "Check for a new version when the
+  launcher starts" (on) and "Install new versions without asking" (off),
+  kept in update.txt in the player's folder. The whole release now uses the
+  release's look (sea), settings tabs included; the tab underline is brass
+  in it. `theme_text_wrapped` returns the wrapped text's height. Test
+  switches: `RECOMP_LAUNCHER_NO_UPDATE_CHECK=1` skips the check on start,
+  `RECOMP_LAUNCHER_TAB=home|video|input|link|about` opens on a tab (for
+  `RECOMP_LAUNCHER_SHOT`). Disabled on macOS (the release is an app
+  bundle); Linux releases are .tar.xz, so there it links to the release
+  page instead of installing.
