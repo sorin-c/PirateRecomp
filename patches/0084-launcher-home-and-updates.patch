@@ -1,8 +1,8 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 25ae448..509a826 100644
+index 25ae448..b9970da 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
-@@ -20,16 +20,22 @@
+@@ -20,17 +20,24 @@
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
@@ -23,9 +23,11 @@ index 25ae448..509a826 100644
  #include <strings.h>
 +#include <unistd.h>
  #include <sys/stat.h>
++#include <sys/file.h>       /* flock: one launcher at a time updates */
  #endif
  #if defined(__APPLE__)
-@@ -497,10 +503,12 @@ static char g_release_version[96];
+ #include <ftw.h>
+@@ -497,10 +504,12 @@ static char g_release_version[96];
   * and "home_url" (the project's page, a link on them). */
  static int  g_release_look = THEME_LOOK_DASHBOARD;
  static char g_home_url[256];
@@ -39,16 +41,18 @@ index 25ae448..509a826 100644
  static RelState g_rel = REL_READY;
  static int    g_rel_stale;              /* built, but by an older release */
  static int    g_rel_moved;              /* built, but its files have gone */
-@@ -779,6 +787,8 @@ static int release_translocated_error(void)
+@@ -779,6 +788,10 @@ static int release_translocated_error(void)
  }
  #endif
  
++static char   g_upd_error[600];      /* the last check's or update's failure */
++static int    g_upd_blocked;         /* no recovering, checking or fetching this run */
 +static void upd_recover(void);
 +
  static void release_init(void)
  {
      char path[LAUNCHER_PATH + 32], text[8192], id[16];
-@@ -786,6 +796,7 @@ static void release_init(void)
+@@ -786,6 +799,7 @@ static void release_init(void)
      if (!host_exe_path(g_release_dir, sizeof g_release_dir))
          return;
      host_path_dirname(g_release_dir);
@@ -56,7 +60,18 @@ index 25ae448..509a826 100644
      snprintf(path, sizeof path, "%s/release.json", g_release_dir);
  #if defined(__APPLE__)
      /* A Mac release is an application: this is Contents/MacOS, and the
-@@ -818,6 +829,7 @@ static void release_init(void)
+@@ -798,6 +812,10 @@ static void release_init(void)
+         }
+     }
+ #endif
++    /* A swap that could not be put right may have left release.json aside:
++     * read that one, so the player sees why (upd_recover's error). */
++    if (g_upd_error[0] && !read_small_file(path, text, sizeof text))
++        snprintf(path, sizeof path, "%s/.update/old/release.json", g_release_dir);
+     if (!read_small_file(path, text, sizeof text) ||
+         !json_str(text, "title_id", id, sizeof id) ||
+         !json_str(text, "exe", g_release_exe, sizeof g_release_exe))
+@@ -818,6 +836,7 @@ static void release_init(void)
              g_release_look = THEME_LOOK_SEA;
      }
      json_str(text, "home_url", g_home_url, sizeof g_home_url);
@@ -64,10 +79,16 @@ index 25ae448..509a826 100644
      if (!release_user_dir(g_title_id, g_user_dir, sizeof g_user_dir)) {
          g_rel = REL_SETUP;
          snprintf(g_rel_error, sizeof g_rel_error,
-@@ -836,6 +848,683 @@ static void release_init(void)
+@@ -836,1519 +855,2910 @@ static void release_init(void)
  #endif
  }
  
+-/* The name and id out of the game's own XBE, so the launcher says what it
+- * launches without being told at build time -- and, more to the point, so
+- * it writes the settings file the game will read, which is named after the
+- * title id. A launcher that cannot find the XBE writes default.conf, which
+- * the game never reads, so every setting chosen here would quietly do
+- * nothing.
 +/* ---------------------------------------------------------- updates */
 +
 +/* A release whose release.json names an update_repo looks for a newer
@@ -75,7 +96,17 @@ index 25ae448..509a826 100644
 + * asking and the downloading, through curl). What it learnt is kept in the
 + * player's folder -- update.json and the notes of the latest and of the
 + * installed release -- so the Home tab shows them offline too.
-+ *
+  *
+- * Looked for exactly where the game's find_game() looks, in its order:
+- * RECOMP_GAME_DIR alone if it is set; on macOS, from inside an application
+- * bundle, a "game" folder beside the bundle, then one in its Resources; else
+- * a "game" folder beside the executable, else the title's YOUR_GAME_DIR
+- * (LAUNCHER_GAME_DIR, read out of its main.c by recomp_add_launcher), else
+- * that one level up, for a single-configuration build -- all relative to
+- * this executable, not the working directory, as the game's are. And the
+- * XBE read is the one the game boots (LAUNCHER_GAME_XBE): a disc whose
+- * default.xbe only picks a language has the title's id there but no name. */
+-static int read_cert(const char *xbe)
 + * An update, once the player asks for it: the builder downloads the new
 + * release into the release's own .update folder, checks its SHA-256 and
 + * unpacks it; then this program, the one part of the release still
@@ -94,8 +125,6 @@ index 25ae448..509a826 100644
 +static char   g_upd_latest[64], g_upd_published[40], g_upd_page[256];
 +static double g_upd_size;            /* bytes */
 +static uint64_t g_upd_when;          /* seconds since 1970 it was asked */
-+static char   g_upd_error[600];      /* the last check's or update's failure */
-+static int    g_upd_blocked;         /* a cut-short swap is still to be put right */
 +static char   g_notes_installed[12288], g_notes_latest[12288];
 +static int    g_notes_top;           /* the first block shown: the wheel scrolls */
 +/* The player's choices (update.txt in their folder): check on start, install
@@ -115,14 +144,27 @@ index 25ae448..509a826 100644
 +static int      g_upd_cancelled, g_upd_staged;
 +
 +static int upd_available(void)
-+{
+ {
+-    FILE *f = fopen(xbe, "rb");
+-    unsigned char head[0x200], cert[0xA4];
+-    uint32_t cert_va, base_va, off;
 +#if defined(__APPLE__)
 +    return 0;
 +#else
 +    return g_release && g_update_repo[0];
 +#endif
 +}
-+
+ 
+-    if (!f)
+-        return 0;
+-    if (fread(head, 1, sizeof head, f) != sizeof head) { fclose(f); return 0; }
+-    base_va = *(uint32_t *)(head + 0x0104);
+-    cert_va = *(uint32_t *)(head + 0x0118);
+-    if (cert_va < base_va) { fclose(f); return 0; }
+-    off = cert_va - base_va;
+-    if (fseek(f, (long)off, SEEK_SET) != 0 ||
+-        fread(cert, 1, sizeof cert, f) != sizeof cert) { fclose(f); return 0; }
+-    fclose(f);
 +static void upd_path(char *out, size_t n, const char *name)
 +{
 +#ifdef _WIN32
@@ -131,7 +173,14 @@ index 25ae448..509a826 100644
 +    snprintf(out, n, "%s/%s", g_user_dir, name);
 +#endif
 +}
-+
+ 
+-    g_title_id = *(uint32_t *)(cert + 0x08);
+-    {   /* wszTitleName: 40 UTF-16 units at +0x0C, padded not terminated */
+-        int j, k = 0;
+-        for (j = 0; j < 40 && k < (int)sizeof g_title_name - 1; j++) {
+-            unsigned c = cert[0x0C + j * 2] | (cert[0x0C + j * 2 + 1] << 8);
+-            if (!c) break;
+-            if (c < 0x80) g_title_name[k++] = (char)c;
 +static void upd_prefs_load(void)
 +{
 +    char path[LAUNCHER_PATH + 32], text[512], *line, *next;
@@ -145,30 +194,51 @@ index 25ae448..509a826 100644
 +            *next++ = '\0';
 +            while (*next == '\r' || *next == '\n')
 +                next++;
-+        }
+         }
+-        while (k > 0 && g_title_name[k - 1] == ' ') k--;
+-        g_title_name[k] = '\0';
+-        if (!k) snprintf(g_title_name, sizeof g_title_name, "Xbox game");
 +        if (strncmp(line, "check_on_start=", 15) == 0)
 +            g_upd_on_start = atoi(line + 15) != 0;
 +        else if (strncmp(line, "install_without_asking=", 23) == 0)
 +            g_upd_auto = atoi(line + 23) != 0;
 +        else if (strncmp(line, "skip=", 5) == 0)
 +            snprintf(g_upd_skip, sizeof g_upd_skip, "%s", line + 5);
-+    }
-+}
-+
+     }
+-    lhost_full_path(xbe, g_xbe_found, sizeof g_xbe_found);
+-    return 1;
+ }
+ 
+-static void read_title(void)
 +static void upd_prefs_save(void)
-+{
+ {
+-    const char *env = getenv("RECOMP_GAME_DIR");
+-    char dir[LAUNCHER_PATH], xbe[LAUNCHER_PATH + 64], app[LAUNCHER_PATH];
 +    char path[LAUNCHER_PATH + 32];
 +    FILE *f;
-+
+ 
+-    /* A release's game is the one its builder made; until there is one, the
+-     * name and id are release.json's. */
+-    if (g_release) {
+-        snprintf(xbe, sizeof xbe, "%s/game/" LAUNCHER_GAME_XBE, g_user_dir);
+-        read_cert(xbe);
 +    upd_path(path, sizeof path, "update.txt");
 +    f = fopen(path, "wb");
 +    if (!f)
-+        return;
+         return;
+-    }
 +    fprintf(f, "check_on_start=%d\ninstall_without_asking=%d\nskip=%s\n",
 +            g_upd_on_start, g_upd_auto, g_upd_skip);
 +    fclose(f);
 +}
-+
+ 
+-    /* Set means only this, as it does for the game: finding the XBE
+-     * somewhere else would name a settings file for a different copy.
+-     * Forward slashes throughout, which Windows takes as well. */
+-    if (env && *env) {
+-        snprintf(xbe, sizeof xbe, "%s/" LAUNCHER_GAME_XBE, env);
+-        read_cert(xbe);
+-        return;
 +/* update.json and the notes, as the last check left them. */
 +static void upd_load(void)
 +{
@@ -194,7 +264,7 @@ index 25ae448..509a826 100644
 +        g_upd_newer = g_upd_has_asset = 0;
 +        g_upd_latest[0] = g_upd_published[0] = '\0';
 +        g_upd_when = 0;
-+    }
+     }
 +    upd_path(path, sizeof path, "notes-installed.txt");
 +    if (!g_upd_when || !read_small_file(path, g_notes_installed, sizeof g_notes_installed))
 +        g_notes_installed[0] = '\0';
@@ -202,13 +272,24 @@ index 25ae448..509a826 100644
 +    if (!g_upd_when || !read_small_file(path, g_notes_latest, sizeof g_notes_latest))
 +        g_notes_latest[0] = '\0';
 +}
-+
+ 
+-    if (host_app_bundle_dir(app, sizeof app)) {
+-        snprintf(dir, sizeof dir, "%s", app);
+-        host_path_dirname(dir);
+-        snprintf(xbe, sizeof xbe, "%s/game/" LAUNCHER_GAME_XBE, dir);
+-        if (read_cert(xbe))
+-            return;
+-        snprintf(xbe, sizeof xbe, "%s/Contents/Resources/game/" LAUNCHER_GAME_XBE, app);
+-        if (read_cert(xbe))
+-            return;
+-    }
 +/* Whether the banner and the Update button are up. */
 +static int upd_offered(void)
 +{
 +    return upd_available() && g_upd_newer && strcmp(g_upd_skip, g_upd_latest) != 0;
 +}
-+
+ 
+-    if (!host_exe_path(dir, sizeof dir))
 +static void upd_builder(char *exe, size_t n)
 +{
 +#ifdef _WIN32
@@ -224,7 +305,8 @@ index 25ae448..509a826 100644
 +    const char *argv[3];
 +
 +    if (!upd_available() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
-+        return;
+         return;
+-    host_path_dirname(dir);
 +    upd_builder(exe, sizeof exe);
 +    argv[0] = exe; argv[1] = "update-check"; argv[2] = NULL;
 +    g_upd_checked_now = 1;
@@ -234,20 +316,29 @@ index 25ae448..509a826 100644
 +    else
 +        snprintf(g_upd_error, sizeof g_upd_error, "The builder could not be started (%s).", exe);
 +}
-+
+ 
+-    snprintf(xbe, sizeof xbe, "%s/game/" LAUNCHER_GAME_XBE, dir);
+-    if (read_cert(xbe))
 +static void upd_start_fetch(void)
 +{
 +    char exe[LAUNCHER_PATH + 64];
 +    const char *argv[3];
 +
 +    if (!upd_offered() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
-+        return;
+         return;
+-#ifdef LAUNCHER_GAME_DIR
+-    snprintf(xbe, sizeof xbe, "%s/%s/" LAUNCHER_GAME_XBE, dir, LAUNCHER_GAME_DIR);
+-    if (read_cert(xbe))
 +    if (!g_upd_has_asset) {
 +        /* No archive this launcher can install: the release's page. */
 +        if (g_upd_page[0])
 +            lhost_open(g_upd_page);
-+        return;
-+    }
+         return;
+-    if (strncmp(LAUNCHER_GAME_DIR, "../", 3) == 0) {
+-        snprintf(xbe, sizeof xbe, "%s/%s/" LAUNCHER_GAME_XBE, dir, &LAUNCHER_GAME_DIR[3]);
+-        read_cert(xbe);
+     }
+-#endif
 +    upd_builder(exe, sizeof exe);
 +    argv[0] = exe; argv[1] = "update-fetch"; argv[2] = NULL;
 +    g_upd_error[0] = '\0';
@@ -266,12 +357,50 @@ index 25ae448..509a826 100644
 +    }
 +    g_upd_job = UPD_FETCHING;
 +    g_rel = REL_UPDATING;
-+}
-+
+ }
+ 
+-/* ------------------------------------------------------------- capture */
+-
+-/* What is pressed right now, as a source string, or NULL. Reads the pad
+- * and the keyboard together: which one a person reaches for is the
+- * answer to "what do you want this to be", and asking them to say first
+- * is a question with no purpose.
+- *
+- * Sticks count as four directions rather than two axes, because that is
+- * what the file binds and what a person means when they push one. */
+-static const char *capture_pad(int pad_index)
 +static void upd_line(const char *line)
-+{
+ {
+-    static char out[BIND_SOURCE_LEN];
+-    RecompPadState st;
+-    static const struct { uint16_t mask; const char *name; } k_buttons[] = {
+-        { RECOMP_PAD_A, "a" }, { RECOMP_PAD_B, "b" },
+-        { RECOMP_PAD_X, "x" }, { RECOMP_PAD_Y, "y" },
+-        { RECOMP_PAD_LEFT_SHOULDER, "lshoulder" },
+-        { RECOMP_PAD_RIGHT_SHOULDER, "rshoulder" },
+-        { RECOMP_PAD_START, "start" }, { RECOMP_PAD_BACK, "back" },
+-        { RECOMP_PAD_LEFT_THUMB, "lthumb" },
+-        { RECOMP_PAD_RIGHT_THUMB, "rthumb" },
+-        { RECOMP_PAD_DPAD_UP, "dpad_up" },
+-        { RECOMP_PAD_DPAD_DOWN, "dpad_down" },
+-        { RECOMP_PAD_DPAD_LEFT, "dpad_left" },
+-        { RECOMP_PAD_DPAD_RIGHT, "dpad_right" },
+-        { 0, NULL }
+-    };
+-    const int16_t push = 22000;           /* well past any resting stick */
+-    int i;
+-
+-    if (!recomp_pad_read(pad_index, &st))
+-        return NULL;
 +    char ev[24];
-+
+ 
+-    for (i = 0; k_buttons[i].name; i++)
+-        if (st.buttons & k_buttons[i].mask) {
+-            snprintf(out, sizeof out, "pad:%s", k_buttons[i].name);
+-            return out;
+-        }
+-    if (st.left_trigger > 160)  { snprintf(out, sizeof out, "pad:lt"); return out; }
+-    if (st.right_trigger > 160) { snprintf(out, sizeof out, "pad:rt"); return out; }
 +    if (!json_str(line, "event", ev, sizeof ev))
 +        return;
 +    if (strcmp(ev, "error") == 0) {
@@ -282,7 +411,16 @@ index 25ae448..509a826 100644
 +        char stage[24];
 +        uint64_t now = lhost_ticks();
 +        int i;
-+
+ 
+-    if (st.lx >  push) { snprintf(out, sizeof out, "pad:lx+"); return out; }
+-    if (st.lx < -push) { snprintf(out, sizeof out, "pad:lx-"); return out; }
+-    if (st.ly >  push) { snprintf(out, sizeof out, "pad:ly+"); return out; }
+-    if (st.ly < -push) { snprintf(out, sizeof out, "pad:ly-"); return out; }
+-    if (st.rx >  push) { snprintf(out, sizeof out, "pad:rx+"); return out; }
+-    if (st.rx < -push) { snprintf(out, sizeof out, "pad:rx-"); return out; }
+-    if (st.ry >  push) { snprintf(out, sizeof out, "pad:ry+"); return out; }
+-    if (st.ry < -push) { snprintf(out, sizeof out, "pad:ry-"); return out; }
+-    return NULL;
 +        g_build_progress = json_num(line, "overall");
 +        json_str(line, "label", g_build_label, sizeof g_build_label);
 +        if (!json_str(line, "detail", g_build_detail, sizeof g_build_detail))
@@ -297,16 +435,40 @@ index 25ae448..509a826 100644
 +                    break;
 +                }
 +    }
-+}
-+
+ }
+ 
+-/* The key names the runtime knows by name; everything else is a letter
+- * or a digit and spells itself. Escape is not offered: it is how a
+- * person gets out of the capture. */
+-static const struct { int key; const char *name; } k_named_keys[] = {
+-    { LKEY_RETURN, "RETURN" }, { LKEY_BACK, "BACK" }, { LKEY_SPACE, "SPACE" },
+-    { LKEY_TAB, "TAB" }, { LKEY_UP, "UP" }, { LKEY_DOWN, "DOWN" },
+-    { LKEY_LEFT, "LEFT" }, { LKEY_RIGHT, "RIGHT" },
+-    { LKEY_LSHIFT, "LSHIFT" }, { LKEY_RSHIFT, "RSHIFT" },
+-    { LKEY_LCTRL, "LCTRL" }, { LKEY_RCTRL, "RCTRL" },
+-    { 0, NULL }
+-};
+-
+-static const char *capture_key(void)
 +/* Each entry of `dir` (not . or ..) to fn; 0 when it cannot be read. */
 +static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), void *ctx)
-+{
+ {
+-    static char out[BIND_SOURCE_LEN];
+-    int i, vk;
 +#ifdef _WIN32
 +    char pat[LAUNCHER_PATH + 8];
 +    WIN32_FIND_DATAA fd;
 +    HANDLE h;
-+
+ 
+-    for (i = 0; k_named_keys[i].name; i++)
+-        if (lhost_key_held(k_named_keys[i].key)) {
+-            snprintf(out, sizeof out, "key:%s", k_named_keys[i].name);
+-            return out;
+-        }
+-    for (vk = 'A'; vk <= 'Z'; vk++)
+-        if (lhost_key_held(vk)) {
+-            snprintf(out, sizeof out, "key:%c", (char)vk);
+-            return out;
 +    snprintf(pat, sizeof pat, "%s\\*", dir);
 +    h = FindFirstFileA(pat, &fd);
 +    if (h == INVALID_HANDLE_VALUE)
@@ -315,7 +477,11 @@ index 25ae448..509a826 100644
 +        if (strcmp(fd.cFileName, ".") && strcmp(fd.cFileName, "..") && !fn(fd.cFileName, ctx)) {
 +            FindClose(h);
 +            return 0;
-+        }
+         }
+-    for (vk = '0'; vk <= '9'; vk++)
+-        if (lhost_key_held(vk)) {
+-            snprintf(out, sizeof out, "key:%c", (char)vk);
+-            return out;
 +    } while (FindNextFileA(h, &fd));
 +    FindClose(h);
 +    return 1;
@@ -329,30 +495,49 @@ index 25ae448..509a826 100644
 +        if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && !fn(e->d_name, ctx)) {
 +            closedir(d);
 +            return 0;
-+        }
+         }
+-    return NULL;
 +    closedir(d);
 +    return 1;
 +#endif
-+}
-+
+ }
+ 
+-/* The name a "mouse:" source gives each LMOUSE_* button. */
+-static const char *mouse_source(int button)
 +static int upd_move(const char *from, const char *to)
-+{
+ {
+-    switch (button) {
+-    case LMOUSE_LEFT:   return "mouse:left";
+-    case LMOUSE_RIGHT:  return "mouse:right";
+-    case LMOUSE_MIDDLE: return "mouse:middle";
+-    case LMOUSE_X1:     return "mouse:x1";
+-    case LMOUSE_X2:     return "mouse:x2";
+-    default:            return NULL;
+-    }
 +#ifdef _WIN32
 +    return MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH) != 0;
 +#else
 +    return rename(from, to) == 0;
 +#endif
-+}
-+
+ }
+ 
+-/* The control the selected row binds, or -1 on a head row. */
+-static int capture_control(void)
 +static int upd_mkdir(const char *path)
-+{
+ {
+-    int k = g_bind_top + g_sel - BIND_HEAD_ROWS;
+-
+-    return (k >= 0 && k < BIND_CONTROLS) ? k : -1;
 +#ifdef _WIN32
 +    return CreateDirectoryA(path, NULL) || GetLastError() == ERROR_ALREADY_EXISTS;
 +#else
 +    return mkdir(path, 0755) == 0 || errno == EEXIST;
 +#endif
-+}
-+
+ }
+ 
+-/* Nothing at all held. Entering the capture with A still down would
+- * otherwise bind A to whatever the person was trying to rebind. */
+-static int everything_released(int pad_index)
 +#define UPD_MAX_ENTRIES 128
 +typedef struct {
 +    const char *from, *to;           /* folders */
@@ -362,7 +547,9 @@ index 25ae448..509a826 100644
 +} UpdMoves;
 +
 +static int upd_collect(const char *name, void *ctx)
-+{
+ {
+-    return capture_pad(pad_index) == NULL && capture_key() == NULL &&
+-           !lhost_key_held(LKEY_ESCAPE);
 +    UpdMoves *m = ctx;
 +
 +    if (m->skip && strcmp(name, m->skip) == 0)
@@ -371,21 +558,30 @@ index 25ae448..509a826 100644
 +        return 0;
 +    snprintf(m->names[m->count++], sizeof m->names[0], "%s", name);
 +    return 1;
-+}
-+
+ }
+ 
+-static void capture_tick(void)
 +/* Move the first `n` of m's entries from m->from to m->to (back = 1: the
 + * other way). The number moved. */
 +static int upd_move_all(const UpdMoves *m, int n, int back)
-+{
+ {
+-    const BindPort *bp = &g_bind.port[g_bind_port];
+-    int pad = bp->device == BIND_DEV_PAD ? bp->pad : 0;
+-    const char *got;
 +    char a[LAUNCHER_PATH + 160], b[LAUNCHER_PATH + 160];
 +    int i;
-+
+ 
+-    if (!g_capture_armed) {
+-        g_capture_armed = everything_released(pad);
+-        return;
 +    for (i = 0; i < n; i++) {
 +        snprintf(a, sizeof a, "%s/%s", back ? m->to : m->from, m->names[i]);
 +        snprintf(b, sizeof b, "%s/%s", back ? m->from : m->to, m->names[i]);
 +        if (!upd_move(a, b))
 +            break;
-+    }
+     }
+-    if (lhost_key_held(LKEY_ESCAPE)) {
+-        g_capturing = 0;
 +    return i;
 +}
 +
@@ -412,30 +608,52 @@ index 25ae448..509a826 100644
 +                 "The update failed, and %s/.update could not be written to put the "
 +                 "release folder back. Start the launcher again: it finishes the "
 +                 "update or puts it back then.", g_release_dir);
-+        return;
-+    }
+         return;
+     }
+-    got = (g_bind_col == 0) ? capture_pad(pad) : capture_key();
+-    if (!got)
 +    if (upd_recover_run()) {
 +        upd_path(marker, sizeof marker, "update-rebuild");
 +        remove(marker);
-+        return;
-+    }
+         return;
+-
+-    {
+-        int k = capture_control();
+-
+-        if (k >= 0) {
+-            char *dst = (g_bind_col == 0) ? g_bind.port[g_bind_port].pad_src[k]
+-                                          : g_bind.port[g_bind_port].key_src[k];
+-            snprintf(dst, BIND_SOURCE_LEN, "%s", got);
+-            g_bind_dirty = 1;
+-        }
+     }
+-    g_capturing = 0;
 +    snprintf(g_upd_error, sizeof g_upd_error,
 +             "The update failed and the release folder (%s) could not be put back as it "
 +             "was. Close anything using it and start the launcher again: it finishes "
 +             "putting it back then.", g_release_dir);
-+}
-+
+ }
+ 
+-/* A mouse button while a binding waits for its answer. In the keyboard
+- * and mouse column it is the answer, whichever button; in the pad column
+- * it is not something a pad can do, so it gives up, as Escape does. The
+- * press that started the capture arrived before it did, and a button
+- * still held from it sends no second press, so it cannot bind itself. */
+-static int capture_mouse(int button)
 +/* The swap: the release's files to .update/old, the new release's in.
 + * Undone, as far as it got, when a move fails. 1 when done. */
 +static int upd_swap(void)
-+{
+ {
+-    const char *got = mouse_source(button);
+-    int k = capture_control();
 +    static UpdMoves out, in;
 +    char work[LAUNCHER_PATH + 32], old[LAUNCHER_PATH + 32], staged[LAUNCHER_PATH + 300];
 +    char self[LAUNCHER_PATH], probe[LAUNCHER_PATH + 300];
 +    const char *base;
 +    FILE *f;
 +    int moved;
-+
+ 
+-    if (!g_capturing)
 +    if (!host_exe_path(self, sizeof self))
 +        return 0;
 +    base = strrchr(self, '/');
@@ -453,8 +671,14 @@ index 25ae448..509a826 100644
 +    in.from = staged;
 +    if (!upd_each(staged, upd_collect, &in) || in.count != 1) {
 +        snprintf(g_upd_error, sizeof g_upd_error, "The new version's files are not where they should be (%s).", staged);
-+        return 0;
-+    }
+         return 0;
+-    if (!g_capture_armed)
+-        return 1;                       /* still waiting for a clean start */
+-    if (g_bind_col == 1 && got && k >= 0) {
+-        snprintf(g_bind.port[g_bind_port].key_src[k], BIND_SOURCE_LEN, "%s", got);
+-        g_bind_dirty = 1;
+     }
+-    g_capturing = 0;
 +    snprintf(staged + strlen(staged), sizeof staged - strlen(staged), "/%s", in.names[0]);
 +    snprintf(probe, sizeof probe, "%s/%s", staged, base);
 +    f = fopen(probe, "rb");
@@ -520,27 +744,72 @@ index 25ae448..509a826 100644
 +    }
 +    upd_journal(NULL);
 +    lhost_close();
-+    return 1;
-+}
-+
+     return 1;
+ }
+ 
+-/* ------------------------------------------------------------ persistence */
+-
+-static void settings_load(void)
 +/* The swap's journal, .update/swap.txt: its phase ("out" moving the old
 + * entries aside, "in" moving the new ones in, "undo" putting the old ones
 + * back), the staged release's folder, then the release's own entries, a
 + * line each. NULL deletes it. Flushed to the disk before a move follows.
 + * 0 when it cannot be written. */
 +static int upd_journal(const char *phase)
-+{
+ {
+-    char path[1024];
+-
+-    recomp_settings_defaults(&g_settings);
+-    if (recomp_settings_path(g_title_id, path, sizeof path))
+-        recomp_settings_read(path, &g_settings);
+-
+-    g_widescreen = g_settings.widescreen;
+-    k_frame_caps = recomp_title_keeps_time() ? k_frame_caps_time : k_frame_caps_console;
+-    g_frame_cap_index = 0;
+-    {
+-        int i;
+-        for (i = 0; k_frame_caps[i]; i++)
+-            if (strcasecmp(g_settings.frame_cap, k_frame_caps[i]) == 0) {
+-                g_frame_cap_index = i;
+-                break;
+-            }
+-    }
+-
+-    /* The choice nearest the file's rows. A height set by hand between two
+-     * is shown as the nearer and kept as it is unless the row is moved. */
+-    g_res_index = 0;
+-    g_res_loaded = -1;
+-    if (g_settings.resolution != RECOMP_RESOLUTION_NATIVE) {
+-        int i, best = -1;
+-        for (i = 1; i < RECOMP_RESOLUTION_CHOICES; i++) {
+-            int d = abs(recomp_resolution_choices[i] - g_settings.resolution);
+-            if (best < 0 || d < best) {
+-                best = d;
+-                g_res_index = i;
+-            }
+-        }
+-        if (best != 0)
+-            g_res_loaded = g_res_index;
+-    }
 +    char path[LAUNCHER_PATH + 32], tmp[LAUNCHER_PATH + 32];
 +    FILE *f;
 +    int i, ok;
-+
+ 
+-    g_aniso_index = 0;
+-    {
+-        int i;
+-        for (i = 0; i < (int)(sizeof k_aniso_values / sizeof k_aniso_values[0]); i++)
+-            if (g_settings.anisotropy >= k_aniso_values[i])
+-                g_aniso_index = i;
 +    snprintf(path, sizeof path, "%s/.update/swap.txt", g_release_dir);
 +    snprintf(tmp, sizeof tmp, "%s/.update/swap.tmp", g_release_dir);
 +    if (!phase) {
 +        remove(path);
 +        remove(tmp);
 +        return 1;
-+    }
+     }
+-
+-    g_link_mode = LINK_OFF;
 +    /* Written whole beside it, then put in its place in one step: a crash
 +     * leaves the journal before or after, never half of one. */
 +    f = fopen(tmp, "wb");
@@ -563,7 +832,11 @@ index 25ae448..509a826 100644
 +#else
 +    if (rename(tmp, path) != 0)
 +        return 0;
-+    {
+     {
+-        int i;
+-        for (i = 0; k_link_modes[i]; i++)
+-            if (strcasecmp(g_settings.syslink, k_link_modes[i]) == 0)
+-                g_link_mode = i;
 +        char dir[LAUNCHER_PATH + 32];
 +        int fd;
 +
@@ -573,18 +846,32 @@ index 25ae448..509a826 100644
 +            fsync(fd);
 +            close(fd);
 +        }
-+    }
+     }
+-    /* A pair set up by hand is left as it is unless the row is moved. */
+-    if (strcasecmp(g_settings.syslink, "udp") == 0)
+-        g_link_mode = LINK_BY_HAND;
+-    snprintf(g_port_text, sizeof g_port_text, "%d", g_settings.syslink_port);
+-    build_link_rows();
 +    return 1;
 +#endif
-+}
-+
+ }
+ 
+-static void bindings_load(void)
 +static int upd_exists(const char *path)
-+{
+ {
+-    char path[1024];
 +    struct stat st;
-+
+ 
+-    bind_defaults(&g_bind);
+-    if (bind_config_path(path, sizeof path))
+-        bind_load(path, &g_bind);
+-    recomp_pad_set_api(g_bind.pad_api == BIND_PAD_API_XINPUT
+-                       ? RECOMP_PAD_API_XINPUT : RECOMP_PAD_API_SDL);
+-    g_bind_dirty = 0;
 +    return stat(path, &st) == 0;
-+}
-+
+ }
+ 
+-static void bindings_save(void)
 +/* Finish or undo the swap the journal describes. "in": the staged entries
 + * not yet in the release go in. "out" or "undo": every entry of the release
 + * the journal does not name is a new one and goes back to staged; each
@@ -592,7 +879,12 @@ index 25ae448..509a826 100644
 + * (if it is there) first going back to staged. 1 when every move worked,
 + * and the journal is gone. */
 +static int upd_recover_run(void)
-+{
+ {
+-    char path[1024];
+-
+-    if (g_bind_dirty && bind_config_path(path, sizeof path))
+-        if (bind_save(path, &g_bind))
+-            g_bind_dirty = 0;
 +    static char text[UPD_MAX_ENTRIES * 130 + LAUNCHER_PATH + 400];
 +    static UpdMoves here, staged_m;
 +    char journal[LAUNCHER_PATH + 32], old[LAUNCHER_PATH + 32], staged[LAUNCHER_PATH + 300];
@@ -668,14 +960,103 @@ index 25ae448..509a826 100644
 +        return 0;
 +    remove(journal);
 +    return 1;
-+}
-+
+ }
+ 
+-static int settings_save(void)
 +/* At start, before anything of the release is read (release.json may be
 + * one of the entries moved aside): a swap a crash or the power cut short is
 + * finished ("in": the game is then rebuilt, as the marker written before
 + * that phase says) or undone. */
++/* One launcher of a release at a time may recover, check, fetch or swap:
++ * a second one (a double double-click) could otherwise clear .update or
++ * move files under a swap the first is doing. Held until the process ends.
++ * The launcher a swap starts waits for the one that started it to go. */
++static int upd_lock(void)
+ {
+-    char path[1024];
++#ifdef _WIN32
++    char name[96];
++    unsigned long h = 5381;
++    const char *c;
++    HANDLE m;
++    DWORD w;
+ 
+-#ifdef LAUNCHER_NO_WIDESCREEN
+-    /* Not offered, so not left on by an older file either. */
+-    g_settings.widescreen = 0;
+-    g_settings.hor_plus = 0.0;
++    for (c = g_release_dir; *c; c++) {
++        int ch = *c == '/' ? '\\' : (unsigned char)*c;
++        h = h * 33 + (unsigned long)(ch >= 'A' && ch <= 'Z' ? ch + 32 : ch);
++    }
++    snprintf(name, sizeof name, "Local\\xboxrecomp-update-%08lx", h & 0xFFFFFFFFul);
++    m = CreateMutexA(NULL, FALSE, name);
++    if (!m)
++        return 0;
++    w = WaitForSingleObject(m, 10000);
++    return w == WAIT_OBJECT_0 || w == WAIT_ABANDONED;   /* the handle stays open */
+ #else
+-    /* The file holds more than the switch: how far the camera is widened
+-     * and which register its projection is in. Neither is asked for here --
+-     * a player should not have to know that 0.75 is (4/3)/(16/9), nor have
+-     * any way to choose a per-game constant -- and neither is overwritten
+-     * unless the switch was moved, so a value set by hand in the file
+-     * survives every Play. */
+-    recomp_settings_set_widescreen(&g_settings, g_widescreen);
+-#endif
+-    snprintf(g_settings.frame_cap, sizeof g_settings.frame_cap, "%s",
+-             k_frame_caps[g_frame_cap_index]);
+-    g_settings.anisotropy = k_aniso_values[g_aniso_index];
+-    if (g_res_index != g_res_loaded)
+-        g_settings.resolution = recomp_resolution_choices[g_res_index];
+-    if (g_link_mode != LINK_BY_HAND)
+-        snprintf(g_settings.syslink, sizeof g_settings.syslink, "%s",
+-                 k_link_modes[g_link_mode]);
+-    g_settings.syslink_port = link_port();
++    int fd = open(g_release_dir, O_RDONLY), i;
+ 
+-    if (!recomp_settings_path(g_title_id, path, sizeof path))
++    if (fd < 0)
+         return 0;
+-    return recomp_settings_write(path, &g_settings);
++    for (i = 0; i < 100; i++) {
++        if (flock(fd, LOCK_EX | LOCK_NB) == 0)
++            return 1;                       /* fd stays open */
++        usleep(100000);
++    }
++    close(fd);
++    return 0;
++#endif
+ }
+ 
+-/* ---------------------------------------------------------------- launch */
+-
+-static int launch_game(void)
 +static void upd_recover(void)
-+{
+ {
+-    char exe[LAUNCHER_PATH + 64], dir[LAUNCHER_PATH];
+-
+-    /* A release's game is in the player's folder, beside its game files. */
+-    if (g_release) {
+-        snprintf(exe, sizeof exe, "%s/%s", g_user_dir, g_release_exe);
+-        return lhost_launch(exe, g_user_dir);
++    if (!upd_lock()) {
++        /* Another launcher of this release is open: it does the updating. */
++        g_upd_blocked = 1;
++        return;
+     }
+-
+-    /* Beside this executable, whatever the working directory is: a
+-     * shortcut on a desktop must work as well as a double-click. */
+-    if (!host_exe_path(dir, sizeof dir))
+-        dir[0] = '\0';
+-    host_path_dirname(dir);
+-#ifdef _WIN32
+-    snprintf(exe, sizeof exe, "%s\\%s", dir, LAUNCHER_GAME_EXE);
+-#else
+-    snprintf(exe, sizeof exe, "%s/%s", dir, LAUNCHER_GAME_EXE);
+-#endif
+-    return lhost_launch(exe, dir);
 +    if (upd_recover_run())
 +        return;
 +    /* Left as it is: the journal and the files aside stay for the next
@@ -687,13 +1068,26 @@ index 25ae448..509a826 100644
 +             "Close anything using that folder and start the launcher again.", g_release_dir);
 +    /* The setup screen shows this one (a build can still go ahead). */
 +    snprintf(g_rel_error, sizeof g_rel_error, "%s", g_upd_error);
-+}
-+
+ }
+ 
+-/* ------------------------------------------------------------------- pad */
+-
+-/* A pad held in a direction should repeat, but not instantly and not at
+- * the polling rate, or one nudge runs the value to its end. */
+-typedef struct PadNav {
+-    uint16_t last;
+-    uint64_t held_since, last_repeat;
+-    int      last_dir_x, last_dir_y;
+-} PadNav;
+-
+-static PadNav g_pad;
 +static void upd_tick(void)
 +{
 +    char line[4096];
 +    int n = 0, code;
-+
+ 
+-#define PAD_REPEAT_DELAY 380
+-#define PAD_REPEAT_RATE  110
 +    while (n++ < 64 && lhost_job_line(line, sizeof line))
 +        upd_line(line);
 +    code = lhost_job_status();
@@ -724,12 +1118,15 @@ index 25ae448..509a826 100644
 +    }
 +    g_rel = REL_READY;
 +}
-+
+ 
+-static int pad_axis(int16_t v)
 +/* Whatever is due: a check on start, once nothing else runs. (The job
 + * slot is the build's too: lhost_job_status says -1 before any job, so
 + * whether it is free is known from g_rel and g_upd_job, not from it.) */
 +static void upd_poll(void)
-+{
+ {
+-    const int16_t dead = 16000;
+-    return v > dead ? 1 : (v < -dead ? -1 : 0);
 +    if (g_upd_job != UPD_IDLE) {
 +        upd_tick();
 +        return;
@@ -743,62 +1140,1070 @@ index 25ae448..509a826 100644
 +        else
 +            upd_start_check();
 +    }
-+}
-+
- /* The name and id out of the game's own XBE, so the launcher says what it
-  * launches without being told at build time -- and, more to the point, so
-  * it writes the settings file the game will read, which is named after the
-@@ -1321,8 +2010,11 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
+ }
  
- /* ----------------------------------------------------------------- state */
+-/* Fills dx/dy/accept/cancel/tab with edges: each is non-zero for one
+- * frame per press, or repeatedly while a direction is held. */
+-static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
++/* The name and id out of the game's own XBE, so the launcher says what it
++ * launches without being told at build time -- and, more to the point, so
++ * it writes the settings file the game will read, which is named after the
++ * title id. A launcher that cannot find the XBE writes default.conf, which
++ * the game never reads, so every setting chosen here would quietly do
++ * nothing.
++ *
++ * Looked for exactly where the game's find_game() looks, in its order:
++ * RECOMP_GAME_DIR alone if it is set; on macOS, from inside an application
++ * bundle, a "game" folder beside the bundle, then one in its Resources; else
++ * a "game" folder beside the executable, else the title's YOUR_GAME_DIR
++ * (LAUNCHER_GAME_DIR, read out of its main.c by recomp_add_launcher), else
++ * that one level up, for a single-configuration build -- all relative to
++ * this executable, not the working directory, as the game's are. And the
++ * XBE read is the one the game boots (LAUNCHER_GAME_XBE): a disc whose
++ * default.xbe only picks a language has the title's id there but no name. */
++static int read_cert(const char *xbe)
+ {
+-    RecompPadState st;
+-    uint64_t now = lhost_ticks();
+-    uint16_t b;
+-    int x, y, i, connected = 0;
+-
+-    *dx = *dy = *accept = *cancel = *tab = 0;
++    FILE *f = fopen(xbe, "rb");
++    unsigned char head[0x200], cert[0xA4];
++    uint32_t cert_va, base_va, off;
+ 
+-    memset(&st, 0, sizeof st);
+-    for (i = 0; i < RECOMP_PAD_SLOTS; i++)
+-        if (recomp_pad_read(i, &st)) { connected = 1; break; }
+-    if (!connected) {
+-        g_pad.last = 0;
++    if (!f)
+         return 0;
+-    }
+-
+-    b = st.buttons;
+-    x = pad_axis(st.lx);
+-    y = -pad_axis(st.ly);                          /* screen y grows downward */
+-    if (b & RECOMP_PAD_DPAD_LEFT)  x = -1;
+-    if (b & RECOMP_PAD_DPAD_RIGHT) x = 1;
+-    if (b & RECOMP_PAD_DPAD_UP)    y = -1;
+-    if (b & RECOMP_PAD_DPAD_DOWN)  y = 1;
++    if (fread(head, 1, sizeof head, f) != sizeof head) { fclose(f); return 0; }
++    base_va = *(uint32_t *)(head + 0x0104);
++    cert_va = *(uint32_t *)(head + 0x0118);
++    if (cert_va < base_va) { fclose(f); return 0; }
++    off = cert_va - base_va;
++    if (fseek(f, (long)off, SEEK_SET) != 0 ||
++        fread(cert, 1, sizeof cert, f) != sizeof cert) { fclose(f); return 0; }
++    fclose(f);
+ 
+-    if (x != g_pad.last_dir_x || y != g_pad.last_dir_y) {
+-        g_pad.last_dir_x = x;
+-        g_pad.last_dir_y = y;
+-        g_pad.held_since = now;
+-        g_pad.last_repeat = now;
+-        *dx = x;
+-        *dy = y;
+-    } else if ((x || y) && now - g_pad.held_since > PAD_REPEAT_DELAY &&
+-               now - g_pad.last_repeat > PAD_REPEAT_RATE) {
+-        g_pad.last_repeat = now;
+-        *dx = x;
+-        *dy = y;
++    g_title_id = *(uint32_t *)(cert + 0x08);
++    {   /* wszTitleName: 40 UTF-16 units at +0x0C, padded not terminated */
++        int j, k = 0;
++        for (j = 0; j < 40 && k < (int)sizeof g_title_name - 1; j++) {
++            unsigned c = cert[0x0C + j * 2] | (cert[0x0C + j * 2 + 1] << 8);
++            if (!c) break;
++            if (c < 0x80) g_title_name[k++] = (char)c;
++        }
++        while (k > 0 && g_title_name[k - 1] == ' ') k--;
++        g_title_name[k] = '\0';
++        if (!k) snprintf(g_title_name, sizeof g_title_name, "Xbox game");
+     }
+-
+-    /* Buttons on the press, not the release. */
+-    if ((b & RECOMP_PAD_A) && !(g_pad.last & RECOMP_PAD_A)) *accept = 1;
+-    if ((b & RECOMP_PAD_B) && !(g_pad.last & RECOMP_PAD_B)) *cancel = 1;
+-    if ((b & RECOMP_PAD_RIGHT_SHOULDER) &&
+-        !(g_pad.last & RECOMP_PAD_RIGHT_SHOULDER)) *tab = 1;
+-    if ((b & RECOMP_PAD_LEFT_SHOULDER) &&
+-        !(g_pad.last & RECOMP_PAD_LEFT_SHOULDER)) *tab = -1;
+-    if ((b & RECOMP_PAD_START) && !(g_pad.last & RECOMP_PAD_START)) *accept = 1;
+-
+-    g_pad.last = b;
++    lhost_full_path(xbe, g_xbe_found, sizeof g_xbe_found);
+     return 1;
+ }
+ 
+-/* ----------------------------------------------------------------- state */
++static void read_title(void)
++{
++    const char *env = getenv("RECOMP_GAME_DIR");
++    char dir[LAUNCHER_PATH], xbe[LAUNCHER_PATH + 64], app[LAUNCHER_PATH];
  
 -typedef enum { TAB_VIDEO, TAB_INPUT, TAB_LINK, TAB_ABOUT, TAB_COUNT } Tab;
 -static const char *const k_tab_names[TAB_COUNT] = { "VIDEO", "INPUT", "SYSTEM LINK", "ABOUT" };
++    /* A release's game is the one its builder made; until there is one, the
++     * name and id are release.json's. */
++    if (g_release) {
++        snprintf(xbe, sizeof xbe, "%s/game/" LAUNCHER_GAME_XBE, g_user_dir);
++        read_cert(xbe);
++        return;
++    }
+ 
+-static Tab    g_tab;
+-static Tab    g_tab_from;
+-static double g_tab_t = 1.0;
+-static int    g_rows_on_tab;
+-static double g_pulse;
+-static int    g_pad_seen;
++    /* Set means only this, as it does for the game: finding the XBE
++     * somewhere else would name a settings file for a different copy.
++     * Forward slashes throughout, which Windows takes as well. */
++    if (env && *env) {
++        snprintf(xbe, sizeof xbe, "%s/" LAUNCHER_GAME_XBE, env);
++        read_cert(xbe);
++        return;
++    }
+ 
+-/* The list of settings rows on this tab, or NULL for a tab without one. */
+-static Row *tab_rows(int *count)
+-{
+-    if (g_tab == TAB_VIDEO) {
+-        *count = g_video_count;
+-        return g_video_rows;
++    if (host_app_bundle_dir(app, sizeof app)) {
++        snprintf(dir, sizeof dir, "%s", app);
++        host_path_dirname(dir);
++        snprintf(xbe, sizeof xbe, "%s/game/" LAUNCHER_GAME_XBE, dir);
++        if (read_cert(xbe))
++            return;
++        snprintf(xbe, sizeof xbe, "%s/Contents/Resources/game/" LAUNCHER_GAME_XBE, app);
++        if (read_cert(xbe))
++            return;
+     }
+-    if (g_tab == TAB_LINK) {
+-        *count = g_link_count;
+-        return g_link_rows;
++
++    if (!host_exe_path(dir, sizeof dir))
++        return;
++    host_path_dirname(dir);
++
++    snprintf(xbe, sizeof xbe, "%s/game/" LAUNCHER_GAME_XBE, dir);
++    if (read_cert(xbe))
++        return;
++#ifdef LAUNCHER_GAME_DIR
++    snprintf(xbe, sizeof xbe, "%s/%s/" LAUNCHER_GAME_XBE, dir, LAUNCHER_GAME_DIR);
++    if (read_cert(xbe))
++        return;
++    if (strncmp(LAUNCHER_GAME_DIR, "../", 3) == 0) {
++        snprintf(xbe, sizeof xbe, "%s/%s/" LAUNCHER_GAME_XBE, dir, &LAUNCHER_GAME_DIR[3]);
++        read_cert(xbe);
+     }
+-    *count = 0;
+-    return NULL;
++#endif
+ }
+ 
+-/* ---- the System Link tab's addresses ---- */
++/* ------------------------------------------------------------- capture */
+ 
+-static void probe_thread(void)
++/* What is pressed right now, as a source string, or NULL. Reads the pad
++ * and the keyboard together: which one a person reaches for is the
++ * answer to "what do you want this to be", and asking them to say first
++ * is a question with no purpose.
++ *
++ * Sticks count as four directions rather than two axes, because that is
++ * what the file binds and what a person means when they push one. */
++static const char *capture_pad(int pad_index)
+ {
+-    net_upnp_probe(&g_probe);
+-    lhost_publish(&g_probe_state, 2);
+-}
++    static char out[BIND_SOURCE_LEN];
++    RecompPadState st;
++    static const struct { uint16_t mask; const char *name; } k_buttons[] = {
++        { RECOMP_PAD_A, "a" }, { RECOMP_PAD_B, "b" },
++        { RECOMP_PAD_X, "x" }, { RECOMP_PAD_Y, "y" },
++        { RECOMP_PAD_LEFT_SHOULDER, "lshoulder" },
++        { RECOMP_PAD_RIGHT_SHOULDER, "rshoulder" },
++        { RECOMP_PAD_START, "start" }, { RECOMP_PAD_BACK, "back" },
++        { RECOMP_PAD_LEFT_THUMB, "lthumb" },
++        { RECOMP_PAD_RIGHT_THUMB, "rthumb" },
++        { RECOMP_PAD_DPAD_UP, "dpad_up" },
++        { RECOMP_PAD_DPAD_DOWN, "dpad_down" },
++        { RECOMP_PAD_DPAD_LEFT, "dpad_left" },
++        { RECOMP_PAD_DPAD_RIGHT, "dpad_right" },
++        { 0, NULL }
++    };
++    const int16_t push = 22000;           /* well past any resting stick */
++    int i;
+ 
+-/* While the tab is showing: this PC's address, once, and -- for a host that
+- * lets the router be asked -- the router's internet address, asked once on a
+- * thread of its own, since a router that does not answer takes two seconds
+- * to say so. Nothing is opened from here; the game does that while it hosts. */
+-static void link_tab_tick(void)
+-{
+-    if (!g_lan_addr[0] && !net_local_address(g_lan_addr, sizeof g_lan_addr))
+-        snprintf(g_lan_addr, sizeof g_lan_addr, "?");
+-    /* Only this thread moves it off 0, so asking and starting are one. */
+-    if (g_link_mode == LINK_HOST && g_settings.syslink_upnp &&
+-        lhost_read(&g_probe_state) == 0) {
+-        lhost_publish(&g_probe_state, 1);
+-        if (!lhost_thread(probe_thread))
+-            lhost_publish(&g_probe_state, 0);
+-    }
+-}
++    if (!recomp_pad_read(pad_index, &st))
++        return NULL;
+ 
+-/* What a host tells its friends: the internet address when the router gave
+- * one, else this PC's address on its own network. */
+-static void link_share_address(char *out, size_t n)
+-{
+-    if (g_settings.syslink_upnp && lhost_read(&g_probe_state) == 2 &&
+-        g_probe.state == NET_UPNP_FOUND)
+-        snprintf(out, n, "%s:%d", g_probe.external, link_port());
+-    else
+-        snprintf(out, n, "%s:%d", g_lan_addr, link_port());
+-}
++    for (i = 0; k_buttons[i].name; i++)
++        if (st.buttons & k_buttons[i].mask) {
++            snprintf(out, sizeof out, "pad:%s", k_buttons[i].name);
++            return out;
++        }
++    if (st.left_trigger > 160)  { snprintf(out, sizeof out, "pad:lt"); return out; }
++    if (st.right_trigger > 160) { snprintf(out, sizeof out, "pad:rt"); return out; }
+ 
+-static void copy_text(const char *s)
+-{
+-    if (lhost_copy(s))
+-        g_copied_until = lhost_ticks() + 1500;
++    if (st.lx >  push) { snprintf(out, sizeof out, "pad:lx+"); return out; }
++    if (st.lx < -push) { snprintf(out, sizeof out, "pad:lx-"); return out; }
++    if (st.ly >  push) { snprintf(out, sizeof out, "pad:ly+"); return out; }
++    if (st.ly < -push) { snprintf(out, sizeof out, "pad:ly-"); return out; }
++    if (st.rx >  push) { snprintf(out, sizeof out, "pad:rx+"); return out; }
++    if (st.rx < -push) { snprintf(out, sizeof out, "pad:rx-"); return out; }
++    if (st.ry >  push) { snprintf(out, sizeof out, "pad:ry+"); return out; }
++    if (st.ry < -push) { snprintf(out, sizeof out, "pad:ry-"); return out; }
++    return NULL;
+ }
+ 
+-/* After the mode row moved: the list is a different length now. */
+-static void link_rows_changed(void)
+-{
+-    build_link_rows();
+-    if (g_sel >= g_link_count)
+-        g_sel = g_link_count - 1;
+-}
++/* The key names the runtime knows by name; everything else is a letter
++ * or a digit and spells itself. Escape is not offered: it is how a
++ * person gets out of the capture. */
++static const struct { int key; const char *name; } k_named_keys[] = {
++    { LKEY_RETURN, "RETURN" }, { LKEY_BACK, "BACK" }, { LKEY_SPACE, "SPACE" },
++    { LKEY_TAB, "TAB" }, { LKEY_UP, "UP" }, { LKEY_DOWN, "DOWN" },
++    { LKEY_LEFT, "LEFT" }, { LKEY_RIGHT, "RIGHT" },
++    { LKEY_LSHIFT, "LSHIFT" }, { LKEY_RSHIFT, "RSHIFT" },
++    { LKEY_LCTRL, "LCTRL" }, { LKEY_RCTRL, "RCTRL" },
++    { 0, NULL }
++};
+ 
+-static ThemeRect tab_rect(int i)
++static const char *capture_key(void)
+ {
+-    ThemeRect r;
+-    r.w = 130;
+-    r.h = 40;
+-    r.x = 60 + i * (r.w + 14);
+-    r.y = 92;
+-    return r;
+-}
++    static char out[BIND_SOURCE_LEN];
++    int i, vk;
+ 
+-static ThemeRect row_rect(int i)
+-{
+-    ThemeRect r;
+-    r.x = 60;
+-    r.y = 168 + i * 62;
+-    r.w = g_cw - 120;
+-    r.h = 52;
+-    return r;
+-}
+-
+-/* Where a row's arrows are drawn: theme_arrows puts the left one at this
+- * box's left edge and the right one at its right edge. Drawing and clicking
+- * both come from here -- the click test once kept its own numbers, which
+- * put the drawn left arrow inside its "right" zone, so clicking it moved a
+- * setting the wrong way. */
+-static ThemeRect arrows_rect(ThemeRect row)
+-{
+-    ThemeRect a = row;
+-
+-    a.x = row.x + row.w - 46;
+-    a.w = 30;
+-    return a;
++    for (i = 0; k_named_keys[i].name; i++)
++        if (lhost_key_held(k_named_keys[i].key)) {
++            snprintf(out, sizeof out, "key:%s", k_named_keys[i].name);
++            return out;
++        }
++    for (vk = 'A'; vk <= 'Z'; vk++)
++        if (lhost_key_held(vk)) {
++            snprintf(out, sizeof out, "key:%c", (char)vk);
++            return out;
++        }
++    for (vk = '0'; vk <= '9'; vk++)
++        if (lhost_key_held(vk)) {
++            snprintf(out, sizeof out, "key:%c", (char)vk);
++            return out;
++        }
++    return NULL;
+ }
+ 
+-/* Which arrow a click at mx on this row means: -1 the left, +1 the right,
+- * 0 neither. Each target is half the arrows' box, stretched outward -- the
+- * left back to where the value column ends, the right out to the row's
+- * edge -- so a 7-pixel triangle is not all there is to hit. */
+-static int hit_arrow(ThemeRect row, int mx)
++/* The name a "mouse:" source gives each LMOUSE_* button. */
++static const char *mouse_source(int button)
+ {
+-    ThemeRect a = arrows_rect(row);
+-    int mid = a.x + a.w / 2;
+-
+-    if (mx >= row.x + row.w - 60 && mx < mid)
+-        return -1;
+-    if (mx >= mid && mx < row.x + row.w)
+-        return 1;
+-    return 0;
++    switch (button) {
++    case LMOUSE_LEFT:   return "mouse:left";
++    case LMOUSE_RIGHT:  return "mouse:right";
++    case LMOUSE_MIDDLE: return "mouse:middle";
++    case LMOUSE_X1:     return "mouse:x1";
++    case LMOUSE_X2:     return "mouse:x2";
++    default:            return NULL;
++    }
+ }
+ 
+-static void set_tab(Tab t)
++/* The control the selected row binds, or -1 on a head row. */
++static int capture_control(void)
+ {
+-    if (t == g_tab)
+-        return;
+-    g_tab_from = g_tab;
+-    g_tab = t;
+-    g_tab_t = 0.0;
+-    g_sel = 0;
+-}
++    int k = g_bind_top + g_sel - BIND_HEAD_ROWS;
+ 
+-static void rows_for_tab(void)
+-{
+-    g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
+-                  : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
+-                  : (g_tab == TAB_LINK)  ? g_link_count : 0;
+-    if (g_sel >= g_rows_on_tab)
+-        g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
++    return (k >= 0 && k < BIND_CONTROLS) ? k : -1;
+ }
+ 
+-static void do_play(void)
++/* Nothing at all held. Entering the capture with A still down would
++ * otherwise bind A to whatever the person was trying to rebind. */
++static int everything_released(int pad_index)
+ {
+-    settings_save();
+-    bindings_save();
+-    if (launch_game())
+-        lhost_close();
++    return capture_pad(pad_index) == NULL && capture_key() == NULL &&
++           !lhost_key_held(LKEY_ESCAPE);
+ }
+ 
+-/* The input list is longer than the screen, so moving off either end
+- * scrolls it rather than wrapping: a list that wraps from "A" to "right
+- * stick press" is a list nobody can walk down. */
+-static void input_move(int dy)
++static void capture_tick(void)
+ {
+-    int k = g_bind_top + g_sel + dy;
+-
+-    if (k < 0) k = 0;
+-    if (k >= BIND_TOTAL_ROWS) k = BIND_TOTAL_ROWS - 1;
+-    if (k < g_bind_top)
+-        g_bind_top = k;
+-    else if (k >= g_bind_top + BIND_ROWS_VISIBLE)
+-        g_bind_top = k - BIND_ROWS_VISIBLE + 1;
+-    g_sel = k - g_bind_top;
+-}
+-
+-static void setup_nav(int dx, int dy, int accept, int cancel);
+-static int  sea_footer_click(int mx, int my);
+-static ThemeRect sea_ok_rect(void);
++    const BindPort *bp = &g_bind.port[g_bind_port];
++    int pad = bp->device == BIND_DEV_PAD ? bp->pad : 0;
++    const char *got;
+ 
+-static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+-{
+-    if (g_release && g_rel != REL_READY) {
+-        setup_nav(dx, dy, accept, cancel);
++    if (!g_capture_armed) {
++        g_capture_armed = everything_released(pad);
+         return;
+     }
+-    if (g_capturing) {
+-        /* While waiting for a press, nothing else means anything: the
+-         * press is the answer. Cancel is handled in capture_tick, which
+-         * watches Escape and the pad together. */
+-        if (cancel)
+-            g_capturing = 0;
++    if (lhost_key_held(LKEY_ESCAPE)) {
++        g_capturing = 0;
+         return;
+     }
+-    if (tabdelta)
+-        set_tab((Tab)((g_tab + tabdelta + TAB_COUNT) % TAB_COUNT));
+-
+-    if (g_tab == TAB_INPUT) {
+-        int k = g_bind_top + g_sel;
+-
+-        if (dy) {
+-            input_move(dy);
+-            return;
+-        }
+-        if (k == BIND_ROW_PORT) {
+-            if (dx) {
+-                g_bind_port = (g_bind_port + dx + BIND_PORTS) % BIND_PORTS;
+-                g_bind_col = 0;
+-            }
+-        } else if (k == BIND_ROW_DEVICE) {
+-            if (dx) {
+-                /* One list, in the order a person would try them:
+-                 * the four pads, then the keyboard, then nothing. */
+-                BindPort *bp = &g_bind.port[g_bind_port];
+-                int cur = (bp->device == BIND_DEV_PAD) ? bp->pad
+-                        : (bp->device == BIND_DEV_KEYBOARD) ? BIND_PORTS
+-                        : BIND_PORTS + 1;
++    got = (g_bind_col == 0) ? capture_pad(pad) : capture_key();
++    if (!got)
++        return;
+ 
+-                cur = (cur + dx + BIND_PORTS + 2) % (BIND_PORTS + 2);
+-                if (cur < BIND_PORTS) {
+-                    bp->device = BIND_DEV_PAD;
+-                    bp->pad = cur;
+-                } else if (cur == BIND_PORTS) {
+-                    bp->device = BIND_DEV_KEYBOARD;
+-                    bp->pad = -1;
+-                } else {
+-                    bp->device = BIND_DEV_NONE;
+-                    bp->pad = -1;
+-                }
+-                g_bind_dirty = 1;
+-            }
+-        } else if (k == BIND_ROW_API) {
+-            if (dx || accept) {
+-                g_bind.pad_api = g_bind.pad_api == BIND_PAD_API_XINPUT
+-                                 ? BIND_PAD_API_SDL : BIND_PAD_API_XINPUT;
+-                recomp_pad_set_api(g_bind.pad_api == BIND_PAD_API_XINPUT
+-                                   ? RECOMP_PAD_API_XINPUT : RECOMP_PAD_API_SDL);
+-                g_bind_dirty = 1;
+-            }
+-        } else if (k == BIND_ROW_MOUSE) {
+-            if (dx || accept)
+-                g_settings.mouse_look = !g_settings.mouse_look;
+-        } else if (k == BIND_ROW_SENS) {
+-            g_settings.mouse_sensitivity += dx;
+-            if (g_settings.mouse_sensitivity < RECOMP_MOUSE_SENSITIVITY_MIN)
+-                g_settings.mouse_sensitivity = RECOMP_MOUSE_SENSITIVITY_MIN;
+-            if (g_settings.mouse_sensitivity > RECOMP_MOUSE_SENSITIVITY_MAX)
+-                g_settings.mouse_sensitivity = RECOMP_MOUSE_SENSITIVITY_MAX;
+-            /* Back to the default, the one value worth finding again. */
+-            if (accept)
+-                g_settings.mouse_sensitivity = RECOMP_MOUSE_SENSITIVITY_DEFAULT;
+-        } else if (k == BIND_ROW_RESET) {
+-            if (accept) {
+-                BindConfig d;
++    {
++        int k = capture_control();
+ 
+-                /* This controller only: a person resetting controller 2
+-                 * has said nothing about the other three. */
+-                bind_defaults(&d);
+-                g_bind.port[g_bind_port] = d.port[g_bind_port];
+-                g_bind_dirty = 1;
+-            }
+-        } else {
+-            if (dx)
+-                g_bind_col = g_bind_col ? 0 : 1;
+-            if (accept) {
+-                g_capturing = 1;
+-                g_capture_armed = 0;    /* wait for the accept to be let go */
+-            }
++        if (k >= 0) {
++            char *dst = (g_bind_col == 0) ? g_bind.port[g_bind_port].pad_src[k]
++                                          : g_bind.port[g_bind_port].key_src[k];
++            snprintf(dst, BIND_SOURCE_LEN, "%s", got);
++            g_bind_dirty = 1;
+         }
+-        if (cancel)
+-            lhost_close();
+-        return;
+     }
++    g_capturing = 0;
++}
+ 
+-    if (dy && g_rows_on_tab)
+-        g_sel = (g_sel + dy + g_rows_on_tab) % g_rows_on_tab;
+-    if (dx && g_rows_on_tab) {
+-        int count;
+-        Row *rows = tab_rows(&count);
++/* A mouse button while a binding waits for its answer. In the keyboard
++ * and mouse column it is the answer, whichever button; in the pad column
++ * it is not something a pad can do, so it gives up, as Escape does. The
++ * press that started the capture arrived before it did, and a button
++ * still held from it sends no second press, so it cannot bind itself. */
++static int capture_mouse(int button)
++{
++    const char *got = mouse_source(button);
++    int k = capture_control();
+ 
+-        if (rows && g_sel < count) {
+-            row_move(&rows[g_sel], dx);
+-            if (g_tab == TAB_LINK)
+-                link_rows_changed();
+-        }
++    if (!g_capturing)
++        return 0;
++    if (!g_capture_armed)
++        return 1;                       /* still waiting for a clean start */
++    if (g_bind_col == 1 && got && k >= 0) {
++        snprintf(g_bind.port[g_bind_port].key_src[k], BIND_SOURCE_LEN, "%s", got);
++        g_bind_dirty = 1;
+     }
+-    if (accept)
+-        do_play();
+-    if (cancel)
+-        lhost_close();
++    g_capturing = 0;
++    return 1;
+ }
+ 
+-/* ------------------------------------------------------------------ draw */
++/* ------------------------------------------------------------ persistence */
+ 
+-/* A list of settings rows and the selected one's explanation under it, as
+- * the Video and System Link tabs both show them: on one line, or wrapped
+- * for the System Link tab's longer ones. Returns the y below. */
+-static int draw_rows(const Row *rows, int count, int wrap_help)
++static void settings_load(void)
+ {
+-    ThemeRect r;
+-    char value[160];
+-    int i;
++    char path[1024];
+ 
+-    for (i = 0; i < count; i++) {
+-        const Row *row = &rows[i];
+-        ThemeRect rr = row_rect(i), lr, vr, ar;
+-        double lit = (i == g_sel) ? 1.0 : 0.0;
+-        int dim_value = 0;
+-
+-        theme_panel(rr, lit);
++    recomp_settings_defaults(&g_settings);
++    if (recomp_settings_path(g_title_id, path, sizeof path))
++        recomp_settings_read(path, &g_settings);
+ 
+-        lr = rr; lr.x += 22; lr.w = 260;
+-        theme_text(lr, row->label, 13, 600,
+-                   lit > 0.5 ? THEME_TEXT : THEME_TEXT_DIM, THEME_LEFT);
++    g_widescreen = g_settings.widescreen;
++    k_frame_caps = recomp_title_keeps_time() ? k_frame_caps_time : k_frame_caps_console;
++    g_frame_cap_index = 0;
++    {
++        int i;
++        for (i = 0; k_frame_caps[i]; i++)
++            if (strcasecmp(g_settings.frame_cap, k_frame_caps[i]) == 0) {
++                g_frame_cap_index = i;
++                break;
++            }
++    }
+ 
+-        row_value(row, value, sizeof value);
+-        if (row->kind == ROW_TEXT) {
+-            /* A cursor on the row being typed into; the hint on an empty
+-             * one that is not. */
+-            if (lit > 0.5) {
+-                if ((int)(g_pulse * 6.0) % 2 == 0)
+-                    strncat(value, "_", sizeof value - strlen(value) - 1);
+-            } else if (!value[0] && row->empty) {
+-                snprintf(value, sizeof value, "%s", row->empty);
+-                dim_value = 1;
++    /* The choice nearest the file's rows. A height set by hand between two
++     * is shown as the nearer and kept as it is unless the row is moved. */
++    g_res_index = 0;
++    g_res_loaded = -1;
++    if (g_settings.resolution != RECOMP_RESOLUTION_NATIVE) {
++        int i, best = -1;
++        for (i = 1; i < RECOMP_RESOLUTION_CHOICES; i++) {
++            int d = abs(recomp_resolution_choices[i] - g_settings.resolution);
++            if (best < 0 || d < best) {
++                best = d;
++                g_res_index = i;
+             }
+         }
+-        vr = rr; vr.x += 300; vr.w = rr.w - 360;
+-        theme_text(vr, value, 13, 400,
+-                   (lit > 0.5 && !dim_value) ? THEME_GREEN : THEME_TEXT_DIM, THEME_LEFT);
++        if (best != 0)
++            g_res_loaded = g_res_index;
++    }
+ 
+-        ar = arrows_rect(rr);
+-        if (row_can(row, -1) || row_can(row, 1))
+-            theme_arrows(ar, row_can(row, -1), row_can(row, 1), lit);
++    g_aniso_index = 0;
++    {
++        int i;
++        for (i = 0; i < (int)(sizeof k_aniso_values / sizeof k_aniso_values[0]); i++)
++            if (g_settings.anisotropy >= k_aniso_values[i])
++                g_aniso_index = i;
+     }
+ 
+-    r.x = 62; r.y = 168 + count * 62 + 10;
+-    r.w = g_cw - 124; r.h = 46;
+-    if (g_sel < count) {
+-        if (wrap_help)
+-            theme_text_wrapped(r, row_help(&rows[g_sel]), 11, THEME_TEXT_DIM);
+-        else
+-            theme_text(r, row_help(&rows[g_sel]), 11, 400, THEME_TEXT_DIM, THEME_LEFT);
++    g_link_mode = LINK_OFF;
++    {
++        int i;
++        for (i = 0; k_link_modes[i]; i++)
++            if (strcasecmp(g_settings.syslink, k_link_modes[i]) == 0)
++                g_link_mode = i;
+     }
+-    return r.y + r.h;
++    /* A pair set up by hand is left as it is unless the row is moved. */
++    if (strcasecmp(g_settings.syslink, "udp") == 0)
++        g_link_mode = LINK_BY_HAND;
++    snprintf(g_port_text, sizeof g_port_text, "%d", g_settings.syslink_port);
++    build_link_rows();
+ }
+ 
+-static ThemeRect g_link_panel;          /* where the addresses are: a click copies */
++static void bindings_load(void)
++{
++    char path[1024];
+ 
+-static void draw_link(void)
++    bind_defaults(&g_bind);
++    if (bind_config_path(path, sizeof path))
++        bind_load(path, &g_bind);
++    recomp_pad_set_api(g_bind.pad_api == BIND_PAD_API_XINPUT
++                       ? RECOMP_PAD_API_XINPUT : RECOMP_PAD_API_SDL);
++    g_bind_dirty = 0;
++}
++
++static void bindings_save(void)
+ {
+-    ThemeRect p, line;
+-    char text[320], share[96];
+-    int y = draw_rows(g_link_rows, g_link_count, 1) + 8;
++    char path[1024];
+ 
+-    p.x = 60; p.y = y; p.w = g_cw - 120;
+-    p.h = (g_ch - 96) - y;
+-    if (p.h > 230) p.h = 230;
+-    g_link_panel = p;
+-    theme_panel(p, 0.25);
+-    line = p; line.x += 24; line.w -= 48; line.y += 16; line.h = 22;
++    if (g_bind_dirty && bind_config_path(path, sizeof path))
++        if (bind_save(path, &g_bind))
++            g_bind_dirty = 0;
++}
+ 
+-    if (g_link_mode == LINK_HOST) {
+-        int asked = g_settings.syslink_upnp;
++static int settings_save(void)
++{
++    char path[1024];
+ 
+-        theme_text(line, "TELL YOUR FRIENDS", 10, 700, THEME_GREEN, THEME_LEFT);
+-        line.y += 30;
+-        snprintf(text, sizeof text, "On your network      %s:%d", g_lan_addr, link_port());
+-        theme_text(line, text, 12, 400, THEME_TEXT, THEME_LEFT);
+-        line.y += 26;
++#ifdef LAUNCHER_NO_WIDESCREEN
++    /* Not offered, so not left on by an older file either. */
++    g_settings.widescreen = 0;
++    g_settings.hor_plus = 0.0;
++#else
++    /* The file holds more than the switch: how far the camera is widened
++     * and which register its projection is in. Neither is asked for here --
++     * a player should not have to know that 0.75 is (4/3)/(16/9), nor have
++     * any way to choose a per-game constant -- and neither is overwritten
++     * unless the switch was moved, so a value set by hand in the file
++     * survives every Play. */
++    recomp_settings_set_widescreen(&g_settings, g_widescreen);
++#endif
++    snprintf(g_settings.frame_cap, sizeof g_settings.frame_cap, "%s",
++             k_frame_caps[g_frame_cap_index]);
++    g_settings.anisotropy = k_aniso_values[g_aniso_index];
++    if (g_res_index != g_res_loaded)
++        g_settings.resolution = recomp_resolution_choices[g_res_index];
++    if (g_link_mode != LINK_BY_HAND)
++        snprintf(g_settings.syslink, sizeof g_settings.syslink, "%s",
++                 k_link_modes[g_link_mode]);
++    g_settings.syslink_port = link_port();
+ 
+-        if (!asked) {
+-            snprintf(text, sizeof text, "On the internet      only with UDP port %d forwarded"
+-                     " to this PC by hand, or over a virtual network", link_port());
+-        } else if (lhost_read(&g_probe_state) != 2) {
+-            snprintf(text, sizeof text, "On the internet      asking the router...");
+-        } else if (g_probe.state == NET_UPNP_FOUND) {
+-            snprintf(text, sizeof text, "On the internet      %s:%d   (the router is asked"
+-                     " to open it when the game starts)", g_probe.external, link_port());
+-        } else {
+-            snprintf(text, sizeof text, "On the internet      %s", g_probe.detail);
+-        }
+-        line.h = 40;
+-        theme_text_wrapped(line, text, 12,
+-                           (asked && lhost_read(&g_probe_state) == 2 &&
+-                            g_probe.state == NET_UPNP_FOUND)
+-                               ? THEME_TEXT : THEME_TEXT_DIM);
+-        line.y += 46;
+-        line.h = 60;
+-        link_share_address(share, sizeof share);
+-        snprintf(text, sizeof text,
+-                 "%s  " LAUNCHER_FIREWALL " may ask to let the game through its"
+-                 " firewall the first time: allow it. Then host or join a game in"
+-                 " the game's own System Link menu.",
+-                 lhost_ticks() < g_copied_until ? "Copied."
+-                                                : LAUNCHER_COPY_KEY " or a click here copies it.");
+-        theme_text_wrapped(line, text, 11, THEME_TEXT_DIM);
+-    } else if (g_link_mode == LINK_JOIN) {
+-        theme_text(line, "JOINING", 10, 700, THEME_GREEN, THEME_LEFT);
+-        line.y += 30; line.h = 120;
+-        theme_text_wrapped(line,
+-            "Ask the host for their address, and the join code if they set one."
+-            " Nothing needs opening on your router. Start the game and open its"
+-            " System Link menu: games anyone in the session hosts appear there."
+-            " If none does, the log beside the game says whether the host answered.",
+-            12, THEME_TEXT_DIM);
+-    } else {
+-        theme_text(line, "SYSTEM LINK", 10, 700, THEME_GREEN, THEME_LEFT);
+-        line.y += 30; line.h = 120;
+-        theme_text_wrapped(line, g_link_mode == LINK_BY_HAND
+-            ? "The settings file sets up a pair by hand (syslink = udp, with"
+-              " syslink_remote). Choose Host or Join here to replace it."
+-            : "Consoles linked together play in one game, as they did with a cable"
+-              " or a network switch. One player hosts the session, up to 15 more"
+-              " join it, from the same network or over the internet. Each needs"
+-              " their own copy of the game.",
+-            12, THEME_TEXT_DIM);
++    if (!recomp_settings_path(g_title_id, path, sizeof path))
++        return 0;
++    return recomp_settings_write(path, &g_settings);
++}
++
++/* ---------------------------------------------------------------- launch */
++
++static int launch_game(void)
++{
++    char exe[LAUNCHER_PATH + 64], dir[LAUNCHER_PATH];
++
++    /* A release's game is in the player's folder, beside its game files. */
++    if (g_release) {
++        snprintf(exe, sizeof exe, "%s/%s", g_user_dir, g_release_exe);
++        return lhost_launch(exe, g_user_dir);
+     }
++
++    /* Beside this executable, whatever the working directory is: a
++     * shortcut on a desktop must work as well as a double-click. */
++    if (!host_exe_path(dir, sizeof dir))
++        dir[0] = '\0';
++    host_path_dirname(dir);
++#ifdef _WIN32
++    snprintf(exe, sizeof exe, "%s\\%s", dir, LAUNCHER_GAME_EXE);
++#else
++    snprintf(exe, sizeof exe, "%s/%s", dir, LAUNCHER_GAME_EXE);
++#endif
++    return lhost_launch(exe, dir);
+ }
+ 
+-/* ------------------------------------------- a release's first-run screens */
++/* ------------------------------------------------------------------- pad */
++
++/* A pad held in a direction should repeat, but not instantly and not at
++ * the polling rate, or one nudge runs the value to its end. */
++typedef struct PadNav {
++    uint16_t last;
++    uint64_t held_since, last_repeat;
++    int      last_dir_x, last_dir_y;
++} PadNav;
++
++static PadNav g_pad;
++
++#define PAD_REPEAT_DELAY 380
++#define PAD_REPEAT_RATE  110
++
++static int pad_axis(int16_t v)
++{
++    const int16_t dead = 16000;
++    return v > dead ? 1 : (v < -dead ? -1 : 0);
++}
++
++/* Fills dx/dy/accept/cancel/tab with edges: each is non-zero for one
++ * frame per press, or repeatedly while a direction is held. */
++static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
++{
++    RecompPadState st;
++    uint64_t now = lhost_ticks();
++    uint16_t b;
++    int x, y, i, connected = 0;
++
++    *dx = *dy = *accept = *cancel = *tab = 0;
++
++    memset(&st, 0, sizeof st);
++    for (i = 0; i < RECOMP_PAD_SLOTS; i++)
++        if (recomp_pad_read(i, &st)) { connected = 1; break; }
++    if (!connected) {
++        g_pad.last = 0;
++        return 0;
++    }
++
++    b = st.buttons;
++    x = pad_axis(st.lx);
++    y = -pad_axis(st.ly);                          /* screen y grows downward */
++    if (b & RECOMP_PAD_DPAD_LEFT)  x = -1;
++    if (b & RECOMP_PAD_DPAD_RIGHT) x = 1;
++    if (b & RECOMP_PAD_DPAD_UP)    y = -1;
++    if (b & RECOMP_PAD_DPAD_DOWN)  y = 1;
++
++    if (x != g_pad.last_dir_x || y != g_pad.last_dir_y) {
++        g_pad.last_dir_x = x;
++        g_pad.last_dir_y = y;
++        g_pad.held_since = now;
++        g_pad.last_repeat = now;
++        *dx = x;
++        *dy = y;
++    } else if ((x || y) && now - g_pad.held_since > PAD_REPEAT_DELAY &&
++               now - g_pad.last_repeat > PAD_REPEAT_RATE) {
++        g_pad.last_repeat = now;
++        *dx = x;
++        *dy = y;
++    }
++
++    /* Buttons on the press, not the release. */
++    if ((b & RECOMP_PAD_A) && !(g_pad.last & RECOMP_PAD_A)) *accept = 1;
++    if ((b & RECOMP_PAD_B) && !(g_pad.last & RECOMP_PAD_B)) *cancel = 1;
++    if ((b & RECOMP_PAD_RIGHT_SHOULDER) &&
++        !(g_pad.last & RECOMP_PAD_RIGHT_SHOULDER)) *tab = 1;
++    if ((b & RECOMP_PAD_LEFT_SHOULDER) &&
++        !(g_pad.last & RECOMP_PAD_LEFT_SHOULDER)) *tab = -1;
++    if ((b & RECOMP_PAD_START) && !(g_pad.last & RECOMP_PAD_START)) *accept = 1;
++
++    g_pad.last = b;
++    return 1;
++}
++
++/* ----------------------------------------------------------------- state */
++
 +/* HOME is a self-building release's: Play, the version and its updates. */
 +typedef enum { TAB_HOME, TAB_VIDEO, TAB_INPUT, TAB_LINK, TAB_ABOUT, TAB_COUNT } Tab;
 +static const char *const k_tab_names[TAB_COUNT] = {
 +    "HOME", "VIDEO", "INPUT", "SYSTEM LINK", "ABOUT"
 +};
- 
- static Tab    g_tab;
- static Tab    g_tab_from;
-@@ -1396,13 +2088,20 @@ static void link_rows_changed(void)
-         g_sel = g_link_count - 1;
- }
- 
++
++static Tab    g_tab;
++static Tab    g_tab_from;
++static double g_tab_t = 1.0;
++static int    g_rows_on_tab;
++static double g_pulse;
++static int    g_pad_seen;
++
++/* The list of settings rows on this tab, or NULL for a tab without one. */
++static Row *tab_rows(int *count)
++{
++    if (g_tab == TAB_VIDEO) {
++        *count = g_video_count;
++        return g_video_rows;
++    }
++    if (g_tab == TAB_LINK) {
++        *count = g_link_count;
++        return g_link_rows;
++    }
++    *count = 0;
++    return NULL;
++}
++
++/* ---- the System Link tab's addresses ---- */
++
++static void probe_thread(void)
++{
++    net_upnp_probe(&g_probe);
++    lhost_publish(&g_probe_state, 2);
++}
++
++/* While the tab is showing: this PC's address, once, and -- for a host that
++ * lets the router be asked -- the router's internet address, asked once on a
++ * thread of its own, since a router that does not answer takes two seconds
++ * to say so. Nothing is opened from here; the game does that while it hosts. */
++static void link_tab_tick(void)
++{
++    if (!g_lan_addr[0] && !net_local_address(g_lan_addr, sizeof g_lan_addr))
++        snprintf(g_lan_addr, sizeof g_lan_addr, "?");
++    /* Only this thread moves it off 0, so asking and starting are one. */
++    if (g_link_mode == LINK_HOST && g_settings.syslink_upnp &&
++        lhost_read(&g_probe_state) == 0) {
++        lhost_publish(&g_probe_state, 1);
++        if (!lhost_thread(probe_thread))
++            lhost_publish(&g_probe_state, 0);
++    }
++}
++
++/* What a host tells its friends: the internet address when the router gave
++ * one, else this PC's address on its own network. */
++static void link_share_address(char *out, size_t n)
++{
++    if (g_settings.syslink_upnp && lhost_read(&g_probe_state) == 2 &&
++        g_probe.state == NET_UPNP_FOUND)
++        snprintf(out, n, "%s:%d", g_probe.external, link_port());
++    else
++        snprintf(out, n, "%s:%d", g_lan_addr, link_port());
++}
++
++static void copy_text(const char *s)
++{
++    if (lhost_copy(s))
++        g_copied_until = lhost_ticks() + 1500;
++}
++
++/* After the mode row moved: the list is a different length now. */
++static void link_rows_changed(void)
++{
++    build_link_rows();
++    if (g_sel >= g_link_count)
++        g_sel = g_link_count - 1;
++}
++
 +/* The first tab there is: Home only in a release. */
 +static int first_tab(void)
 +{
 +    return g_release ? TAB_HOME : TAB_VIDEO;
 +}
 +
- static ThemeRect tab_rect(int i)
- {
-     ThemeRect r;
-     r.w = 130;
-     r.h = 40;
--    r.x = 60 + i * (r.w + 14);
--    r.y = 92;
++static ThemeRect tab_rect(int i)
++{
++    ThemeRect r;
++    r.w = 130;
++    r.h = 40;
 +    r.x = 60 + (i - first_tab()) * (r.w + 14);
 +    /* Under the sea look's rope, which ends at 89. */
 +    r.y = theme_look() == THEME_LOOK_SEA ? 98 : 92;
-     return r;
- }
- 
-@@ -1460,7 +2159,8 @@ static void rows_for_tab(void)
- {
-     g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
-                   : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
--                  : (g_tab == TAB_LINK)  ? g_link_count : 0;
++    return r;
++}
++
++static ThemeRect row_rect(int i)
++{
++    ThemeRect r;
++    r.x = 60;
++    r.y = 168 + i * 62;
++    r.w = g_cw - 120;
++    r.h = 52;
++    return r;
++}
++
++/* Where a row's arrows are drawn: theme_arrows puts the left one at this
++ * box's left edge and the right one at its right edge. Drawing and clicking
++ * both come from here -- the click test once kept its own numbers, which
++ * put the drawn left arrow inside its "right" zone, so clicking it moved a
++ * setting the wrong way. */
++static ThemeRect arrows_rect(ThemeRect row)
++{
++    ThemeRect a = row;
++
++    a.x = row.x + row.w - 46;
++    a.w = 30;
++    return a;
++}
++
++/* Which arrow a click at mx on this row means: -1 the left, +1 the right,
++ * 0 neither. Each target is half the arrows' box, stretched outward -- the
++ * left back to where the value column ends, the right out to the row's
++ * edge -- so a 7-pixel triangle is not all there is to hit. */
++static int hit_arrow(ThemeRect row, int mx)
++{
++    ThemeRect a = arrows_rect(row);
++    int mid = a.x + a.w / 2;
++
++    if (mx >= row.x + row.w - 60 && mx < mid)
++        return -1;
++    if (mx >= mid && mx < row.x + row.w)
++        return 1;
++    return 0;
++}
++
++static void set_tab(Tab t)
++{
++    if (t == g_tab)
++        return;
++    g_tab_from = g_tab;
++    g_tab = t;
++    g_tab_t = 0.0;
++    g_sel = 0;
++}
++
++static void rows_for_tab(void)
++{
++    g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
++                  : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
 +                  : (g_tab == TAB_LINK)  ? g_link_count
 +                  : (g_tab == TAB_ABOUT && upd_available()) ? 2 : 0;
-     if (g_sel >= g_rows_on_tab)
-         g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
- }
-@@ -1492,6 +2192,13 @@ static void input_move(int dy)
- static void setup_nav(int dx, int dy, int accept, int cancel);
- static int  sea_footer_click(int mx, int my);
- static ThemeRect sea_ok_rect(void);
++    if (g_sel >= g_rows_on_tab)
++        g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
++}
++
++static void do_play(void)
++{
++    settings_save();
++    bindings_save();
++    if (launch_game())
++        lhost_close();
++}
++
++/* The input list is longer than the screen, so moving off either end
++ * scrolls it rather than wrapping: a list that wraps from "A" to "right
++ * stick press" is a list nobody can walk down. */
++static void input_move(int dy)
++{
++    int k = g_bind_top + g_sel + dy;
++
++    if (k < 0) k = 0;
++    if (k >= BIND_TOTAL_ROWS) k = BIND_TOTAL_ROWS - 1;
++    if (k < g_bind_top)
++        g_bind_top = k;
++    else if (k >= g_bind_top + BIND_ROWS_VISIBLE)
++        g_bind_top = k - BIND_ROWS_VISIBLE + 1;
++    g_sel = k - g_bind_top;
++}
++
++static void setup_nav(int dx, int dy, int accept, int cancel);
++static int  sea_footer_click(int mx, int my);
++static ThemeRect sea_ok_rect(void);
 +enum { HOME_PLAY, HOME_UPDATE, HOME_CHECK, HOME_COUNT };
 +static int g_home_sel;
 +static void home_move(int d);
@@ -806,15 +2211,21 @@ index 25ae448..509a826 100644
 +static void about_toggle(int i);
 +static ThemeRect upd_cancel_rect(void);
 +static int  upd_can_cancel(void);
- 
- static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
- {
-@@ -1507,8 +2214,24 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
-             g_capturing = 0;
-         return;
-     }
--    if (tabdelta)
--        set_tab((Tab)((g_tab + tabdelta + TAB_COUNT) % TAB_COUNT));
++
++static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
++{
++    if (g_release && g_rel != REL_READY) {
++        setup_nav(dx, dy, accept, cancel);
++        return;
++    }
++    if (g_capturing) {
++        /* While waiting for a press, nothing else means anything: the
++         * press is the answer. Cancel is handled in capture_tick, which
++         * watches Escape and the pad together. */
++        if (cancel)
++            g_capturing = 0;
++        return;
++    }
 +    if (tabdelta) {
 +        int n = TAB_COUNT - first_tab();
 +
@@ -833,44 +2244,1321 @@ index 25ae448..509a826 100644
 +        about_toggle(g_sel);
 +        return;
 +    }
- 
-     if (g_tab == TAB_INPUT) {
-         int k = g_bind_top + g_sel;
-@@ -1966,6 +2689,7 @@ static void draw_setup(void)
-         r.x += 24; r.y += 16; r.w -= 48; r.h = 24;
-         theme_text(r, g_rel_unsupported ? "This disc can't be used"
-                       : g_rel_relinking ? "The game's files were not linked"
++
++    if (g_tab == TAB_INPUT) {
++        int k = g_bind_top + g_sel;
++
++        if (dy) {
++            input_move(dy);
++            return;
++        }
++        if (k == BIND_ROW_PORT) {
++            if (dx) {
++                g_bind_port = (g_bind_port + dx + BIND_PORTS) % BIND_PORTS;
++                g_bind_col = 0;
++            }
++        } else if (k == BIND_ROW_DEVICE) {
++            if (dx) {
++                /* One list, in the order a person would try them:
++                 * the four pads, then the keyboard, then nothing. */
++                BindPort *bp = &g_bind.port[g_bind_port];
++                int cur = (bp->device == BIND_DEV_PAD) ? bp->pad
++                        : (bp->device == BIND_DEV_KEYBOARD) ? BIND_PORTS
++                        : BIND_PORTS + 1;
++
++                cur = (cur + dx + BIND_PORTS + 2) % (BIND_PORTS + 2);
++                if (cur < BIND_PORTS) {
++                    bp->device = BIND_DEV_PAD;
++                    bp->pad = cur;
++                } else if (cur == BIND_PORTS) {
++                    bp->device = BIND_DEV_KEYBOARD;
++                    bp->pad = -1;
++                } else {
++                    bp->device = BIND_DEV_NONE;
++                    bp->pad = -1;
++                }
++                g_bind_dirty = 1;
++            }
++        } else if (k == BIND_ROW_API) {
++            if (dx || accept) {
++                g_bind.pad_api = g_bind.pad_api == BIND_PAD_API_XINPUT
++                                 ? BIND_PAD_API_SDL : BIND_PAD_API_XINPUT;
++                recomp_pad_set_api(g_bind.pad_api == BIND_PAD_API_XINPUT
++                                   ? RECOMP_PAD_API_XINPUT : RECOMP_PAD_API_SDL);
++                g_bind_dirty = 1;
++            }
++        } else if (k == BIND_ROW_MOUSE) {
++            if (dx || accept)
++                g_settings.mouse_look = !g_settings.mouse_look;
++        } else if (k == BIND_ROW_SENS) {
++            g_settings.mouse_sensitivity += dx;
++            if (g_settings.mouse_sensitivity < RECOMP_MOUSE_SENSITIVITY_MIN)
++                g_settings.mouse_sensitivity = RECOMP_MOUSE_SENSITIVITY_MIN;
++            if (g_settings.mouse_sensitivity > RECOMP_MOUSE_SENSITIVITY_MAX)
++                g_settings.mouse_sensitivity = RECOMP_MOUSE_SENSITIVITY_MAX;
++            /* Back to the default, the one value worth finding again. */
++            if (accept)
++                g_settings.mouse_sensitivity = RECOMP_MOUSE_SENSITIVITY_DEFAULT;
++        } else if (k == BIND_ROW_RESET) {
++            if (accept) {
++                BindConfig d;
++
++                /* This controller only: a person resetting controller 2
++                 * has said nothing about the other three. */
++                bind_defaults(&d);
++                g_bind.port[g_bind_port] = d.port[g_bind_port];
++                g_bind_dirty = 1;
++            }
++        } else {
++            if (dx)
++                g_bind_col = g_bind_col ? 0 : 1;
++            if (accept) {
++                g_capturing = 1;
++                g_capture_armed = 0;    /* wait for the accept to be let go */
++            }
++        }
++        if (cancel)
++            lhost_close();
++        return;
++    }
++
++    if (dy && g_rows_on_tab)
++        g_sel = (g_sel + dy + g_rows_on_tab) % g_rows_on_tab;
++    if (dx && g_rows_on_tab) {
++        int count;
++        Row *rows = tab_rows(&count);
++
++        if (rows && g_sel < count) {
++            row_move(&rows[g_sel], dx);
++            if (g_tab == TAB_LINK)
++                link_rows_changed();
++        }
++    }
++    if (accept)
++        do_play();
++    if (cancel)
++        lhost_close();
++}
++
++/* ------------------------------------------------------------------ draw */
++
++/* A list of settings rows and the selected one's explanation under it, as
++ * the Video and System Link tabs both show them: on one line, or wrapped
++ * for the System Link tab's longer ones. Returns the y below. */
++static int draw_rows(const Row *rows, int count, int wrap_help)
++{
++    ThemeRect r;
++    char value[160];
++    int i;
++
++    for (i = 0; i < count; i++) {
++        const Row *row = &rows[i];
++        ThemeRect rr = row_rect(i), lr, vr, ar;
++        double lit = (i == g_sel) ? 1.0 : 0.0;
++        int dim_value = 0;
++
++        theme_panel(rr, lit);
++
++        lr = rr; lr.x += 22; lr.w = 260;
++        theme_text(lr, row->label, 13, 600,
++                   lit > 0.5 ? THEME_TEXT : THEME_TEXT_DIM, THEME_LEFT);
++
++        row_value(row, value, sizeof value);
++        if (row->kind == ROW_TEXT) {
++            /* A cursor on the row being typed into; the hint on an empty
++             * one that is not. */
++            if (lit > 0.5) {
++                if ((int)(g_pulse * 6.0) % 2 == 0)
++                    strncat(value, "_", sizeof value - strlen(value) - 1);
++            } else if (!value[0] && row->empty) {
++                snprintf(value, sizeof value, "%s", row->empty);
++                dim_value = 1;
++            }
++        }
++        vr = rr; vr.x += 300; vr.w = rr.w - 360;
++        theme_text(vr, value, 13, 400,
++                   (lit > 0.5 && !dim_value) ? THEME_GREEN : THEME_TEXT_DIM, THEME_LEFT);
++
++        ar = arrows_rect(rr);
++        if (row_can(row, -1) || row_can(row, 1))
++            theme_arrows(ar, row_can(row, -1), row_can(row, 1), lit);
++    }
++
++    r.x = 62; r.y = 168 + count * 62 + 10;
++    r.w = g_cw - 124; r.h = 46;
++    if (g_sel < count) {
++        if (wrap_help)
++            theme_text_wrapped(r, row_help(&rows[g_sel]), 11, THEME_TEXT_DIM);
++        else
++            theme_text(r, row_help(&rows[g_sel]), 11, 400, THEME_TEXT_DIM, THEME_LEFT);
++    }
++    return r.y + r.h;
++}
++
++static ThemeRect g_link_panel;          /* where the addresses are: a click copies */
++
++static void draw_link(void)
++{
++    ThemeRect p, line;
++    char text[320], share[96];
++    int y = draw_rows(g_link_rows, g_link_count, 1) + 8;
++
++    p.x = 60; p.y = y; p.w = g_cw - 120;
++    p.h = (g_ch - 96) - y;
++    if (p.h > 230) p.h = 230;
++    g_link_panel = p;
++    theme_panel(p, 0.25);
++    line = p; line.x += 24; line.w -= 48; line.y += 16; line.h = 22;
++
++    if (g_link_mode == LINK_HOST) {
++        int asked = g_settings.syslink_upnp;
++
++        theme_text(line, "TELL YOUR FRIENDS", 10, 700, THEME_GREEN, THEME_LEFT);
++        line.y += 30;
++        snprintf(text, sizeof text, "On your network      %s:%d", g_lan_addr, link_port());
++        theme_text(line, text, 12, 400, THEME_TEXT, THEME_LEFT);
++        line.y += 26;
++
++        if (!asked) {
++            snprintf(text, sizeof text, "On the internet      only with UDP port %d forwarded"
++                     " to this PC by hand, or over a virtual network", link_port());
++        } else if (lhost_read(&g_probe_state) != 2) {
++            snprintf(text, sizeof text, "On the internet      asking the router...");
++        } else if (g_probe.state == NET_UPNP_FOUND) {
++            snprintf(text, sizeof text, "On the internet      %s:%d   (the router is asked"
++                     " to open it when the game starts)", g_probe.external, link_port());
++        } else {
++            snprintf(text, sizeof text, "On the internet      %s", g_probe.detail);
++        }
++        line.h = 40;
++        theme_text_wrapped(line, text, 12,
++                           (asked && lhost_read(&g_probe_state) == 2 &&
++                            g_probe.state == NET_UPNP_FOUND)
++                               ? THEME_TEXT : THEME_TEXT_DIM);
++        line.y += 46;
++        line.h = 60;
++        link_share_address(share, sizeof share);
++        snprintf(text, sizeof text,
++                 "%s  " LAUNCHER_FIREWALL " may ask to let the game through its"
++                 " firewall the first time: allow it. Then host or join a game in"
++                 " the game's own System Link menu.",
++                 lhost_ticks() < g_copied_until ? "Copied."
++                                                : LAUNCHER_COPY_KEY " or a click here copies it.");
++        theme_text_wrapped(line, text, 11, THEME_TEXT_DIM);
++    } else if (g_link_mode == LINK_JOIN) {
++        theme_text(line, "JOINING", 10, 700, THEME_GREEN, THEME_LEFT);
++        line.y += 30; line.h = 120;
++        theme_text_wrapped(line,
++            "Ask the host for their address, and the join code if they set one."
++            " Nothing needs opening on your router. Start the game and open its"
++            " System Link menu: games anyone in the session hosts appear there."
++            " If none does, the log beside the game says whether the host answered.",
++            12, THEME_TEXT_DIM);
++    } else {
++        theme_text(line, "SYSTEM LINK", 10, 700, THEME_GREEN, THEME_LEFT);
++        line.y += 30; line.h = 120;
++        theme_text_wrapped(line, g_link_mode == LINK_BY_HAND
++            ? "The settings file sets up a pair by hand (syslink = udp, with"
++              " syslink_remote). Choose Host or Join here to replace it."
++            : "Consoles linked together play in one game, as they did with a cable"
++              " or a network switch. One player hosts the session, up to 15 more"
++              " join it, from the same network or over the internet. Each needs"
++              " their own copy of the game.",
++            12, THEME_TEXT_DIM);
++    }
++}
++
++/* ------------------------------------------- a release's first-run screens */
++
++static int hit_play(int mx, int my);
++
++/* The path box and the three buttons under it. */
++static ThemeRect setup_rect(int i)
++{
++    ThemeRect r;
++
++    if (i == 0) {
++        r.x = 60; r.y = 270; r.w = g_cw - 120; r.h = 52;
++        return r;
++    }
++    r.w = (g_cw - 120 - 2 * 20) / 3;
++    r.h = 46;
++    r.y = 342;
++    r.x = 60 + (i - 1) * (r.w + 20);
++    return r;
++}
++
++static int in_rect(ThemeRect r, int mx, int my)
++{
++    return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h;
++}
++
++static void release_start_build(void)
++{
++    char exe[LAUNCHER_PATH + 64];
++    const char *argv[5];
++
++    if (!g_source[0]) {
++        snprintf(g_rel_note, sizeof g_rel_note,
++                 "Choose the disc image or the game's folder first.");
++        return;
++    }
++#if defined(__APPLE__)
++    if (release_translocated_error())
++        return;
++#endif
++#ifdef _WIN32
++    snprintf(exe, sizeof exe, "%s\\bin\\xboxrecomp-build.exe", g_release_dir);
++#else
++    snprintf(exe, sizeof exe, "%s/bin/xboxrecomp-build", g_release_dir);
++#endif
++    g_rel_relinking = g_rel_moved;
++    argv[0] = exe; argv[1] = g_rel_relinking ? "relink" : "build";
++    argv[2] = "--source"; argv[3] = g_source;
++    argv[4] = NULL;
++    g_rel_error[0] = g_rel_note[0] = '\0';
++    g_rel_unsupported = g_build_cancelled = 0;
++    g_build_progress = 0.0;
++    g_build_step = -1;
++    memset(g_step_started, 0, sizeof g_step_started);
++    memset(g_step_ms, 0, sizeof g_step_ms);
++    g_eta_t0 = g_eta_end = g_eta_last = 0;
++    g_eta_p0 = 0.0;
++    g_eta_have = 0;
++    snprintf(g_build_label, sizeof g_build_label, "Starting");
++    g_build_detail[0] = '\0';
++    g_build_started = lhost_ticks();
++    if (!lhost_job_start(argv)) {
++        snprintf(g_rel_error, sizeof g_rel_error,
++                 "The builder could not be started (%s).", exe);
++        return;
++    }
++    g_rel = REL_BUILDING;
++}
++
++/* One line of the builder's progress (tools/builder: one JSON object a line). */
++static void release_line(const char *line)
++{
++    char ev[24];
++
++    if (!json_str(line, "event", ev, sizeof ev))
++        return;
++    if (strcmp(ev, "progress") == 0) {
++        char stage[24];
++        uint64_t now = lhost_ticks();
++        int i;
++
++        g_build_progress = json_num(line, "overall");
++        if (json_str(line, "stage", stage, sizeof stage))
++            for (i = 0; i < BUILD_STEPS; i++)
++                if (strcmp(stage, k_build_step_key[i]) == 0 && i > g_build_step) {
++                    if (g_build_step >= 0)
++                        g_step_ms[g_build_step] = now - g_step_started[g_build_step];
++                    /* Stages skipped over took no time. */
++                    while (++g_build_step < i)
++                        g_step_started[g_build_step] = now;
++                    g_step_started[i] = now;
++                    if (i > 0 && !g_eta_t0) {
++                        g_eta_t0 = now;
++                        g_eta_p0 = g_build_progress;
++                    }
++                    break;
++                }
++        json_str(line, "label", g_build_label, sizeof g_build_label);
++        if (!json_str(line, "detail", g_build_detail, sizeof g_build_detail))
++            g_build_detail[0] = '\0';
++    } else if (strcmp(ev, "error") == 0) {
++        json_str(line, "message", g_rel_error, sizeof g_rel_error);
++        g_rel_unsupported = strstr(line, "\"unsupported\":true") != NULL;
++        /* Another copy of the game: relinking can't help, building can. */
++        if (strstr(line, "\"rebuild\":true"))
++            g_rel_moved = 0;
++    }
++}
++
++/* Once a second: where the build's end should be, from how fast the bar
++ * has moved since the game's files were ready. A raw figure swings with
++ * each stage's real speed, so it is eased in. */
++static void release_eta(void)
++{
++    uint64_t now = lhost_ticks(), spent;
++    double moved = g_build_progress - g_eta_p0, raw_end;
++
++    if (!g_eta_t0 || g_rel_relinking || now - g_eta_last < 1000)
++        return;
++    g_eta_last = now;
++    spent = now - g_eta_t0;
++    if (spent < 8000 || moved < 0.03)
++        return;
++    raw_end = (double)now + (double)spent / moved * (1.0 - g_build_progress);
++    if (!g_eta_have) {
++        g_eta_end = (uint64_t)raw_end;
++        g_eta_have = 1;
++    } else {
++        g_eta_end = (uint64_t)(0.8 * (double)g_eta_end + 0.2 * raw_end);
++    }
++}
++
++static void release_tick(void)
++{
++    char line[4096];
++    int n = 0, code;
++
++    while (n++ < 64 && lhost_job_line(line, sizeof line))
++        release_line(line);
++    release_eta();
++    code = lhost_job_status();
++    if (code < 0)
++        return;
++    if (code == 0 && !g_rel_error[0]) {
++        /* Built: the game's own files now name it, and the settings are
++         * its; then the ordinary launcher, Play and all. */
++        g_rel_stale = 0;
++        read_title();
++        settings_load();
++        build_rows();
++        rows_for_tab();
++        release_status();
++        if (g_rel != REL_READY) {
++            snprintf(g_rel_error, sizeof g_rel_error,
++                     "The build finished but the game is not where it should be (%s).",
++                     g_user_dir);
++            g_rel = REL_SETUP;
++            return;
++        }
++        /* Say so, rather than swapping screens under the player. */
++        g_build_ms = lhost_ticks() - g_build_started;
++        /* The last step ends here: no later stage will close it. */
++        if (g_build_step >= 0 && g_build_step < BUILD_STEPS)
++            g_step_ms[g_build_step] = lhost_ticks() - g_step_started[g_build_step];
++        g_build_step = BUILD_STEPS;
++        g_rel = REL_DONE;
++        return;
++    }
++    g_rel = REL_SETUP;
++    if (g_build_cancelled) {
++        snprintf(g_rel_note, sizeof g_rel_note, g_rel_relinking
++                 ? "Cancelled. Choose the game's files to try again."
++                 : "Cancelled. Build again to start over.");
++        g_rel_error[0] = '\0';
++    } else if (!g_rel_error[0]) {
++        snprintf(g_rel_error, sizeof g_rel_error,
++                 "The build stopped (exit %d). Its log is %s/build.log.", code, g_user_dir);
++    }
++}
++
++static void draw_setup(void)
++{
++    ThemeRect p, r;
++    int i;
++
++    p.x = 60; p.y = 104; p.w = g_cw - 120; p.h = 140;
++    theme_panel(p, 0.2);
++    r.x = p.x + 24; r.y = p.y + 18; r.w = p.w - 48; r.h = 26;
++    theme_text(r, g_rel_moved ? "The game's files have moved"
++                  : g_rel_stale ? "Build the game again" : "Your copy of the game",
++               15, 700, THEME_TEXT, THEME_LEFT);
++    r.y += 36; r.h = 80;
++    theme_text_wrapped(r, g_rel_moved
++        ? "The game is built, but the folder it was built from is no longer where "
++          "it was. Choose where it is now, or the disc image: the game is linked to "
++          "it again in a few seconds, with nothing rebuilt. Your saves stay."
++        : g_rel_stale
++        ? "This release is newer than the game it built for you. Build it again "
++          "from the same disc to bring it up to date; your saves and settings stay."
++        : "Choose your disc image (.iso) or the folder the game's files are in. "
++          "The game is built from it once, here on this computer, which takes a "
++          "minute or two. An image is extracted to your home folder; a folder is "
++          "linked, never copied or changed.", 12, THEME_TEXT_DIM);
++
++    r = setup_rect(0);
++    theme_panel(r, g_setup_sel == 0 ? 0.8 : 0.25);
++    r.x += 18; r.w -= 36;
++    if (g_source[0]) {
++        char shown[LAUNCHER_PATH + 4];
++
++        snprintf(shown, sizeof shown, "%s%s", g_source,
++                 g_setup_sel == 0 && ((int)(g_pulse * 4) & 1) ? "_" : "");
++        theme_text(r, shown, 12, 400, THEME_TEXT, THEME_LEFT);
++    } else {
++        theme_text(r, "Type or paste a path, or choose one below", 12, 400,
++                   THEME_TEXT_DIM, THEME_LEFT);
++    }
++    for (i = 1; i <= 3; i++) {
++        static const char *const k_labels[] = { "", "DISC IMAGE...", "FOLDER...", "BUILD" };
++        const char *label = (i == 3 && g_rel_moved) ? "LINK AGAIN"
++                          : (i == 3 && g_rel_stale) ? "BUILD AGAIN" : k_labels[i];
++
++        r = setup_rect(i);
++        theme_panel(r, g_setup_sel == i ? 0.9 : 0.3);
++        theme_text(r, label, 12, 700,
++                   (i == 3 && !g_source[0]) ? THEME_TEXT_DIM : THEME_TEXT, THEME_CENTRE);
++    }
++
++    r.x = 60; r.y = 416; r.w = g_cw - 120; r.h = 290;
++    if (g_rel_error[0]) {
++        theme_panel(r, 0.15);
++        r.x += 24; r.y += 16; r.w -= 48; r.h = 24;
++        theme_text(r, g_rel_unsupported ? "This disc can't be used"
++                      : g_rel_relinking ? "The game's files were not linked"
 +                      : strcmp(g_rel_error, g_upd_error) == 0 ? "The update did not work"
-                       : "The build did not finish",
-                    13, 700, THEME_GREEN, THEME_LEFT);
-         r.y += 30; r.h = 230;
-@@ -2152,7 +2876,7 @@ static void setup_nav(int dx, int dy, int accept, int cancel)
-      * a player presses without thinking, and a cancelled build starts
-      * over from the beginning. The CANCEL button (a click) and closing
-      * the window still do. */
--    if (g_rel == REL_BUILDING)
++                      : "The build did not finish",
++                   13, 700, THEME_GREEN, THEME_LEFT);
++        r.y += 30; r.h = 230;
++        theme_text_wrapped(r, g_rel_error, 11, THEME_TEXT);
++    } else if (g_rel_note[0]) {
++        r.h = 40;
++        theme_text_wrapped(r, g_rel_note, 12, THEME_TEXT_DIM);
++    }
++
++    r.x = 60; r.y = g_ch - (theme_look() == THEME_LOOK_SEA ? 128 : 44);
++    r.w = g_cw - 120; r.h = 24;
++    theme_text(r, g_pad_seen
++                  ? "A  Choose      B  Quit      D-pad  Move"
++                  : "Enter  Choose      Esc  Quit      Type or paste a path in the box",
++               11, 400, THEME_TEXT_DIM, THEME_LEFT);
++}
++
++/* "1:05": minutes and seconds. */
++static void fmt_clock(char *out, size_t n, uint64_t ms)
++{
++    unsigned s = (unsigned)(ms / 1000);
++
++    snprintf(out, n, "%u:%02u", s / 60, s % 60);
++}
++
++static void eta_text(char *out, size_t n)
++{
++    uint64_t now = lhost_ticks();
++    unsigned left;
++
++    if (!g_eta_have) {
++        snprintf(out, n, "Working out the time left");
++        return;
++    }
++    left = g_eta_end > now ? (unsigned)((g_eta_end - now + 500) / 1000) : 0;
++    if (left >= 90)
++        snprintf(out, n, "About %u min left", (left + 30) / 60);
++    else if (left >= 45)
++        snprintf(out, n, "About a minute left");
++    else if (left >= 10)
++        snprintf(out, n, "Less than a minute left");
++    else
++        snprintf(out, n, "Almost done");
++}
++
++/* The builder's stages, each done, running or still to come. */
++static void draw_build_steps(int top)
++{
++    ThemeRect p, r;
++    char t[48];
++    uint64_t now = lhost_ticks();
++    int i;
++
++    p.x = 60; p.y = top; p.w = g_cw - 120; p.h = 30 + BUILD_STEPS * 30;
++    theme_panel(p, 0.2);
++    r.x = p.x + 30; r.w = p.w - 60; r.h = 24;
++    for (i = 0; i < BUILD_STEPS; i++) {
++        int done = i < g_build_step, now_on = i == g_build_step;
++
++        r.y = p.y + 16 + i * 30;
++        theme_text(r, k_build_step_name[i], 12, now_on ? 700 : 400,
++                   done ? THEME_GREEN : now_on ? THEME_TEXT : THEME_TEXT_DIM,
++                   THEME_LEFT);
++        if (done) {
++            fmt_clock(t, sizeof t, g_step_ms[i]);
++            theme_text(r, t, 11, 400, THEME_GREEN_DIM, THEME_RIGHT);
++        } else if (now_on) {
++            char c[16];
++
++            fmt_clock(c, sizeof c, now - g_step_started[i]);
++            snprintf(t, sizeof t, "Working  %s", c);
++            theme_text(r, t, 11, 700, THEME_TEXT, THEME_RIGHT);
++        }
++    }
++}
++
++static void draw_building(void)
++{
++    ThemeRect p, r, b;
++    char pct[16], eta[64], spent[32], c[16];
++
++    p.x = 60; p.y = 130; p.w = g_cw - 120; p.h = 300;
++    theme_panel(p, 0.3);
++    r.x = p.x + 30; r.y = p.y + 26; r.w = p.w - 60; r.h = 28;
++    theme_text(r, g_rel_relinking ? "Finding the game's files" : "Building the game",
++               16, 700, THEME_TEXT, THEME_LEFT);
++    r.y += 50; r.h = 24;
++    theme_text(r, g_build_label, 13, 700, THEME_GREEN, THEME_LEFT);
++    snprintf(pct, sizeof pct, "%d%%", (int)(g_build_progress * 100.0 + 0.5));
++    theme_text(r, pct, 13, 700, THEME_TEXT, THEME_RIGHT);
++    b.x = r.x; b.y = r.y + 40; b.w = r.w; b.h = 16;
++    theme_bar(b, g_build_progress, g_pulse * 2.0);   /* a sweep every ~1.4 s */
++    r.y = b.y + 30; r.h = 22;
++    if (!g_rel_relinking) {
++        eta_text(eta, sizeof eta);
++        theme_text(r, eta, 12, 700, THEME_TEXT, THEME_LEFT);
++        fmt_clock(c, sizeof c, lhost_ticks() - g_build_started);
++        snprintf(spent, sizeof spent, "%s so far", c);
++        theme_text(r, spent, 11, 400, THEME_TEXT_DIM, THEME_RIGHT);
++        r.y += 28;
++    }
++    theme_text(r, g_build_detail, 11, 400, THEME_TEXT_DIM, THEME_LEFT);
++    r.y += 36; r.h = 50;
++    theme_text_wrapped(r, g_rel_relinking
++                          ? "Linking the game to its files again. Nothing is rebuilt."
++                          : "This happens once. Later starts go straight to the game. "
++                            "It is building from your own copy, on this computer.",
++                       11, THEME_TEXT_DIM);
++    if (!g_rel_relinking)
++        draw_build_steps(p.y + p.h + 20);
++
++    r.x = 60; r.y = g_ch - 44; r.w = g_cw - 260; r.h = 24;
++    theme_text(r, "Click CANCEL to stop the build", 11, 400,
++               THEME_TEXT_DIM, THEME_LEFT);
++    b.w = 150; b.h = 42; b.x = g_cw - 60 - b.w; b.y = g_ch - 74;
++    theme_panel(b, 0.5);
++    theme_text(b, "CANCEL", 13, 700, THEME_TEXT, THEME_CENTRE);
++}
++
++static void draw_done(void)
++{
++    ThemeRect p, r, b;
++    char text[LAUNCHER_PATH + 400];
++    unsigned secs = (unsigned)((g_build_ms + 500) / 1000);
++
++    if (g_rel_relinking)
++        snprintf(text, sizeof text, "%s is linked to its files at %s again. Nothing was "
++                 "rebuilt, and your saves are where they were.", g_title_name, g_source);
++    else if (secs >= 60)
++        snprintf(text, sizeof text, "%s was built from your copy in %u min %u s. "
++                 "Next time, the launcher opens straight to the settings and Play.",
++                 g_title_name, secs / 60, secs % 60);
++    else
++        snprintf(text, sizeof text, "%s was built from your copy in %u s. "
++                 "Next time, the launcher opens straight to the settings and Play.",
++                 g_title_name, secs);
++
++    p.x = 60; p.y = 130; p.w = g_cw - 120; p.h = 300;
++    theme_panel(p, 0.3);
++    r.x = p.x + 30; r.y = p.y + 26; r.w = p.w - 60; r.h = 28;
++    theme_text(r, "The game is ready", 16, 700, THEME_GREEN, THEME_LEFT);
++    r.y += 50; r.h = 24;
++    theme_text(r, g_rel_relinking ? "Files found" : "Build complete",
++               13, 700, THEME_TEXT, THEME_LEFT);
++    theme_text(r, "100%", 13, 700, THEME_TEXT, THEME_RIGHT);
++    b.x = r.x; b.y = r.y + 40; b.w = r.w; b.h = 16;
++    theme_bar(b, 1.0, -1.0);
++    r.y = b.y + 34; r.h = 90;
++    theme_text_wrapped(r, text, 12, THEME_TEXT);
+ 
+-static int hit_play(int mx, int my);
++    r.x = 60; r.y = g_ch - 44; r.w = g_cw - 260; r.h = 24;
++    theme_text(r, g_pad_seen ? "A  OK" : "Enter  OK", 11, 400,
++               THEME_TEXT_DIM, THEME_LEFT);
++    b.w = 150; b.h = 42; b.x = g_cw - 60 - b.w; b.y = g_ch - 74;
++    theme_panel(b, 0.9);
++    theme_text(b, "OK", 13, 700, THEME_TEXT, THEME_CENTRE);
++}
+ 
+-/* The path box and the three buttons under it. */
+-static ThemeRect setup_rect(int i)
++/* OK: on to the ordinary launcher, Play and all. */
++static void done_ok(void)
+ {
+-    ThemeRect r;
++    g_rel = REL_READY;
++}
+ 
+-    if (i == 0) {
+-        r.x = 60; r.y = 270; r.w = g_cw - 120; r.h = 52;
+-        return r;
++static void setup_activate(int i)
++{
++    if (i == 1 || i == 2) {
++        if (!lhost_pick(i == 2))
++            snprintf(g_rel_note, sizeof g_rel_note,
++                     "No file dialog here: type or paste the path in the box.");
++    } else {
++        release_start_build();
+     }
+-    r.w = (g_cw - 120 - 2 * 20) / 3;
+-    r.h = 46;
+-    r.y = 342;
+-    r.x = 60 + (i - 1) * (r.w + 20);
+-    return r;
+ }
+ 
+-static int in_rect(ThemeRect r, int mx, int my)
++static void setup_nav(int dx, int dy, int accept, int cancel)
+ {
+-    return mx >= r.x && mx < r.x + r.w && my >= r.y && my < r.y + r.h;
++    if (g_rel == REL_DONE) {
++        if (accept || cancel)
++            done_ok();
++        return;
++    }
++    /* Neither a pad's B nor Escape cancels a build: they are the "back"
++     * a player presses without thinking, and a cancelled build starts
++     * over from the beginning. The CANCEL button (a click) and closing
++     * the window still do. */
 +    if (g_rel == REL_BUILDING || g_rel == REL_UPDATING)
-         return;
-     if (dy < 0) g_setup_sel = 0;
-     if (dy > 0 && g_setup_sel == 0) g_setup_sel = 1;
-@@ -2186,6 +2910,13 @@ static void setup_click(int mx, int my)
-         }
++        return;
++    if (dy < 0) g_setup_sel = 0;
++    if (dy > 0 && g_setup_sel == 0) g_setup_sel = 1;
++    if (dx && g_setup_sel > 0) {
++        g_setup_sel += dx;
++        if (g_setup_sel < 1) g_setup_sel = 1;
++        if (g_setup_sel > 3) g_setup_sel = 3;
++    }
++    if (accept)
++        setup_activate(g_setup_sel);
++    if (cancel)
++        lhost_close();
+ }
+ 
+-static void release_start_build(void)
++static void setup_click(int mx, int my)
+ {
+-    char exe[LAUNCHER_PATH + 64];
+-    const char *argv[5];
++    int i;
+ 
+-    if (!g_source[0]) {
+-        snprintf(g_rel_note, sizeof g_rel_note,
+-                 "Choose the disc image or the game's folder first.");
++    if (g_release_look == THEME_LOOK_SEA && sea_footer_click(mx, my))
++        return;
++    if (g_rel == REL_DONE) {
++        if (g_release_look == THEME_LOOK_SEA ? in_rect(sea_ok_rect(), mx, my)
++                                             : hit_play(mx, my))
++            done_ok();
          return;
      }
+-#if defined(__APPLE__)
+-    if (release_translocated_error())
++    if (g_rel == REL_BUILDING) {
++        if (hit_play(mx, my) && !g_build_cancelled) {
++            g_build_cancelled = 1;
++            lhost_job_cancel();
++        }
+         return;
+-#endif
+-#ifdef _WIN32
+-    snprintf(exe, sizeof exe, "%s\\bin\\xboxrecomp-build.exe", g_release_dir);
+-#else
+-    snprintf(exe, sizeof exe, "%s/bin/xboxrecomp-build", g_release_dir);
+-#endif
+-    g_rel_relinking = g_rel_moved;
+-    argv[0] = exe; argv[1] = g_rel_relinking ? "relink" : "build";
+-    argv[2] = "--source"; argv[3] = g_source;
+-    argv[4] = NULL;
+-    g_rel_error[0] = g_rel_note[0] = '\0';
+-    g_rel_unsupported = g_build_cancelled = 0;
+-    g_build_progress = 0.0;
+-    g_build_step = -1;
+-    memset(g_step_started, 0, sizeof g_step_started);
+-    memset(g_step_ms, 0, sizeof g_step_ms);
+-    g_eta_t0 = g_eta_end = g_eta_last = 0;
+-    g_eta_p0 = 0.0;
+-    g_eta_have = 0;
+-    snprintf(g_build_label, sizeof g_build_label, "Starting");
+-    g_build_detail[0] = '\0';
+-    g_build_started = lhost_ticks();
+-    if (!lhost_job_start(argv)) {
+-        snprintf(g_rel_error, sizeof g_rel_error,
+-                 "The builder could not be started (%s).", exe);
++    }
 +    if (g_rel == REL_UPDATING) {
 +        if (upd_can_cancel() && in_rect(upd_cancel_rect(), mx, my)) {
 +            g_upd_cancelled = 1;
 +            lhost_job_cancel();
 +        }
-+        return;
-+    }
-     for (i = 0; i <= 3; i++)
-         if (in_rect(setup_rect(i), mx, my)) {
-             g_setup_sel = i;
-@@ -2505,35 +3236,667 @@ static int sea_footer_click(int mx, int my)
-     return 0;
+         return;
+     }
+-    g_rel = REL_BUILDING;
++    for (i = 0; i <= 3; i++)
++        if (in_rect(setup_rect(i), mx, my)) {
++            g_setup_sel = i;
++            if (i)
++                setup_activate(i);
++        }
  }
  
+-/* One line of the builder's progress (tools/builder: one JSON object a line). */
+-static void release_line(const char *line)
++static void setup_char(unsigned ch)
+ {
+-    char ev[24];
++    size_t n = strlen(g_source);
+ 
+-    if (!json_str(line, "event", ev, sizeof ev))
++    if (g_rel != REL_SETUP)
+         return;
+-    if (strcmp(ev, "progress") == 0) {
+-        char stage[24];
+-        uint64_t now = lhost_ticks();
+-        int i;
++    if (ch == 22) {
++        char paste[LAUNCHER_PATH];
+ 
+-        g_build_progress = json_num(line, "overall");
+-        if (json_str(line, "stage", stage, sizeof stage))
+-            for (i = 0; i < BUILD_STEPS; i++)
+-                if (strcmp(stage, k_build_step_key[i]) == 0 && i > g_build_step) {
+-                    if (g_build_step >= 0)
+-                        g_step_ms[g_build_step] = now - g_step_started[g_build_step];
+-                    /* Stages skipped over took no time. */
+-                    while (++g_build_step < i)
+-                        g_step_started[g_build_step] = now;
+-                    g_step_started[i] = now;
+-                    if (i > 0 && !g_eta_t0) {
+-                        g_eta_t0 = now;
+-                        g_eta_p0 = g_build_progress;
+-                    }
+-                    break;
+-                }
+-        json_str(line, "label", g_build_label, sizeof g_build_label);
+-        if (!json_str(line, "detail", g_build_detail, sizeof g_build_detail))
+-            g_build_detail[0] = '\0';
+-    } else if (strcmp(ev, "error") == 0) {
+-        json_str(line, "message", g_rel_error, sizeof g_rel_error);
+-        g_rel_unsupported = strstr(line, "\"unsupported\":true") != NULL;
+-        /* Another copy of the game: relinking can't help, building can. */
+-        if (strstr(line, "\"rebuild\":true"))
+-            g_rel_moved = 0;
++        if (lhost_paste(paste, sizeof paste))
++            snprintf(g_source, sizeof g_source, "%s", paste);
++    } else if (ch == 8) {
++        if (n) g_source[n - 1] = '\0';
++    } else if (ch >= 32 && ch < 127 && n + 1 < sizeof g_source) {
++        g_source[n] = (char)ch;
++        g_source[n + 1] = '\0';
++    } else {
++        return;
+     }
++    g_setup_sel = 0;
++    g_rel_note[0] = '\0';
+ }
+ 
+-/* Once a second: where the build's end should be, from how fast the bar
+- * has moved since the game's files were ready. A raw figure swings with
+- * each stage's real speed, so it is eased in. */
+-static void release_eta(void)
++void launcher_picked(const char *path)
+ {
+-    uint64_t now = lhost_ticks(), spent;
+-    double moved = g_build_progress - g_eta_p0, raw_end;
+-
+-    if (!g_eta_t0 || g_rel_relinking || now - g_eta_last < 1000)
+-        return;
+-    g_eta_last = now;
+-    spent = now - g_eta_t0;
+-    if (spent < 8000 || moved < 0.03)
++    if (!path) {
++        snprintf(g_rel_note, sizeof g_rel_note,
++                 "Nothing chosen. If no dialog appeared, type or paste the path in the box.");
+         return;
+-    raw_end = (double)now + (double)spent / moved * (1.0 - g_build_progress);
+-    if (!g_eta_have) {
+-        g_eta_end = (uint64_t)raw_end;
+-        g_eta_have = 1;
+-    } else {
+-        g_eta_end = (uint64_t)(0.8 * (double)g_eta_end + 0.2 * raw_end);
+     }
++    snprintf(g_source, sizeof g_source, "%s", path);
++    release_start_build();
+ }
+ 
+-static void release_tick(void)
++/* ---------------------------------------------- the sea look's screens */
++
++static const char *const k_step_short[BUILD_STEPS] = {
++    "Game files", "Check disc", "Translate", "Set up", "Compile", "Finish"
++};
++
++/* The footer's links, left to right after the version. */
++enum { LINK_LOG, LINK_FOLDER, LINK_HOME, LINK_COUNT };
++
++static ThemeRect sea_link_rect(int i)
+ {
+-    char line[4096];
+-    int n = 0, code;
++    static const int k_x[LINK_COUNT] = { 150, 236, 372 }, k_w[LINK_COUNT] = { 66, 120, 50 };
++    ThemeRect r;
+ 
+-    while (n++ < 64 && lhost_job_line(line, sizeof line))
+-        release_line(line);
+-    release_eta();
+-    code = lhost_job_status();
+-    if (code < 0)
+-        return;
+-    if (code == 0 && !g_rel_error[0]) {
+-        /* Built: the game's own files now name it, and the settings are
+-         * its; then the ordinary launcher, Play and all. */
+-        g_rel_stale = 0;
+-        read_title();
+-        settings_load();
+-        build_rows();
+-        rows_for_tab();
+-        release_status();
+-        if (g_rel != REL_READY) {
+-            snprintf(g_rel_error, sizeof g_rel_error,
+-                     "The build finished but the game is not where it should be (%s).",
+-                     g_user_dir);
+-            g_rel = REL_SETUP;
+-            return;
+-        }
+-        /* Say so, rather than swapping screens under the player. */
+-        g_build_ms = lhost_ticks() - g_build_started;
+-        /* The last step ends here: no later stage will close it. */
+-        if (g_build_step >= 0 && g_build_step < BUILD_STEPS)
+-            g_step_ms[g_build_step] = lhost_ticks() - g_step_started[g_build_step];
+-        g_build_step = BUILD_STEPS;
+-        g_rel = REL_DONE;
+-        return;
+-    }
+-    g_rel = REL_SETUP;
+-    if (g_build_cancelled) {
+-        snprintf(g_rel_note, sizeof g_rel_note, g_rel_relinking
+-                 ? "Cancelled. Choose the game's files to try again."
+-                 : "Cancelled. Build again to start over.");
+-        g_rel_error[0] = '\0';
+-    } else if (!g_rel_error[0]) {
+-        snprintf(g_rel_error, sizeof g_rel_error,
+-                 "The build stopped (exit %d). Its log is %s/build.log.", code, g_user_dir);
+-    }
++    r.x = k_x[i]; r.w = k_w[i]; r.y = g_ch - 64; r.h = 24;
++    return r;
++}
++
++static int sea_link_shown(int i)
++{
++    return i != LINK_HOME || g_home_url[0];
++}
++
++/* SET SAIL on the done screen. */
++static ThemeRect sea_ok_rect(void)
++{
++    ThemeRect r;
++
++    r.w = 220; r.h = 48; r.x = (g_cw - r.w) / 2; r.y = 480;
++    return r;
+ }
+ 
+-static void draw_setup(void)
++/* Text with a dark shadow under it, to read over brass. */
++static void text_shadowed(ThemeRect r, const char *t, int size, int weight,
++                          COLORREF colour, ThemeAlign align)
+ {
+-    ThemeRect p, r;
+-    int i;
+-
+-    p.x = 60; p.y = 104; p.w = g_cw - 120; p.h = 140;
+-    theme_panel(p, 0.2);
+-    r.x = p.x + 24; r.y = p.y + 18; r.w = p.w - 48; r.h = 26;
+-    theme_text(r, g_rel_moved ? "The game's files have moved"
+-                  : g_rel_stale ? "Build the game again" : "Your copy of the game",
+-               15, 700, THEME_TEXT, THEME_LEFT);
+-    r.y += 36; r.h = 80;
+-    theme_text_wrapped(r, g_rel_moved
+-        ? "The game is built, but the folder it was built from is no longer where "
+-          "it was. Choose where it is now, or the disc image: the game is linked to "
+-          "it again in a few seconds, with nothing rebuilt. Your saves stay."
+-        : g_rel_stale
+-        ? "This release is newer than the game it built for you. Build it again "
+-          "from the same disc to bring it up to date; your saves and settings stay."
+-        : "Choose your disc image (.iso) or the folder the game's files are in. "
+-          "The game is built from it once, here on this computer, which takes a "
+-          "minute or two. An image is extracted to your home folder; a folder is "
+-          "linked, never copied or changed.", 12, THEME_TEXT_DIM);
++    ThemeRect sh = r;
+ 
+-    r = setup_rect(0);
+-    theme_panel(r, g_setup_sel == 0 ? 0.8 : 0.25);
+-    r.x += 18; r.w -= 36;
+-    if (g_source[0]) {
+-        char shown[LAUNCHER_PATH + 4];
++    sh.x += 1; sh.y += 1;
++    theme_text(sh, t, size, weight, RGB(0x10, 0x0C, 0x04), align);
++    theme_text(r, t, size, weight, colour, align);
++}
+ 
+-        snprintf(shown, sizeof shown, "%s%s", g_source,
+-                 g_setup_sel == 0 && ((int)(g_pulse * 4) & 1) ? "_" : "");
+-        theme_text(r, shown, 12, 400, THEME_TEXT, THEME_LEFT);
+-    } else {
+-        theme_text(r, "Type or paste a path, or choose one below", 12, 400,
+-                   THEME_TEXT_DIM, THEME_LEFT);
+-    }
+-    for (i = 1; i <= 3; i++) {
+-        static const char *const k_labels[] = { "", "DISC IMAGE...", "FOLDER...", "BUILD" };
+-        const char *label = (i == 3 && g_rel_moved) ? "LINK AGAIN"
+-                          : (i == 3 && g_rel_stale) ? "BUILD AGAIN" : k_labels[i];
++/* A divider: two fading lines and a small compass between them. */
++static void sea_ornament(int cy)
++{
++    int cx = g_cw / 2;
+ 
+-        r = setup_rect(i);
+-        theme_panel(r, g_setup_sel == i ? 0.9 : 0.3);
+-        theme_text(r, label, 12, 700,
+-                   (i == 3 && !g_source[0]) ? THEME_TEXT_DIM : THEME_TEXT, THEME_CENTRE);
+-    }
++    theme_hline(cx - 190, cx - 18, cy, THEME_BRASS_MID, 0.9, -1);
++    theme_hline(cx + 18, cx + 190, cy, THEME_BRASS_MID, 0.9, 1);
++    theme_disc(cx, cy + 0.5, 9.0, THEME_BRASS, 1.0);
++    theme_disc(cx, cy + 0.5, 7.6, RGB(0x13, 0x2C, 0x43), 1.0);
++    theme_diamond(cx, cy + 0.5, 5.0, THEME_BRASS_LIGHT);
++}
+ 
+-    r.x = 60; r.y = 416; r.w = g_cw - 120; r.h = 290;
+-    if (g_rel_error[0]) {
+-        theme_panel(r, 0.15);
+-        r.x += 24; r.y += 16; r.w -= 48; r.h = 24;
+-        theme_text(r, g_rel_unsupported ? "This disc can't be used"
+-                      : g_rel_relinking ? "The game's files were not linked"
+-                      : "The build did not finish",
+-                   13, 700, THEME_GREEN, THEME_LEFT);
+-        r.y += 30; r.h = 230;
+-        theme_text_wrapped(r, g_rel_error, 11, THEME_TEXT);
+-    } else if (g_rel_note[0]) {
+-        r.h = 40;
+-        theme_text_wrapped(r, g_rel_note, 12, THEME_TEXT_DIM);
+-    }
++static void sea_button(ThemeRect b, const char *label, int bright)
++{
++    ThemeRect in = { b.x + 1, b.y + 1, b.w - 2, b.h - 2 };
+ 
+-    r.x = 60; r.y = g_ch - (theme_look() == THEME_LOOK_SEA ? 128 : 44);
+-    r.w = g_cw - 120; r.h = 24;
+-    theme_text(r, g_pad_seen
+-                  ? "A  Choose      B  Quit      D-pad  Move"
+-                  : "Enter  Choose      Esc  Quit      Type or paste a path in the box",
+-               11, 400, THEME_TEXT_DIM, THEME_LEFT);
++    theme_fill(b, 6.0, bright ? THEME_BRASS_LIGHT : THEME_BRASS_DARK, 1.0);
++    if (bright)
++        theme_fill_vgrad(in, 5.0, THEME_BRASS_LIGHT, THEME_BRASS_MID);
++    else
++        theme_fill(in, 5.0, RGB(0x13, 0x29, 0x3D), 1.0);
++    theme_set_serif(1);
++    theme_text(b, label, 13, 700, bright ? RGB(0x1A, 0x12, 0x08) : THEME_CREAM, THEME_CENTRE);
++    theme_set_serif(0);
+ }
+ 
+-/* "1:05": minutes and seconds. */
+-static void fmt_clock(char *out, size_t n, uint64_t ms)
++static void sea_header(void)
+ {
+-    unsigned s = (unsigned)(ms / 1000);
++    ThemeRect r, rope;
++    char name[160];
++    size_t i;
+ 
+-    snprintf(out, n, "%u:%02u", s / 60, s % 60);
++    /* The game's name in capitals, as a ship's name is painted. */
++    snprintf(name, sizeof name, "%s", g_title_name);
++    for (i = 0; name[i]; i++)
++        if (name[i] >= 'a' && name[i] <= 'z')
++            name[i] = (char)(name[i] - 'a' + 'A');
++    theme_set_serif(1);
++    r.x = 48; r.y = 24; r.w = g_cw - 96; r.h = 44;
++    text_shadowed(r, name, 24, 700, THEME_BRASS, THEME_LEFT);
++    r.y += 6; r.h = 36;
++    theme_text(r, "UNOFFICIAL RECOMPILATION", 9, 400, THEME_SLATE, THEME_RIGHT);
++    theme_set_serif(0);
++    rope.x = 0; rope.y = 80; rope.w = g_cw; rope.h = 9;
++    theme_rope(rope);
+ }
+ 
+-static void eta_text(char *out, size_t n)
++static void sea_footer(void)
+ {
+-    uint64_t now = lhost_ticks();
+-    unsigned left;
++    static const char *const k_links[LINK_COUNT] = { "Show log", "Open logs folder", "GitHub" };
++    ThemeRect r;
++    int i;
+ 
+-    if (!g_eta_have) {
+-        snprintf(out, n, "Working out the time left");
+-        return;
+-    }
+-    left = g_eta_end > now ? (unsigned)((g_eta_end - now + 500) / 1000) : 0;
+-    if (left >= 90)
+-        snprintf(out, n, "About %u min left", (left + 30) / 60);
+-    else if (left >= 45)
+-        snprintf(out, n, "About a minute left");
+-    else if (left >= 10)
+-        snprintf(out, n, "Less than a minute left");
+-    else
+-        snprintf(out, n, "Almost done");
++    theme_hline(48, g_cw - 48, g_ch - 92, RGB(0x2B, 0x42, 0x58), 1.0, 0);
++    r.x = 48; r.y = g_ch - 64; r.w = 100; r.h = 24;
++    theme_text(r, g_release_version, 11, 400, THEME_SLATE, THEME_LEFT);
++    for (i = 0; i < LINK_COUNT; i++)
++        if (sea_link_shown(i)) {
++            ThemeRect t;
++
++            r = sea_link_rect(i);
++            t = r;
++            t.w += 40;                  /* room for the text; r is the underline */
++            theme_text(t, k_links[i], 11, 400, THEME_MIST, THEME_LEFT);
++            theme_hline(r.x, r.x + r.w - 6, r.y + r.h - 3, THEME_ROUTE, 1.0, 0);
++        }
+ }
+ 
+-/* The builder's stages, each done, running or still to come. */
+-static void draw_build_steps(int top)
++/* The steps as ports along a sea route: done, the one under way, to come. */
++static void sea_route(int top)
+ {
+-    ThemeRect p, r;
+-    char t[48];
++    const int x0 = 72, w = g_cw - 144, cy = top + 10;
+     uint64_t now = lhost_ticks();
+-    int i;
++    char t[32];
++    int i, step = g_build_step < 0 ? 0 : g_build_step;
++    double col = w / (double)BUILD_STEPS;
++    int first = (int)(x0 + col / 2), last = (int)(x0 + col * (BUILD_STEPS - 0.5));
++    int here = (int)(x0 + col * ((step < BUILD_STEPS ? step : BUILD_STEPS - 1) + 0.5));
+ 
+-    p.x = 60; p.y = top; p.w = g_cw - 120; p.h = 30 + BUILD_STEPS * 30;
+-    theme_panel(p, 0.2);
+-    r.x = p.x + 30; r.w = p.w - 60; r.h = 24;
++    theme_hdash(here, last, cy, 2, THEME_ROUTE);
++    if (here > first) {
++        ThemeRect sailed = { first, cy, here - first, 2 };
++
++        theme_fill(sailed, 0, THEME_BRASS_MID, 1.0);
++    }
+     for (i = 0; i < BUILD_STEPS; i++) {
+-        int done = i < g_build_step, now_on = i == g_build_step;
++        double cx = x0 + col * (i + 0.5);
++        ThemeRect r;
++        int done = i < step, now_on = i == step;
+ 
+-        r.y = p.y + 16 + i * 30;
+-        theme_text(r, k_build_step_name[i], 12, now_on ? 700 : 400,
+-                   done ? THEME_GREEN : now_on ? THEME_TEXT : THEME_TEXT_DIM,
+-                   THEME_LEFT);
++        if (done) {
++            theme_disc(cx, cy + 1, 8.0, THEME_BRASS_LIGHT, 1.0);
++            theme_disc(cx, cy + 1, 6.0, THEME_BRASS_MID, 1.0);
++        } else if (now_on) {
++            theme_disc(cx, cy + 1, 10.5, THEME_BRASS_LIGHT, 1.0);
++            theme_disc(cx, cy + 1, 8.0, THEME_NAVY, 1.0);
++            theme_disc(cx, cy + 1, 3.0 + 1.0 * sin(g_pulse * 6.2831853 * 3),
++                       THEME_BRASS_LIGHT, 1.0);
++        } else {
++            theme_disc(cx, cy + 1, 8.0, THEME_ROUTE, 1.0);
++            theme_disc(cx, cy + 1, 6.5, THEME_NAVY, 1.0);
++        }
++        r.x = (int)(x0 + col * i); r.w = (int)col; r.y = cy + 18; r.h = 20;
++        theme_text(r, k_step_short[i], 11, now_on ? 700 : 400,
++                   done ? THEME_BRASS : now_on ? THEME_CREAM : THEME_SLATE, THEME_CENTRE);
++        r.y += 20;
+         if (done) {
+             fmt_clock(t, sizeof t, g_step_ms[i]);
+-            theme_text(r, t, 11, 400, THEME_GREEN_DIM, THEME_RIGHT);
++            theme_text(r, t, 10, 400, THEME_SLATE, THEME_CENTRE);
+         } else if (now_on) {
+-            char c[16];
+-
+-            fmt_clock(c, sizeof c, now - g_step_started[i]);
+-            snprintf(t, sizeof t, "Working  %s", c);
+-            theme_text(r, t, 11, 700, THEME_TEXT, THEME_RIGHT);
++            fmt_clock(t, sizeof t, now - g_step_started[i]);
++            theme_text(r, t, 10, 700, THEME_CREAM, THEME_CENTRE);
+         }
+     }
+ }
+ 
+-static void draw_building(void)
++static void sea_building(void)
+ {
+-    ThemeRect p, r, b;
+-    char pct[16], eta[64], spent[32], c[16];
++    ThemeRect r, b;
++    char t[96], c[16], eta[64];
++    int step = g_build_step < 0 ? 0 : g_build_step;
+ 
+-    p.x = 60; p.y = 130; p.w = g_cw - 120; p.h = 300;
+-    theme_panel(p, 0.3);
+-    r.x = p.x + 30; r.y = p.y + 26; r.w = p.w - 60; r.h = 28;
+-    theme_text(r, g_rel_relinking ? "Finding the game's files" : "Building the game",
+-               16, 700, THEME_TEXT, THEME_LEFT);
+-    r.y += 50; r.h = 24;
+-    theme_text(r, g_build_label, 13, 700, THEME_GREEN, THEME_LEFT);
+-    snprintf(pct, sizeof pct, "%d%%", (int)(g_build_progress * 100.0 + 0.5));
+-    theme_text(r, pct, 13, 700, THEME_TEXT, THEME_RIGHT);
+-    b.x = r.x; b.y = r.y + 40; b.w = r.w; b.h = 16;
+-    theme_bar(b, g_build_progress, g_pulse * 2.0);   /* a sweep every ~1.4 s */
+-    r.y = b.y + 30; r.h = 22;
++    theme_set_serif(1);
++    r.x = 60; r.w = g_cw - 120; r.y = 168; r.h = 22;
++    if (g_rel_relinking)
++        snprintf(t, sizeof t, "FINDING THE GAME'S FILES");
++    else
++        snprintf(t, sizeof t, "STEP %d OF %d", (step < BUILD_STEPS ? step : BUILD_STEPS - 1) + 1,
++                 BUILD_STEPS);
++    theme_text(r, t, 12, 400, THEME_BRASS, THEME_CENTRE);
++    r.y = 194; r.h = 40;
++    text_shadowed(r, g_build_label, 21, 700, THEME_CREAM, THEME_CENTRE);
++    theme_set_serif(0);
++    sea_ornament(254);
++
++    b.x = 72; b.y = 280; b.w = g_cw - 144; b.h = 30;
++    theme_bar(b, g_build_progress, g_pulse * 2.0);
++    snprintf(t, sizeof t, "%d%%", (int)(g_build_progress * 100.0 + 0.5));
++    text_shadowed(b, t, 12, 700, THEME_CREAM, THEME_CENTRE);
++
++    r.x = 72; r.w = g_cw - 144; r.y = 320; r.h = 22;
++    theme_text(r, g_build_detail, 11, 400, THEME_MIST, THEME_LEFT);
+     if (!g_rel_relinking) {
+         eta_text(eta, sizeof eta);
+-        theme_text(r, eta, 12, 700, THEME_TEXT, THEME_LEFT);
+         fmt_clock(c, sizeof c, lhost_ticks() - g_build_started);
+-        snprintf(spent, sizeof spent, "%s so far", c);
+-        theme_text(r, spent, 11, 400, THEME_TEXT_DIM, THEME_RIGHT);
+-        r.y += 28;
++        snprintf(t, sizeof t, "%s   (%s so far)", eta, c);
++        theme_text(r, t, 11, 700, THEME_CREAM, THEME_RIGHT);
++        sea_route(380);
++    }
++
++    r.x = 60; r.w = g_cw - 120; r.y = 490; r.h = 22;
++    theme_text(r, g_rel_relinking
++                  ? "Linking the game to its files again. Nothing is rebuilt."
++                  : "This happens once. It builds the game from your own copy, on this computer.",
++               12, 400, THEME_SLATE, THEME_CENTRE);
++    if (!g_rel_relinking) {
++        r.y += 22;
++        theme_text(r, "Later starts go straight to the game.", 12, 400, THEME_SLATE,
++                   THEME_CENTRE);
+     }
+-    theme_text(r, g_build_detail, 11, 400, THEME_TEXT_DIM, THEME_LEFT);
+-    r.y += 36; r.h = 50;
+-    theme_text_wrapped(r, g_rel_relinking
+-                          ? "Linking the game to its files again. Nothing is rebuilt."
+-                          : "This happens once. Later starts go straight to the game. "
+-                            "It is building from your own copy, on this computer.",
+-                       11, THEME_TEXT_DIM);
+-    if (!g_rel_relinking)
+-        draw_build_steps(p.y + p.h + 20);
+ 
+-    r.x = 60; r.y = g_ch - 44; r.w = g_cw - 260; r.h = 24;
+-    theme_text(r, "Click CANCEL to stop the build", 11, 400,
+-               THEME_TEXT_DIM, THEME_LEFT);
++    /* hit_play's rectangle, which setup_click tests for a cancel. */
+     b.w = 150; b.h = 42; b.x = g_cw - 60 - b.w; b.y = g_ch - 74;
+-    theme_panel(b, 0.5);
+-    theme_text(b, "CANCEL", 13, 700, THEME_TEXT, THEME_CENTRE);
++    sea_button(b, g_build_cancelled ? "STOPPING" : "CANCEL", 0);
+ }
+ 
+-static void draw_done(void)
++static void sea_done(void)
+ {
+-    ThemeRect p, r, b;
+-    char text[LAUNCHER_PATH + 400];
++    ThemeRect r, b;
++    char text[LAUNCHER_PATH + 400], t[64];
+     unsigned secs = (unsigned)((g_build_ms + 500) / 1000);
+ 
++    theme_set_serif(1);
++    r.x = 60; r.w = g_cw - 120; r.y = 168; r.h = 22;
++    theme_text(r, g_rel_relinking ? "FILES FOUND" : "ALL 6 STEPS DONE", 12, 400,
++               THEME_BRASS, THEME_CENTRE);
++    r.y = 194; r.h = 40;
++    text_shadowed(r, "The game is ready", 21, 700, THEME_CREAM, THEME_CENTRE);
++    theme_set_serif(0);
++    sea_ornament(254);
++
++    b.x = 72; b.y = 280; b.w = g_cw - 144; b.h = 30;
++    theme_bar(b, 1.0, -1.0);
+     if (g_rel_relinking)
+-        snprintf(text, sizeof text, "%s is linked to its files at %s again. Nothing was "
+-                 "rebuilt, and your saves are where they were.", g_title_name, g_source);
++        snprintf(t, sizeof t, "Linked again");
+     else if (secs >= 60)
+-        snprintf(text, sizeof text, "%s was built from your copy in %u min %u s. "
+-                 "Next time, the launcher opens straight to the settings and Play.",
+-                 g_title_name, secs / 60, secs % 60);
++        snprintf(t, sizeof t, "Built in %u min %u s", secs / 60, secs % 60);
+     else
+-        snprintf(text, sizeof text, "%s was built from your copy in %u s. "
+-                 "Next time, the launcher opens straight to the settings and Play.",
+-                 g_title_name, secs);
++        snprintf(t, sizeof t, "Built in %u s", secs);
++    theme_text(b, t, 12, 700, RGB(0x1A, 0x12, 0x08), THEME_CENTRE);
+ 
+-    p.x = 60; p.y = 130; p.w = g_cw - 120; p.h = 300;
+-    theme_panel(p, 0.3);
+-    r.x = p.x + 30; r.y = p.y + 26; r.w = p.w - 60; r.h = 28;
+-    theme_text(r, "The game is ready", 16, 700, THEME_GREEN, THEME_LEFT);
+-    r.y += 50; r.h = 24;
+-    theme_text(r, g_rel_relinking ? "Files found" : "Build complete",
+-               13, 700, THEME_TEXT, THEME_LEFT);
+-    theme_text(r, "100%", 13, 700, THEME_TEXT, THEME_RIGHT);
+-    b.x = r.x; b.y = r.y + 40; b.w = r.w; b.h = 16;
+-    theme_bar(b, 1.0, -1.0);
+-    r.y = b.y + 34; r.h = 90;
+-    theme_text_wrapped(r, text, 12, THEME_TEXT);
++    if (g_rel_relinking)
++        snprintf(text, sizeof text, "%s is linked to its files at %s again. Nothing was "
++                 "rebuilt, and your saves are where they were.", g_title_name, g_source);
++    else
++        snprintf(text, sizeof text, "%s was built from your copy. Next time, the launcher "
++                 "opens straight to the settings and Play. Your saves stay where they are.",
++                 g_title_name);
++    r.x = 150; r.w = g_cw - 300; r.y = 370; r.h = 100;
++    theme_text_wrapped(r, text, 13, THEME_MIST);
+ 
+-    r.x = 60; r.y = g_ch - 44; r.w = g_cw - 260; r.h = 24;
+-    theme_text(r, g_pad_seen ? "A  OK" : "Enter  OK", 11, 400,
+-               THEME_TEXT_DIM, THEME_LEFT);
+-    b.w = 150; b.h = 42; b.x = g_cw - 60 - b.w; b.y = g_ch - 74;
+-    theme_panel(b, 0.9);
+-    theme_text(b, "OK", 13, 700, THEME_TEXT, THEME_CENTRE);
++    b = sea_ok_rect();
++    sea_button(b, "SET SAIL", 1);
++    r.x = b.x; r.w = b.w; r.y = b.y + b.h + 8; r.h = 20;
++    theme_text(r, g_pad_seen ? "A  to continue" : "Enter  to continue", 11, 400, THEME_SLATE,
++               THEME_CENTRE);
+ }
+ 
+-/* OK: on to the ordinary launcher, Play and all. */
+-static void done_ok(void)
++/* A click on the footer's links; 1 when it was one. */
++static int sea_footer_click(int mx, int my)
+ {
+-    g_rel = REL_READY;
++    char path[LAUNCHER_PATH + 32];
++    int i;
++
++    for (i = 0; i < LINK_COUNT; i++) {
++        if (!sea_link_shown(i) || !in_rect(sea_link_rect(i), mx, my))
++            continue;
++        if (i == LINK_LOG) {
++#ifdef _WIN32
++            snprintf(path, sizeof path, "%s\\build.log", g_user_dir);
++#else
++            snprintf(path, sizeof path, "%s/build.log", g_user_dir);
++#endif
++            lhost_open(path);
++        } else if (i == LINK_FOLDER) {
++            lhost_open(g_user_dir);
++        } else {
++            lhost_open(g_home_url);
++        }
++        return 1;
++    }
++    return 0;
+ }
+ 
+-static void setup_activate(int i)
 +/* ------------------------------------------- the Home tab and the update */
 +
 +/* A line of release notes as plain ASCII: Markdown's emphasis and code
@@ -878,7 +3566,13 @@ index 25ae448..509a826 100644
 + * release notes use as their nearest ASCII (the text is drawn with the
 + * system's ANSI calls on Windows). */
 +static void notes_clean(const char *s, size_t len, char *out, size_t n)
-+{
+ {
+-    if (i == 1 || i == 2) {
+-        if (!lhost_pick(i == 2))
+-            snprintf(g_rel_note, sizeof g_rel_note,
+-                     "No file dialog here: type or paste the path in the box.");
+-    } else {
+-        release_start_build();
 +    size_t k = 0, i = 0;
 +
 +    while (i < len && k + 4 < n) {
@@ -932,17 +3626,22 @@ index 25ae448..509a826 100644
 +        i++;
 +        while (i < len && ((unsigned char)s[i] & 0xC0) == 0x80)
 +            i++;
-+    }
+     }
 +    out[k] = '\0';
-+}
-+
+ }
+ 
+-static void setup_nav(int dx, int dy, int accept, int cancel)
 +/* One block of release notes: a heading, a list item or a paragraph. */
 +typedef enum { NOTE_PARA, NOTE_HEAD, NOTE_ITEM, NOTE_GAP } NoteKind;
 +
 +/* The next block of `*p`, cleaned into out; NOTE_GAP at the end too, with
 + * *p left at its end. */
 +static NoteKind notes_next(const char **p, char *out, size_t n)
-+{
+ {
+-    if (g_rel == REL_DONE) {
+-        if (accept || cancel)
+-            done_ok();
+-        return;
 +    const char *s = *p, *e;
 +    size_t len;
 +    NoteKind kind = NOTE_PARA;
@@ -950,7 +3649,19 @@ index 25ae448..509a826 100644
 +    if (!*s) {
 +        out[0] = '\0';
 +        return NOTE_GAP;
-+    }
+     }
+-    /* Neither a pad's B nor Escape cancels a build: they are the "back"
+-     * a player presses without thinking, and a cancelled build starts
+-     * over from the beginning. The CANCEL button (a click) and closing
+-     * the window still do. */
+-    if (g_rel == REL_BUILDING)
+-        return;
+-    if (dy < 0) g_setup_sel = 0;
+-    if (dy > 0 && g_setup_sel == 0) g_setup_sel = 1;
+-    if (dx && g_setup_sel > 0) {
+-        g_setup_sel += dx;
+-        if (g_setup_sel < 1) g_setup_sel = 1;
+-        if (g_setup_sel > 3) g_setup_sel = 3;
 +    e = strchr(s, '\n');
 +    if (!e)
 +        e = s + strlen(s);
@@ -963,7 +3674,11 @@ index 25ae448..509a826 100644
 +    if (!len) {
 +        out[0] = '\0';
 +        return NOTE_GAP;
-+    }
+     }
+-    if (accept)
+-        setup_activate(g_setup_sel);
+-    if (cancel)
+-        lhost_close();
 +    if (*s == '#') {
 +        while (len && (*s == '#' || *s == ' ')) { s++; len--; }
 +        kind = NOTE_HEAD;
@@ -973,16 +3688,30 @@ index 25ae448..509a826 100644
 +    }
 +    notes_clean(s, len, out, n);
 +    return kind;
-+}
-+
+ }
+ 
+-static void setup_click(int mx, int my)
 +/* The notes in `area`, from block g_notes_top on, as far as they fit.
 + * Returns 1 when there is more below. */
 +static int draw_notes(ThemeRect area, const char *md)
-+{
+ {
+-    int i;
 +    const char *p = md;
 +    char text[1024];
 +    int y = area.y, block = 0, gap = 0, bottom = area.y + area.h;
-+
+ 
+-    if (g_release_look == THEME_LOOK_SEA && sea_footer_click(mx, my))
+-        return;
+-    if (g_rel == REL_DONE) {
+-        if (g_release_look == THEME_LOOK_SEA ? in_rect(sea_ok_rect(), mx, my)
+-                                             : hit_play(mx, my))
+-            done_ok();
+-        return;
+-    }
+-    if (g_rel == REL_BUILDING) {
+-        if (hit_play(mx, my) && !g_build_cancelled) {
+-            g_build_cancelled = 1;
+-            lhost_job_cancel();
 +    while (*p) {
 +        NoteKind k = notes_next(&p, text, sizeof text);
 +        ThemeRect r;
@@ -991,7 +3720,14 @@ index 25ae448..509a826 100644
 +        if (k == NOTE_GAP) {
 +            gap = 1;
 +            continue;
-+        }
+         }
+-        return;
+-    }
+-    for (i = 0; i <= 3; i++)
+-        if (in_rect(setup_rect(i), mx, my)) {
+-            g_setup_sel = i;
+-            if (i)
+-                setup_activate(i);
 +        if (block++ < g_notes_top)
 +            continue;
 +        if (gap && y > area.y)
@@ -1024,13 +3760,15 @@ index 25ae448..509a826 100644
 +                theme_disc(area.x + 4, y + 9, 2.2, THEME_BRASS_MID, 1.0);
 +            theme_text_wrapped(r, text, 11, THEME_MIST);
 +            y += h + 3;
-+        }
+         }
 +    }
 +    return 0;
-+}
-+
+ }
+ 
+-static void setup_char(unsigned ch)
 +static int notes_blocks(const char *md)
-+{
+ {
+-    size_t n = strlen(g_source);
 +    const char *p = md;
 +    char text[1024];
 +    int n = 0;
@@ -1040,7 +3778,11 @@ index 25ae448..509a826 100644
 +            n++;
 +    return n;
 +}
-+
+ 
+-    if (g_rel != REL_SETUP)
+-        return;
+-    if (ch == 22) {
+-        char paste[LAUNCHER_PATH];
 +/* "2026-11-25T18:01:06Z" as "25 Nov 2026". */
 +static void fmt_date(const char *iso, char *out, size_t n)
 +{
@@ -1048,7 +3790,15 @@ index 25ae448..509a826 100644
 +        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
 +    };
 +    int y = 0, m = 0, d = 0;
-+
+ 
+-        if (lhost_paste(paste, sizeof paste))
+-            snprintf(g_source, sizeof g_source, "%s", paste);
+-    } else if (ch == 8) {
+-        if (n) g_source[n - 1] = '\0';
+-    } else if (ch >= 32 && ch < 127 && n + 1 < sizeof g_source) {
+-        g_source[n] = (char)ch;
+-        g_source[n + 1] = '\0';
+-    } else {
 +    if (sscanf(iso, "%d-%d-%d", &y, &m, &d) == 3 && m >= 1 && m <= 12)
 +        snprintf(out, n, "%d %s %d", d, k_mon[m - 1], y);
 +    else
@@ -1069,21 +3819,28 @@ index 25ae448..509a826 100644
 +    upd_path(path, sizeof path, "build.json");
 +    if (stat(path, &st) != 0) {
 +        out[0] = '\0';
-+        return;
-+    }
+         return;
+     }
+-    g_setup_sel = 0;
+-    g_rel_note[0] = '\0';
 +    t = st.st_mtime;
 +    tm = localtime(&t);
 +    if (tm)
 +        snprintf(out, n, "Built %d %s %d", tm->tm_mday, k_mon[tm->tm_mon], tm->tm_year + 1900);
 +    else
 +        out[0] = '\0';
-+}
-+
+ }
+ 
+-void launcher_picked(const char *path)
 +/* The Home tab's controls, top to bottom, left to right: what the pad and
 + * the keys move through. */
 +
 +static int home_top(void)
-+{
+ {
+-    if (!path) {
+-        snprintf(g_rel_note, sizeof g_rel_note,
+-                 "Nothing chosen. If no dialog appeared, type or paste the path in the box.");
+-        return;
 +    return upd_offered() ? 254 : 168;
 +}
 +
@@ -1102,10 +3859,13 @@ index 25ae448..509a826 100644
 +    default:                            /* Check now, in the card's foot */
 +        r.w = 88; r.h = 22; r.x = g_cw - 60 - 20 - r.w; r.y = g_ch - 152;
 +        break;
-+    }
+     }
+-    snprintf(g_source, sizeof g_source, "%s", path);
+-    release_start_build();
 +    return r;
-+}
-+
+ }
+ 
+-/* ---------------------------------------------- the sea look's screens */
 +static int home_shown(int which)
 +{
 +    if (which == HOME_UPDATE)
@@ -1114,40 +3874,57 @@ index 25ae448..509a826 100644
 +        return upd_available();
 +    return 1;
 +}
-+
+ 
+-static const char *const k_step_short[BUILD_STEPS] = {
+-    "Game files", "Check disc", "Translate", "Set up", "Compile", "Finish"
+-};
 +/* The banner's own Update and Skip, and the card's link to the notes. */
 +static ThemeRect banner_rect(void)
 +{
 +    ThemeRect r = { 60, 108 + 42, 0, 78 };
-+
+ 
+-/* The footer's links, left to right after the version. */
+-enum { LINK_LOG, LINK_FOLDER, LINK_HOME, LINK_COUNT };
 +    r.w = g_cw - 120;
 +    return r;
 +}
-+
+ 
+-static ThemeRect sea_link_rect(int i)
 +static ThemeRect banner_button(void)
-+{
+ {
+-    static const int k_x[LINK_COUNT] = { 150, 236, 372 }, k_w[LINK_COUNT] = { 66, 120, 50 };
+-    ThemeRect r;
 +    ThemeRect b = banner_rect(), r;
-+
+ 
+-    r.x = k_x[i]; r.w = k_w[i]; r.y = g_ch - 64; r.h = 24;
 +    r.w = 140; r.h = 42; r.x = b.x + b.w - 18 - r.w; r.y = b.y + (b.h - r.h) / 2;
-+    return r;
-+}
-+
+     return r;
+ }
+ 
+-static int sea_link_shown(int i)
 +static ThemeRect banner_skip(void)
-+{
+ {
+-    return i != LINK_HOME || g_home_url[0];
 +    ThemeRect r = banner_button();
 +
 +    r.x -= 150; r.w = 136;
 +    return r;
-+}
-+
+ }
+ 
+-/* SET SAIL on the done screen. */
+-static ThemeRect sea_ok_rect(void)
 +static ThemeRect notes_link_rect(void)
-+{
-+    ThemeRect r;
-+
+ {
+     ThemeRect r;
+ 
+-    r.w = 220; r.h = 48; r.x = (g_cw - r.w) / 2; r.y = 480;
 +    r.x = 410 + 20; r.y = g_ch - 152; r.w = 150; r.h = 22;
-+    return r;
-+}
-+
+     return r;
+ }
+ 
+-/* Text with a dark shadow under it, to read over brass. */
+-static void text_shadowed(ThemeRect r, const char *t, int size, int weight,
+-                          COLORREF colour, ThemeAlign align)
 +static void home_move(int d)
 +{
 +    int i;
@@ -1160,34 +3937,62 @@ index 25ae448..509a826 100644
 +}
 +
 +static void home_activate(int which)
-+{
+ {
+-    ThemeRect sh = r;
+-
+-    sh.x += 1; sh.y += 1;
+-    theme_text(sh, t, size, weight, RGB(0x10, 0x0C, 0x04), align);
+-    theme_text(r, t, size, weight, colour, align);
 +    if (which == HOME_PLAY)
 +        do_play();
 +    else if (which == HOME_UPDATE)
 +        upd_start_fetch();
 +    else if (which == HOME_CHECK && g_upd_job == UPD_IDLE)
 +        upd_start_check();
-+}
-+
+ }
+ 
+-/* A divider: two fading lines and a small compass between them. */
+-static void sea_ornament(int cy)
 +static void sea_pill(int x, int y, const char *text, COLORREF edge, COLORREF ink)
-+{
+ {
+-    int cx = g_cw / 2;
 +    ThemeRect r = { x, y, (int)strlen(text) * 7 + 22, 22 }, in;
-+
+ 
+-    theme_hline(cx - 190, cx - 18, cy, THEME_BRASS_MID, 0.9, -1);
+-    theme_hline(cx + 18, cx + 190, cy, THEME_BRASS_MID, 0.9, 1);
+-    theme_disc(cx, cy + 0.5, 9.0, THEME_BRASS, 1.0);
+-    theme_disc(cx, cy + 0.5, 7.6, RGB(0x13, 0x2C, 0x43), 1.0);
+-    theme_diamond(cx, cy + 0.5, 5.0, THEME_BRASS_LIGHT);
 +    in = r; in.x++; in.y++; in.w -= 2; in.h -= 2;
 +    theme_fill(r, 11.0, edge, 1.0);
 +    theme_fill(in, 10.0, THEME_NAVY, 1.0);
 +    theme_text(r, text, 9, 700, ink, THEME_CENTRE);
-+}
-+
+ }
+ 
+-static void sea_button(ThemeRect b, const char *label, int bright)
 +static void link_text(ThemeRect r, const char *t, int lit)
-+{
+ {
+-    ThemeRect in = { b.x + 1, b.y + 1, b.w - 2, b.h - 2 };
+-
+-    theme_fill(b, 6.0, bright ? THEME_BRASS_LIGHT : THEME_BRASS_DARK, 1.0);
+-    if (bright)
+-        theme_fill_vgrad(in, 5.0, THEME_BRASS_LIGHT, THEME_BRASS_MID);
+-    else
+-        theme_fill(in, 5.0, RGB(0x13, 0x29, 0x3D), 1.0);
+-    theme_set_serif(1);
+-    theme_text(b, label, 13, 700, bright ? RGB(0x1A, 0x12, 0x08) : THEME_CREAM, THEME_CENTRE);
+-    theme_set_serif(0);
 +    theme_text(r, t, 11, 700, lit ? THEME_CREAM : THEME_BRASS_LIGHT, THEME_LEFT);
 +    if (lit)
 +        theme_hline(r.x, r.x + r.w - 8, r.y + r.h - 2, THEME_BRASS, 1.0, 0);
-+}
-+
+ }
+ 
+-static void sea_header(void)
 +static void draw_home(void)
-+{
+ {
+-    ThemeRect r, rope;
+-    char name[160];
+-    size_t i;
 +    ThemeRect r, b, card;
 +    char t[LAUNCHER_PATH + 96], when[48];
 +    int top = home_top(), offered = upd_offered(), more;
@@ -1205,7 +4010,12 @@ index 25ae448..509a826 100644
 +        theme_disc(r.x + 40, r.y + r.h / 2.0, 16.0, RGB(0x16, 0x31, 0x4A), 1.0);
 +        {
 +            ThemeRect a = { r.x + 22, r.y, 36, r.h };
-+
+ 
+-    /* The game's name in capitals, as a ship's name is painted. */
+-    snprintf(name, sizeof name, "%s", g_title_name);
+-    for (i = 0; name[i]; i++)
+-        if (name[i] >= 'a' && name[i] <= 'z')
+-            name[i] = (char)(name[i] - 'a' + 'A');
 +            theme_text(a, "^", 16, 700, THEME_BRASS_LIGHT, THEME_CENTRE);
 +        }
 +        b = r; b.x += 76; b.y += 14; b.h = 24; b.w = r.w - 400;
@@ -1222,9 +4032,16 @@ index 25ae448..509a826 100644
 +    r.x = 60; r.y = top; r.w = 320; r.h = 18;
 +    theme_text(r, "INSTALLED", 9, 700, THEME_SLATE, THEME_LEFT);
 +    r.y += 22; r.h = 44;
-+    theme_set_serif(1);
+     theme_set_serif(1);
+-    r.x = 48; r.y = 24; r.w = g_cw - 96; r.h = 44;
+-    text_shadowed(r, name, 24, 700, THEME_BRASS, THEME_LEFT);
+-    r.y += 6; r.h = 36;
+-    theme_text(r, "UNOFFICIAL RECOMPILATION", 9, 400, THEME_SLATE, THEME_RIGHT);
 +    text_shadowed(r, g_release_version, 26, 700, THEME_CREAM, THEME_LEFT);
-+    theme_set_serif(0);
+     theme_set_serif(0);
+-    rope.x = 0; rope.y = 80; rope.w = g_cw; rope.h = 9;
+-    theme_rope(rope);
+-}
 +    if (upd_available() && g_upd_when) {
 +        if (g_upd_newer)
 +            sea_pill(60, r.y + 50, "Update available", THEME_BRASS, THEME_BRASS_LIGHT);
@@ -1244,7 +4061,12 @@ index 25ae448..509a826 100644
 +        snprintf(t, sizeof t, "From %s", g_source);
 +        theme_text_wrapped(r, t, 10, THEME_SLATE);
 +    }
-+
+ 
+-static void sea_footer(void)
+-{
+-    static const char *const k_links[LINK_COUNT] = { "Show log", "Open logs folder", "GitHub" };
+-    ThemeRect r;
+-    int i;
 +    b = home_rect(HOME_PLAY);
 +    sea_button(b, "PLAY", 1);
 +    if (g_home_sel == HOME_PLAY)
@@ -1268,13 +4090,24 @@ index 25ae448..509a826 100644
 +    }
 +    if (g_upd_error[0]) {
 +        int bottom = g_ch - 110;
-+
+ 
+-    theme_hline(48, g_cw - 48, g_ch - 92, RGB(0x2B, 0x42, 0x58), 1.0, 0);
+-    r.x = 48; r.y = g_ch - 64; r.w = 100; r.h = 24;
+-    theme_text(r, g_release_version, 11, 400, THEME_SLATE, THEME_LEFT);
+-    for (i = 0; i < LINK_COUNT; i++)
+-        if (sea_link_shown(i)) {
+-            ThemeRect t;
 +        r.h = 20;
 +        theme_text(r, "The update did not work", 11, 700, THEME_BRASS, THEME_LEFT);
 +        r.y += 22; r.h = bottom - r.y;
 +        theme_text_wrapped(r, g_upd_error, 10, THEME_MIST);
 +    }
-+
+ 
+-            r = sea_link_rect(i);
+-            t = r;
+-            t.w += 40;                  /* room for the text; r is the underline */
+-            theme_text(t, k_links[i], 11, 400, THEME_MIST, THEME_LEFT);
+-            theme_hline(r.x, r.x + r.w - 6, r.y + r.h - 3, THEME_ROUTE, 1.0, 0);
 +    /* Right: the release notes. */
 +    card.x = 410; card.y = top; card.w = g_cw - 60 - card.x; card.h = g_ch - 116 - top;
 +    theme_panel(card, 0.12);
@@ -1331,59 +4164,61 @@ index 25ae448..509a826 100644
 +                theme_text(s, t, 10, 400, THEME_SLATE, THEME_RIGHT);
 +            }
 +            link_text(c, "Check now", g_home_sel == HOME_CHECK);
-+        }
+         }
 +    }
-+}
-+
+ }
+ 
+-/* The steps as ports along a sea route: done, the one under way, to come. */
+-static void sea_route(int top)
 +/* ---- the update under way: the steps as ports on a route ---- */
 +
 +static void upd_route(int top)
-+{
+ {
+-    const int x0 = 72, w = g_cw - 144, cy = top + 10;
 +    const int x0 = 120, w = g_cw - 240, cy = top + 10;
-+    uint64_t now = lhost_ticks();
+     uint64_t now = lhost_ticks();
 +    double col = w / (double)UPD_STEPS;
 +    int i, step = g_upd_step;
 +    int first = (int)(x0 + col / 2), last = (int)(x0 + col * (UPD_STEPS - 0.5));
 +    int here = (int)(x0 + col * (step + 0.5));
-+    char t[32];
-+
-+    theme_hdash(here, last, cy, 2, THEME_ROUTE);
-+    if (here > first) {
-+        ThemeRect sailed = { first, cy, here - first, 2 };
-+
-+        theme_fill(sailed, 0, THEME_BRASS_MID, 1.0);
-+    }
+     char t[32];
+-    int i, step = g_build_step < 0 ? 0 : g_build_step;
+-    double col = w / (double)BUILD_STEPS;
+-    int first = (int)(x0 + col / 2), last = (int)(x0 + col * (BUILD_STEPS - 0.5));
+-    int here = (int)(x0 + col * ((step < BUILD_STEPS ? step : BUILD_STEPS - 1) + 0.5));
+ 
+     theme_hdash(here, last, cy, 2, THEME_ROUTE);
+     if (here > first) {
+@@ -2356,7 +3766,7 @@ static void sea_route(int top)
+ 
+         theme_fill(sailed, 0, THEME_BRASS_MID, 1.0);
+     }
+-    for (i = 0; i < BUILD_STEPS; i++) {
 +    for (i = 0; i < UPD_STEPS; i++) {
-+        double cx = x0 + col * (i + 0.5);
-+        ThemeRect r;
-+        int done = i < step, now_on = i == step;
-+
-+        if (done) {
-+            theme_disc(cx, cy + 1, 8.0, THEME_BRASS_LIGHT, 1.0);
-+            theme_disc(cx, cy + 1, 6.0, THEME_BRASS_MID, 1.0);
-+        } else if (now_on) {
-+            theme_disc(cx, cy + 1, 10.5, THEME_BRASS_LIGHT, 1.0);
-+            theme_disc(cx, cy + 1, 8.0, THEME_NAVY, 1.0);
-+            theme_disc(cx, cy + 1, 3.0 + 1.0 * sin(g_pulse * 6.2831853 * 3),
-+                       THEME_BRASS_LIGHT, 1.0);
-+        } else {
-+            theme_disc(cx, cy + 1, 8.0, THEME_ROUTE, 1.0);
-+            theme_disc(cx, cy + 1, 6.5, THEME_NAVY, 1.0);
-+        }
-+        r.x = (int)(x0 + col * i); r.w = (int)col; r.y = cy + 18; r.h = 20;
+         double cx = x0 + col * (i + 0.5);
+         ThemeRect r;
+         int done = i < step, now_on = i == step;
+@@ -2374,35 +3784,46 @@ static void sea_route(int top)
+             theme_disc(cx, cy + 1, 6.5, THEME_NAVY, 1.0);
+         }
+         r.x = (int)(x0 + col * i); r.w = (int)col; r.y = cy + 18; r.h = 20;
+-        theme_text(r, k_step_short[i], 11, now_on ? 700 : 400,
 +        theme_text(r, k_upd_step_name[i], 11, now_on ? 700 : 400,
-+                   done ? THEME_BRASS : now_on ? THEME_CREAM : THEME_SLATE, THEME_CENTRE);
-+        r.y += 20;
-+        if (done) {
+                    done ? THEME_BRASS : now_on ? THEME_CREAM : THEME_SLATE, THEME_CENTRE);
+         r.y += 20;
+         if (done) {
+-            fmt_clock(t, sizeof t, g_step_ms[i]);
 +            fmt_clock(t, sizeof t, g_upd_step_ms[i]);
-+            theme_text(r, t, 10, 400, THEME_SLATE, THEME_CENTRE);
-+        } else if (now_on) {
+             theme_text(r, t, 10, 400, THEME_SLATE, THEME_CENTRE);
+         } else if (now_on) {
+-            fmt_clock(t, sizeof t, now - g_step_started[i]);
 +            fmt_clock(t, sizeof t, now - g_upd_step_started[i]);
-+            theme_text(r, t, 10, 700, THEME_CREAM, THEME_CENTRE);
-+        }
-+    }
-+}
-+
+             theme_text(r, t, 10, 700, THEME_CREAM, THEME_CENTRE);
+         }
+     }
+ }
+ 
+-static void sea_building(void)
 +/* CANCEL while it downloads; after that it finishes. */
 +static ThemeRect upd_cancel_rect(void)
 +{
@@ -1399,61 +4234,145 @@ index 25ae448..509a826 100644
 +}
 +
 +static void sea_updating(void)
-+{
-+    ThemeRect r, b;
+ {
+     ThemeRect r, b;
+-    char t[96], c[16], eta[64];
+-    int step = g_build_step < 0 ? 0 : g_build_step;
 +    char t[128];
-+
-+    theme_set_serif(1);
-+    r.x = 60; r.w = g_cw - 120; r.y = 168; r.h = 22;
+ 
+     theme_set_serif(1);
+     r.x = 60; r.w = g_cw - 120; r.y = 168; r.h = 22;
+-    if (g_rel_relinking)
+-        snprintf(t, sizeof t, "FINDING THE GAME'S FILES");
+-    else
+-        snprintf(t, sizeof t, "STEP %d OF %d", (step < BUILD_STEPS ? step : BUILD_STEPS - 1) + 1,
+-                 BUILD_STEPS);
 +    snprintf(t, sizeof t, "UPDATING TO %s  -  STEP %d OF %d", g_upd_latest, g_upd_step + 1,
 +             UPD_STEPS);
-+    theme_text(r, t, 12, 400, THEME_BRASS, THEME_CENTRE);
-+    r.y = 194; r.h = 40;
+     theme_text(r, t, 12, 400, THEME_BRASS, THEME_CENTRE);
+     r.y = 194; r.h = 40;
+-    text_shadowed(r, g_build_label, 21, 700, THEME_CREAM, THEME_CENTRE);
 +    text_shadowed(r, g_upd_step == UPD_STEPS - 1 ? "Starting the new version" : g_build_label,
 +                  21, 700, THEME_CREAM, THEME_CENTRE);
-+    theme_set_serif(0);
-+    sea_ornament(254);
-+
-+    b.x = 72; b.y = 280; b.w = g_cw - 144; b.h = 30;
-+    theme_bar(b, g_build_progress, g_pulse * 2.0);
-+    snprintf(t, sizeof t, "%d%%", (int)(g_build_progress * 100.0 + 0.5));
-+    text_shadowed(b, t, 12, 700, THEME_CREAM, THEME_CENTRE);
-+    r.x = 72; r.w = g_cw - 144; r.y = 320; r.h = 22;
-+    theme_text(r, g_build_detail, 11, 400, THEME_MIST, THEME_LEFT);
-+
+     theme_set_serif(0);
+     sea_ornament(254);
+ 
+@@ -2410,99 +3831,85 @@ static void sea_building(void)
+     theme_bar(b, g_build_progress, g_pulse * 2.0);
+     snprintf(t, sizeof t, "%d%%", (int)(g_build_progress * 100.0 + 0.5));
+     text_shadowed(b, t, 12, 700, THEME_CREAM, THEME_CENTRE);
+-
+     r.x = 72; r.w = g_cw - 144; r.y = 320; r.h = 22;
+     theme_text(r, g_build_detail, 11, 400, THEME_MIST, THEME_LEFT);
+-    if (!g_rel_relinking) {
+-        eta_text(eta, sizeof eta);
+-        fmt_clock(c, sizeof c, lhost_ticks() - g_build_started);
+-        snprintf(t, sizeof t, "%s   (%s so far)", eta, c);
+-        theme_text(r, t, 11, 700, THEME_CREAM, THEME_RIGHT);
+-        sea_route(380);
+-    }
+-
+-    r.x = 60; r.w = g_cw - 120; r.y = 490; r.h = 22;
+-    theme_text(r, g_rel_relinking
+-                  ? "Linking the game to its files again. Nothing is rebuilt."
+-                  : "This happens once. It builds the game from your own copy, on this computer.",
+-               12, 400, THEME_SLATE, THEME_CENTRE);
+-    if (!g_rel_relinking) {
+-        r.y += 22;
+-        theme_text(r, "Later starts go straight to the game.", 12, 400, THEME_SLATE,
+-                   THEME_CENTRE);
+-    }
+ 
+-    /* hit_play's rectangle, which setup_click tests for a cancel. */
+-    b.w = 150; b.h = 42; b.x = g_cw - 60 - b.w; b.y = g_ch - 74;
+-    sea_button(b, g_build_cancelled ? "STOPPING" : "CANCEL", 0);
+-}
 +    upd_route(380);
-+
+ 
+-static void sea_done(void)
+-{
+-    ThemeRect r, b;
+-    char text[LAUNCHER_PATH + 400], t[64];
+-    unsigned secs = (unsigned)((g_build_ms + 500) / 1000);
 +    r.x = 150; r.w = g_cw - 300; r.y = 480; r.h = 80;
 +    theme_text_wrapped(r, "The download is checked against the fingerprint GitHub lists "
 +                          "for it before anything is replaced. If anything fails, the "
 +                          "version you have stays as it was. Afterwards the game is rebuilt "
 +                          "from your disc; your saves and settings stay.", 12, THEME_SLATE);
-+
+ 
+-    theme_set_serif(1);
+-    r.x = 60; r.w = g_cw - 120; r.y = 168; r.h = 22;
+-    theme_text(r, g_rel_relinking ? "FILES FOUND" : "ALL 6 STEPS DONE", 12, 400,
+-               THEME_BRASS, THEME_CENTRE);
+-    r.y = 194; r.h = 40;
+-    text_shadowed(r, "The game is ready", 21, 700, THEME_CREAM, THEME_CENTRE);
+-    theme_set_serif(0);
+-    sea_ornament(254);
 +    if (upd_can_cancel())
 +        sea_button(upd_cancel_rect(), "CANCEL", 0);
 +    else if (g_upd_cancelled)
 +        sea_button(upd_cancel_rect(), "STOPPING", 0);
 +}
-+
+ 
+-    b.x = 72; b.y = 280; b.w = g_cw - 144; b.h = 30;
+-    theme_bar(b, 1.0, -1.0);
+-    if (g_rel_relinking)
+-        snprintf(t, sizeof t, "Linked again");
+-    else if (secs >= 60)
+-        snprintf(t, sizeof t, "Built in %u min %u s", secs / 60, secs % 60);
+-    else
+-        snprintf(t, sizeof t, "Built in %u s", secs);
+-    theme_text(b, t, 12, 700, RGB(0x1A, 0x12, 0x08), THEME_CENTRE);
 +/* ---- the About tab's update choices ---- */
-+
+ 
+-    if (g_rel_relinking)
+-        snprintf(text, sizeof text, "%s is linked to its files at %s again. Nothing was "
+-                 "rebuilt, and your saves are where they were.", g_title_name, g_source);
+-    else
+-        snprintf(text, sizeof text, "%s was built from your copy. Next time, the launcher "
+-                 "opens straight to the settings and Play. Your saves stay where they are.",
+-                 g_title_name);
+-    r.x = 150; r.w = g_cw - 300; r.y = 370; r.h = 100;
+-    theme_text_wrapped(r, text, 13, THEME_MIST);
 +static ThemeRect about_toggle_rect(int i)
 +{
 +    ThemeRect r;
-+
+ 
+-    b = sea_ok_rect();
+-    sea_button(b, "SET SAIL", 1);
+-    r.x = b.x; r.w = b.w; r.y = b.y + b.h + 8; r.h = 20;
+-    theme_text(r, g_pad_seen ? "A  to continue" : "Enter  to continue", 11, 400, THEME_SLATE,
+-               THEME_CENTRE);
 +    r.x = 60; r.w = g_cw - 120; r.h = 40; r.y = 500 + i * 46;
 +    return r;
-+}
-+
+ }
+ 
+-/* A click on the footer's links; 1 when it was one. */
+-static int sea_footer_click(int mx, int my)
 +static void draw_about_updates(void)
-+{
+ {
+-    char path[LAUNCHER_PATH + 32];
 +    static const char *const k_label[2] = {
 +        "Check for a new version when the launcher starts",
 +        "Install new versions without asking",
 +    };
 +    ThemeRect r;
-+    int i;
-+
+     int i;
+ 
+-    for (i = 0; i < LINK_COUNT; i++) {
+-        if (!sea_link_shown(i) || !in_rect(sea_link_rect(i), mx, my))
+-            continue;
+-        if (i == LINK_LOG) {
+-#ifdef _WIN32
+-            snprintf(path, sizeof path, "%s\\build.log", g_user_dir);
+-#else
+-            snprintf(path, sizeof path, "%s/build.log", g_user_dir);
+-#endif
+-            lhost_open(path);
+-        } else if (i == LINK_FOLDER) {
+-            lhost_open(g_user_dir);
+-        } else {
+-            lhost_open(g_home_url);
 +    r.x = 60; r.w = g_cw - 120; r.y = 470; r.h = 20;
 +    theme_text(r, "UPDATES", 10, 700, THEME_TEXT_DIM, THEME_LEFT);
 +    for (i = 0; i < 2; i++) {
@@ -1467,10 +4386,12 @@ index 25ae448..509a826 100644
 +            ThemeRect in = { box.x + 1, box.y + 1, box.w - 2, box.h - 2 };
 +
 +            theme_fill(in, 2.0, THEME_NAVY, 1.0);
-+        }
+         }
+-        return 1;
 +        label = row; label.x += 50; label.w -= 60;
 +        theme_text(label, k_label[i], 12, g_sel == i ? 700 : 400, THEME_TEXT, THEME_LEFT);
-+    }
+     }
+-    return 0;
 +    r.y = about_toggle_rect(1).y + 52; r.h = 40;
 +    if (g_upd_when) {
 +        char t[200], when[48];
@@ -1497,10 +4418,10 @@ index 25ae448..509a826 100644
 +    else
 +        g_upd_auto = !g_upd_auto;
 +    upd_prefs_save();
-+}
-+
+ }
+ 
  static void draw(void)
- {
+@@ -2510,30 +3917,34 @@ static void draw(void)
      ThemeRect r;
      int i;
  
@@ -1551,7 +4472,7 @@ index 25ae448..509a826 100644
              draw_building();
          else if (g_rel == REL_DONE)
              draw_done();
-@@ -2542,11 +3905,11 @@ static void draw(void)
+@@ -2542,11 +3953,11 @@ static void draw(void)
          return;
      }
  
@@ -1565,7 +4486,7 @@ index 25ae448..509a826 100644
      }
      {
          ThemeRect a = tab_rect(g_tab_from), b = tab_rect(g_tab);
-@@ -2555,7 +3918,11 @@ static void draw(void)
+@@ -2555,7 +3966,11 @@ static void draw(void)
          theme_tab_underline(a, b, g_tab_t);
      }
  
@@ -1578,7 +4499,7 @@ index 25ae448..509a826 100644
          draw_rows(g_video_rows, g_video_count, 0);
      } else if (g_tab == TAB_LINK) {
          draw_link();
-@@ -2758,6 +4125,17 @@ static void draw(void)
+@@ -2758,6 +4173,17 @@ static void draw(void)
              "A native build of an Xbox game, not an emulator. Settings "
              "chosen here are written to a file the game reads when it starts.",
              11, THEME_TEXT_DIM);
@@ -1596,7 +4517,7 @@ index 25ae448..509a826 100644
      }
  
      /* The footer says how to drive it, and changes with what is plugged in. */
-@@ -2830,7 +4208,40 @@ void launcher_init(void)
+@@ -2830,7 +4256,40 @@ void launcher_init(void)
      settings_load();
      bindings_load();
      build_rows();
@@ -1637,7 +4558,7 @@ index 25ae448..509a826 100644
      /* RECOMP_LAUNCHER_BUILD=<image or folder>: build from it straight away,
       * for a front end that already knows where the disc is, and for a
       * script checking the whole path. */
-@@ -2914,11 +4325,41 @@ void launcher_click(int mx, int my)
+@@ -2914,11 +4373,41 @@ void launcher_click(int mx, int my)
          setup_click(mx, my);
          return;
      }
@@ -1681,7 +4602,7 @@ index 25ae448..509a826 100644
      }
      if (g_tab == TAB_INPUT) {
          int j;
-@@ -2977,7 +4418,21 @@ void launcher_click(int mx, int my)
+@@ -2977,7 +4466,21 @@ void launcher_click(int mx, int my)
  
  void launcher_hover(int mx, int my)
  {
@@ -1704,7 +4625,7 @@ index 25ae448..509a826 100644
  
      /* The highlight follows the mouse on both lists -- but not away from
       * a row waiting for the key to bind to it. */
-@@ -2995,6 +4450,17 @@ void launcher_wheel(int rows, int mx, int my)
+@@ -2995,6 +4498,17 @@ void launcher_wheel(int rows, int mx, int my)
  {
      int last = BIND_TOTAL_ROWS - BIND_ROWS_VISIBLE, top, k;
  
@@ -1722,7 +4643,7 @@ index 25ae448..509a826 100644
      if (!rows || g_tab != TAB_INPUT || g_capturing)
          return;
      if (last < 0)
-@@ -3024,6 +4490,8 @@ void launcher_tick(void)
+@@ -3024,6 +4538,8 @@ void launcher_tick(void)
          link_tab_tick();
      if (g_rel == REL_BUILDING)
          release_tick();

@@ -886,7 +886,11 @@ Each one, with the reason it exists:
   finishes it or puts the old files back before it reads release.json, and
   keeps the journal until every move has worked. If that recovery fails,
   the launcher says so and neither checks nor fetches that run, and the
-  builder never clears `.update` while swap.txt is there. It leaves an
+  builder never clears `.update` while swap.txt is there (release.json is
+  then read from `.update/old` if need be, so the error shows). Only one
+  launcher per release folder recovers, checks, fetches or swaps (a named
+  mutex on Windows, flock on the folder elsewhere; a second one waits 10 s,
+  then leaves updates alone). It leaves an
   `update-rebuild` marker in the player's folder and starts the new
   launcher, which rebuilds the game from the remembered disc (the builder's
   carry_saves keeps the saves; pirates.ini is in the player's folder). The
