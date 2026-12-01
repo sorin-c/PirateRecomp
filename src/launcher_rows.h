@@ -12,15 +12,20 @@ static const LauncherTitleRow launcher_title_rows[] = {
     { "game_fps", "Frame rate",
       "Frames a second in every scene, at the game's normal speed. Console runs each at its own.",
       { "30", "60", "90", "120", "144", "240", "0", NULL },
-      { "Console (30)", "60", "90", "120", "144", "240", "Unlocked", NULL } },
+      { "Console (30)", "60", "90", "120", "144", "240", "Unlocked", NULL },
+      /* A pirates.ini from before game_fps: each scene still at its old
+       * default follows the new line, as pirates_fps_settings_upgrade does
+       * at the game's start (src/recomp_manual.c). */
+      { "sea_fps", "30", "battle_fps", "30", "land_fps", "30", "duel_fps", "30",
+        "town_fps", "30", "sneak_fps", "30", "dance_fps", "60", "menu_fps", "60", NULL } },
     { "hud_layout", "HUD layout",
       "Where the HUD sits in widescreen: out at the corners, or in the middle 4:3 as on the console.",
       { "edges", "centered", NULL },
-      { "Anchored to edges", "Centered 4:3", NULL } },
+      { "Anchored to edges", "Centered 4:3", NULL }, { NULL } },
     { "water_reflection", "Water reflections",
       "The ship's reflection in the sea: the console's faint smear, or four times larger.",
       { "1", "clear", NULL },
-      { "Console", "Improved", NULL } },
+      { "Console", "Improved", NULL }, { NULL } },
 };
 
 #endif
