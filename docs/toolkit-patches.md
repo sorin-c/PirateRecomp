@@ -928,4 +928,4 @@ Each one, with the reason it exists:
   before, it was drawn at 100% whatever Windows said, so it was small on a
   4K screen at 150%. The About panel is a little taller so its note fits.
   This project passes LOOK sea, its GitHub page and the Jolly Roger in
-  `src/icon` (drawn by `tools/icon/make_icon.py`).
+  `src/icon` (made from Sorin's flag image by `tools/icon/make_icon.py`).
