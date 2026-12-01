@@ -955,7 +955,9 @@ Each one, with the reason it exists:
   clicked over the shown ones only, and `RECOMP_LAUNCHER_TAB=link` falls
   back to the first tab. A save copies the `syslink*` values from the file
   as it is at that moment (what F2 or a hand edit put there while the
-  launcher was open), rather than from when the launcher started.
+  launcher was open), rather than from when the launcher started; the
+  defaults if the file has been deleted, and no save at all (the launcher's
+  save error) if it is there but cannot be read.
   Pirates uses it (Sorin asked, 2026-12-01).
 
 - **0088-anisotropic-filtering-label** (`src/launcher/launcher.c`,

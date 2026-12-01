@@ -15,7 +15,7 @@ index 78850ad..0695f9a 100644
      { TAB_DISPLAY, "Picture", "Water reflections", "water_reflection", "RECOMP_PIRATES_WATER_REFLECTION", LIVE_NONE, 1, 0, 2,
        { "1", "clear" }, { "Console", "Improved" },
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index c391309..4f1ab3c 100644
+index 6d6b609..a5d1d0e 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -114,7 +114,7 @@ static const char *const *k_frame_caps = k_frame_caps_console;

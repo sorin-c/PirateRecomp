@@ -35,27 +35,44 @@ index 986d1e7..ce93555 100644
      # title's own look, and its project page, in every build of it -- the
      # launcher a developer builds as well as a release's, whose release.json
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index fb2e99b..c391309 100644
+index fb2e99b..6d6b609 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
-@@ -2110,6 +2110,16 @@ static int settings_save(void)
-             recomp_settings_read(ini, &now)) {
+@@ -2106,11 +2106,31 @@ static int settings_save(void)
+         char ini[1024];
+         RecompSettings now;
+ 
+-        if (recomp_settings_path(g_title_id, ini, sizeof ini) &&
+-            recomp_settings_read(ini, &now)) {
++        int have = recomp_settings_path(g_title_id, ini, sizeof ini);
++        int got = have && recomp_settings_read(ini, &now);
++
++        if (got) {
              g_settings.hdr_brightness = now.hdr_brightness;
              g_settings.hdr_peak = now.hdr_peak;
+         }
 +#ifdef LAUNCHER_NO_SYSLINK
-+            /* No tab offers System Link, so its lines are the file's own,
-+             * as they are now -- whatever the F2 menu or a hand edit put
-+             * there while the launcher was open. */
++        /* No tab offers System Link, so its lines are the file's own, as
++         * they are now -- whatever the F2 menu or a hand edit put there
++         * while the launcher was open -- or the defaults (which a failed
++         * read leaves in `now`) if the file has gone. A file that is there
++         * and cannot be read is not written over with stale ones. */
++        if (have) {
++            struct stat st;
++
++            if (!got && stat(ini, &st) == 0)
++                return 0;
 +            memcpy(g_settings.syslink, now.syslink, sizeof now.syslink);
 +            memcpy(g_settings.syslink_host, now.syslink_host, sizeof now.syslink_host);
 +            g_settings.syslink_port = now.syslink_port;
 +            memcpy(g_settings.syslink_code, now.syslink_code, sizeof now.syslink_code);
 +            g_settings.syslink_upnp = now.syslink_upnp;
++        }
 +#endif
-         }
      }
      if (g_hdr_nits_edited)
-@@ -2141,10 +2151,12 @@ static int settings_save(void)
+         g_settings.hdr_brightness = k_hdr_nits[g_hdr_nits_index];
+@@ -2141,10 +2161,12 @@ static int settings_save(void)
      }
      if (g_res_index != g_res_loaded)
          g_settings.resolution = recomp_resolution_choices[g_res_index];
@@ -68,7 +85,7 @@ index fb2e99b..c391309 100644
  
      if (!recomp_settings_path(g_title_id, path, sizeof path))
          return 0;
-@@ -2341,12 +2353,43 @@ static int first_tab(void)
+@@ -2341,12 +2363,43 @@ static int first_tab(void)
      return g_release ? TAB_HOME : TAB_VIDEO;
  }
  
@@ -113,7 +130,7 @@ index fb2e99b..c391309 100644
      /* Under the sea look's rope, which ends at 89. */
      r.y = theme_look() == THEME_LOOK_SEA ? 98 : 92;
      return r;
-@@ -2471,11 +2514,8 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+@@ -2471,11 +2524,8 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
              g_capturing = 0;
          return;
      }
@@ -127,7 +144,7 @@ index fb2e99b..c391309 100644
      if (g_tab == TAB_HOME) {
          if (dx || dy)
              home_move(dx + dy);
-@@ -4191,6 +4231,8 @@ static void draw(void)
+@@ -4191,6 +4241,8 @@ static void draw(void)
      for (i = first_tab(); i < TAB_COUNT; i++) {
          ThemeRect t = tab_rect(i);
  
@@ -136,7 +153,7 @@ index fb2e99b..c391309 100644
          theme_text(t, k_tab_names[i], 12, 700,
                     i == (int)g_tab ? THEME_GREEN : THEME_TEXT_DIM, THEME_CENTRE);
      }
-@@ -4507,7 +4549,7 @@ void launcher_init(void)
+@@ -4507,7 +4559,7 @@ void launcher_init(void)
          int i;
  
          for (i = first_tab(); tab && i < TAB_COUNT; i++)
@@ -145,7 +162,7 @@ index fb2e99b..c391309 100644
                  g_tab = g_tab_from = (Tab)i;
      }
      rows_for_tab();
-@@ -4616,6 +4658,8 @@ void launcher_click(int mx, int my)
+@@ -4616,6 +4668,8 @@ void launcher_click(int mx, int my)
      for (i = first_tab(); i < TAB_COUNT; i++) {
          ThemeRect t = tab_rect(i);
  

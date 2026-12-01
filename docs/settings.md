@@ -5,9 +5,10 @@
 `PirateRecomp.exe` in the download (`pirates_launcher.exe` in a build of
 your own) is the toolkit's launcher, set up for this game.
 
-- **Video**: resolution, fullscreen, widescreen, frame rate cap, frame
-  interpolation, anisotropic filtering, variable refresh rate and the frame-rate
-  counter.
+- **Video**: resolution, widescreen, fullscreen, variable refresh rate,
+  VSync, HDR (with its brightness and highlights) and the frame-rate counter.
+- **Graphics**: anisotropic filtering, frame rate, HUD layout, water
+  reflections, frame rate cap and frame interpolation.
 - **Input**: keyboard and mouse bindings and the controllers.
 - **Play** starts the game. `pirates_recomp.exe` can also be started directly.
 
