@@ -1,31 +1,83 @@
 diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
-index ecc7a68..8185c3e 100644
+index ecc7a68..9f7c3d5 100644
 --- a/src/config/recomp_config.c
 +++ b/src/config/recomp_config.c
-@@ -31,6 +31,22 @@
+@@ -29,8 +29,74 @@
+ #include <windows.h>     /* GetModuleFileNameA: the title's settings file */
+ #else
  #include <unistd.h>      /* readlink: the same, on Linux */
++#include <fcntl.h>       /* open: a new temp file, at the old file's mode */
++#include <errno.h>
  #endif
  
-+/* A file to write `path`'s new text into before it replaces `path`: beside
-+ * it, named for this process and this write, so two writers (the launcher
-+ * and the game's F2 menu, or two launchers) never share one. */
-+static int sibling_tmp(const char *path, char *tmp, size_t n)
++/* A file to write `path`'s new text into before it replaces `path`: in the
++ * same folder (so the move is a rename), with a short name of its own for
++ * this process and this write, so two writers (the launcher and the game's
++ * F2 menu, or two launchers) never share one and a long path does not grow
++ * past what Windows takes. Created new, never reusing a file; off Windows
++ * with the permissions the file it replaces has (0600 stays 0600), else
++ * the owner's only. NULL when it cannot be made. */
++static FILE *open_sibling_tmp(const char *path, char *tmp, size_t n)
 +{
 +    static unsigned serial;
++    const char *slash = strrchr(path, '/');
 +#if defined(_WIN32)
++    const char *back = strrchr(path, '\\');
 +    unsigned long pid = (unsigned long)GetCurrentProcessId();
 +#else
 +    unsigned long pid = (unsigned long)getpid();
 +#endif
-+    int len = snprintf(tmp, n, "%s.%lu-%u.tmp", path, pid, serial++);
++    size_t dir_len;
++    int tries;
 +
-+    return len > 0 && (size_t)len < n;
++#if defined(_WIN32)
++    if (back && (!slash || back > slash))
++        slash = back;
++#endif
++    dir_len = slash ? (size_t)(slash - path) + 1 : 0;
++    for (tries = 0; tries < 16; tries++) {
++        int len = snprintf(tmp, n, "%.*s~rc%lu-%u.tmp", (int)dir_len, path, pid, serial++);
++#if !defined(_WIN32)
++        struct stat st;
++        mode_t mode = stat(path, &st) == 0 ? (st.st_mode & 0777) : 0600;
++        int fd;
++#endif
++
++        if (len <= 0 || (size_t)len >= n)
++            return NULL;
++#if defined(_WIN32)
++        {
++            HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
++                                   FILE_ATTRIBUTE_NORMAL, NULL);
++            if (h != INVALID_HANDLE_VALUE) {
++                CloseHandle(h);         /* made by us, empty: now written */
++                return fopen(tmp, "wb");
++            }
++            if (GetLastError() != ERROR_FILE_EXISTS)
++                return NULL;
++        }
++#else
++        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, mode);
++        if (fd >= 0) {
++            FILE *f;
++
++            fchmod(fd, mode);           /* past the umask */
++            f = fdopen(fd, "wb");
++            if (!f)
++                close(fd);
++            return f;
++        }
++        if (errno != EEXIST)
++            return NULL;
++#endif
++    }
++    return NULL;
 +}
 +
  /* A title's own settings file, beside its executables.
   *
   * RECOMP_TITLE_SETTINGS_FILE (a file name, from the title's CMakeLists)
-@@ -680,11 +696,76 @@ static void make_parents(const char *path)
+@@ -680,11 +746,83 @@ static void make_parents(const char *path)
  /* The one place the file's text is written: the runtime's first-run
   * default and the launcher's save are the same function, so the comments
   * a player reads cannot drift from the keys the runtime looks for. */
@@ -77,6 +129,13 @@ index ecc7a68..8185c3e 100644
 +#endif
 +}
 +
++void recomp_settings_title_clear(void)
++{
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++    memset(g_title_is_set, 0, sizeof g_title_is_set);
++#endif
++}
++
 +int recomp_settings_title_set(const char *key, const char *value)
 +{
 +#if defined(RECOMP_TITLE_SETTINGS_HEADER)
@@ -97,13 +156,13 @@ index ecc7a68..8185c3e 100644
  {
      RecompSettings d;
 -    char hor_plus[48], reg[48], res[16], hdr_peak[16];
-+    char hor_plus[48], reg[48], res[16], hdr_peak[16], tmp[1040];
++    char hor_plus[48], reg[48], res[16], hdr_peak[16], tmp[1040] = "";
      FILE *f;
 +    int ok;
  
      if (!path)
          return 0;
-@@ -722,14 +803,22 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -722,16 +860,25 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
                  if (strcmp(g_entries[k].key, recomp_title_settings[i].key) == 0)
                      v = g_entries[k].value;
              snprintf(title_vals[i], MAX_VALUE, "%s", v ? v : recomp_title_settings[i].def);
@@ -121,13 +180,17 @@ index ecc7a68..8185c3e 100644
 +     * there: a full disk or a crash leaves the old file whole. */
      make_parents(path);
 -    f = fopen(path, "wb");
-+    if (!sibling_tmp(path, tmp, sizeof tmp))
-+        return 0;
-+    f = fopen(tmp, "wb");
-     if (!f)
+-    if (!f)
++    f = open_sibling_tmp(path, tmp, sizeof tmp);
++    if (!f) {
++        if (tmp[0])
++            remove(tmp);
          return 0;
++    }
  
-@@ -927,7 +1016,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+     /* An override is written as a line, auto as the same line commented
+      * out. Not as the word alone: a build from before "auto" would read it
+@@ -927,7 +1074,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
      }
  #endif
  
@@ -149,7 +212,7 @@ index ecc7a68..8185c3e 100644
      return 1;
  }
  
-@@ -1086,11 +1188,11 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+@@ -1086,14 +1246,16 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
   * (a full disk, say, leaves the old file whole). Returns 1 when replaced. */
  static int write_replace(const char *path, const char *data, size_t n)
  {
@@ -159,15 +222,22 @@ index ecc7a68..8185c3e 100644
      int ok;
  
 -    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
-+    if (!sibling_tmp(path, tmp, sizeof tmp))
+-        return 0;
+-    if (!(f = fopen(tmp, "wb")))
++    tmp[0] = '\0';
++    if (!(f = open_sibling_tmp(path, tmp, sizeof tmp))) {
++        if (tmp[0])
++            remove(tmp);
          return 0;
-     if (!(f = fopen(tmp, "wb")))
-         return 0;
++    }
+     ok = fwrite(data, 1, n, f) == n;
+     ok = fflush(f) == 0 && ok;
+     ok = fclose(f) == 0 && ok;
 diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
-index 41a1fae..89b05b2 100644
+index 41a1fae..e1729fa 100644
 --- a/src/config/recomp_config.h
 +++ b/src/config/recomp_config.h
-@@ -385,6 +385,14 @@ int  recomp_settings_read(const char *path, RecompSettings *s);
+@@ -385,6 +385,16 @@ int  recomp_settings_read(const char *path, RecompSettings *s);
   * alike. */
  int  recomp_settings_write(const char *path, const RecompSettings *s);
  
@@ -178,6 +248,8 @@ index 41a1fae..89b05b2 100644
 + * write succeeds; 0 for a key the title does not have. */
 +int  recomp_settings_title_value(const char *path, const char *key, char *out, size_t n);
 +int  recomp_settings_title_set(const char *key, const char *value);
++/* Forgets every _set not yet written, so a retry stages afresh. */
++void recomp_settings_title_clear(void);
 +
  /* The launcher's one widescreen switch, applied to settings read from a
   * file that may hold more than the switch: a hor_plus someone set by hand,
@@ -260,7 +332,7 @@ index 135ba57..986d1e7 100644
          target_compile_options(${TARGET} PRIVATE
              /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 8c948c0..3e472c7 100644
+index 8c948c0..fb2e99b 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -131,6 +131,40 @@ static int            g_res_loaded = -1;   /* the index shown for a height set b
@@ -518,7 +590,7 @@ index 8c948c0..3e472c7 100644
      g_link_mode = LINK_OFF;
      {
          int i;
-@@ -1958,6 +2099,45 @@ static int settings_save(void)
+@@ -1958,6 +2099,46 @@ static int settings_save(void)
      snprintf(g_settings.frame_cap, sizeof g_settings.frame_cap, "%s",
               k_frame_caps[g_frame_cap_index]);
      g_settings.anisotropy = k_aniso_values[g_aniso_index];
@@ -545,6 +617,7 @@ index 8c948c0..3e472c7 100644
 +
 +        if (!recomp_settings_path(g_title_id, ini, sizeof ini))
 +            ini[0] = '\0';
++        recomp_settings_title_clear();      /* a retry stages afresh, from the file now */
 +        for (t = 0; t < TITLE_ROWS; t++) {
 +            const LauncherTitleRow *tr = &launcher_title_rows[t];
 +
@@ -564,7 +637,7 @@ index 8c948c0..3e472c7 100644
      if (g_res_index != g_res_loaded)
          g_settings.resolution = recomp_resolution_choices[g_res_index];
      if (g_link_mode != LINK_BY_HAND)
-@@ -2073,9 +2253,9 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
+@@ -2073,9 +2254,9 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
  /* ----------------------------------------------------------------- state */
  
  /* HOME is a self-building release's: Play, the version and its updates. */
@@ -576,7 +649,7 @@ index 8c948c0..3e472c7 100644
  };
  
  static Tab    g_tab;
-@@ -2092,6 +2272,10 @@ static Row *tab_rows(int *count)
+@@ -2092,6 +2273,10 @@ static Row *tab_rows(int *count)
          *count = g_video_count;
          return g_video_rows;
      }
@@ -587,7 +660,7 @@ index 8c948c0..3e472c7 100644
      if (g_tab == TAB_LINK) {
          *count = g_link_count;
          return g_link_rows;
-@@ -2159,7 +2343,7 @@ static int first_tab(void)
+@@ -2159,7 +2344,7 @@ static int first_tab(void)
  static ThemeRect tab_rect(int i)
  {
      ThemeRect r;
@@ -596,7 +669,7 @@ index 8c948c0..3e472c7 100644
      r.h = 40;
      r.x = 60 + (i - first_tab()) * (r.w + 14);
      /* Under the sea look's rope, which ends at 89. */
-@@ -2220,6 +2404,7 @@ static void set_tab(Tab t)
+@@ -2220,6 +2405,7 @@ static void set_tab(Tab t)
  static void rows_for_tab(void)
  {
      g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
@@ -604,7 +677,7 @@ index 8c948c0..3e472c7 100644
                    : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
                    : (g_tab == TAB_LINK)  ? g_link_count
                    : (g_tab == TAB_ABOUT && upd_available()) ? 2 : 0;
-@@ -2229,7 +2414,16 @@ static void rows_for_tab(void)
+@@ -2229,7 +2415,16 @@ static void rows_for_tab(void)
  
  static void do_play(void)
  {
@@ -622,7 +695,7 @@ index 8c948c0..3e472c7 100644
      bindings_save();
      if (launch_game())
          lhost_close();
-@@ -2436,7 +2630,9 @@ static int draw_rows(const Row *rows, int count, int wrap_help)
+@@ -2436,7 +2631,9 @@ static int draw_rows(const Row *rows, int count, int wrap_help)
  
      r.x = 62; r.y = 168 + count * 62 + 10;
      r.w = g_cw - 124; r.h = 46;
@@ -633,7 +706,7 @@ index 8c948c0..3e472c7 100644
          if (wrap_help)
              theme_text_wrapped(r, row_help(&rows[g_sel]), 11, THEME_TEXT_DIM);
          else
-@@ -3030,20 +3226,30 @@ static const char *const k_step_short[BUILD_STEPS] = {
+@@ -3030,20 +3227,30 @@ static const char *const k_step_short[BUILD_STEPS] = {
  /* The footer's links, left to right after the version. */
  enum { LINK_LOG, LINK_FOLDER, LINK_HOME, LINK_COUNT };
  
@@ -671,7 +744,7 @@ index 8c948c0..3e472c7 100644
  /* SET SAIL on the done screen. */
  static ThemeRect sea_ok_rect(void)
  {
-@@ -3119,7 +3325,8 @@ static void sea_footer(void)
+@@ -3119,7 +3326,8 @@ static void sea_footer(void)
  
      theme_hline(48, g_cw - 48, g_ch - 92, RGB(0x2B, 0x42, 0x58), 1.0, 0);
      r.x = 48; r.y = g_ch - 64; r.w = 100; r.h = 24;
@@ -681,7 +754,7 @@ index 8c948c0..3e472c7 100644
      for (i = 0; i < LINK_COUNT; i++)
          if (sea_link_shown(i)) {
              ThemeRect t;
-@@ -3926,14 +4133,27 @@ static void about_toggle(int i)
+@@ -3926,14 +4134,27 @@ static void about_toggle(int i)
      upd_prefs_save();
  }
  
@@ -712,7 +785,7 @@ index 8c948c0..3e472c7 100644
      theme_background(g_pulse);
  
      if (theme_look() == THEME_LOOK_SEA) {
-@@ -3982,10 +4202,13 @@ static void draw(void)
+@@ -3982,10 +4203,13 @@ static void draw(void)
  
      if (g_tab == TAB_HOME) {
          draw_home();
@@ -726,7 +799,7 @@ index 8c948c0..3e472c7 100644
      } else if (g_tab == TAB_LINK) {
          draw_link();
      } else if (g_tab == TAB_INPUT) {
-@@ -4145,7 +4368,7 @@ static void draw(void)
+@@ -4145,7 +4369,7 @@ static void draw(void)
          ThemeRect p = row_rect(0);
          char line[1024];
  
@@ -735,7 +808,7 @@ index 8c948c0..3e472c7 100644
          theme_panel(p, 0.25);
          p.x += 24; p.y += 18; p.w -= 48; p.h = 26;
          theme_text(p, g_title_name, 15, 700, THEME_TEXT, THEME_LEFT);
-@@ -4191,6 +4414,8 @@ static void draw(void)
+@@ -4191,6 +4415,8 @@ static void draw(void)
              draw_about_updates();
      }
  
@@ -744,7 +817,7 @@ index 8c948c0..3e472c7 100644
      if (theme_look() == THEME_LOOK_SEA) {
          ThemeRect b;
  
-@@ -4271,12 +4496,12 @@ void launcher_init(void)
+@@ -4271,12 +4497,12 @@ void launcher_init(void)
      bindings_load();
      build_rows();
      g_tab = g_tab_from = (Tab)first_tab();
