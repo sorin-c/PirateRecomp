@@ -951,7 +951,15 @@ Each one, with the reason it exists:
 
 - **0087-launcher-no-syslink-tab** (`src/launcher/CMakeLists.txt`,
   `launcher.c`). `recomp_add_launcher(... NO_SYSLINK)` leaves the System
-  Link tab out: tabs are laid out, cycled (LB/RB, arrows) and clicked over
-  the shown ones only, and `RECOMP_LAUNCHER_TAB=link` falls back to the
-  first tab. The settings file's `syslink*` lines are kept as they are.
+  Link tab out: tabs are laid out, cycled (LB/RB, Tab/Shift+Tab) and
+  clicked over the shown ones only, and `RECOMP_LAUNCHER_TAB=link` falls
+  back to the first tab. A save copies the `syslink*` values from the file
+  as it is at that moment (what F2 or a hand edit put there while the
+  launcher was open), rather than from when the launcher started.
   Pirates uses it (Sorin asked, 2026-12-01).
+
+- **0088-anisotropic-filtering-label** (`src/launcher/launcher.c`,
+  `src/hle/hle_settings_menu.c`). The `anisotropy` row is called
+  "Anisotropic filtering" in the launcher and F2 (was "Texture sharpness"),
+  as Sorin asked: it is exactly that, the renderer switches linear-filtered
+  samplers to anisotropic at the chosen level (`d3d8_states.c`).
