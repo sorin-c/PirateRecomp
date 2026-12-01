@@ -1,8 +1,31 @@
 diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
-index ecc7a68..34794d1 100644
+index ecc7a68..8185c3e 100644
 --- a/src/config/recomp_config.c
 +++ b/src/config/recomp_config.c
-@@ -680,11 +680,76 @@ static void make_parents(const char *path)
+@@ -31,6 +31,22 @@
+ #include <unistd.h>      /* readlink: the same, on Linux */
+ #endif
+ 
++/* A file to write `path`'s new text into before it replaces `path`: beside
++ * it, named for this process and this write, so two writers (the launcher
++ * and the game's F2 menu, or two launchers) never share one. */
++static int sibling_tmp(const char *path, char *tmp, size_t n)
++{
++    static unsigned serial;
++#if defined(_WIN32)
++    unsigned long pid = (unsigned long)GetCurrentProcessId();
++#else
++    unsigned long pid = (unsigned long)getpid();
++#endif
++    int len = snprintf(tmp, n, "%s.%lu-%u.tmp", path, pid, serial++);
++
++    return len > 0 && (size_t)len < n;
++}
++
+ /* A title's own settings file, beside its executables.
+  *
+  * RECOMP_TITLE_SETTINGS_FILE (a file name, from the title's CMakeLists)
+@@ -680,11 +696,76 @@ static void make_parents(const char *path)
  /* The one place the file's text is written: the runtime's first-run
   * default and the launcher's save are the same function, so the comments
   * a player reads cannot drift from the keys the runtime looks for. */
@@ -80,7 +103,7 @@ index ecc7a68..34794d1 100644
  
      if (!path)
          return 0;
-@@ -722,14 +787,22 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -722,14 +803,22 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
                  if (strcmp(g_entries[k].key, recomp_title_settings[i].key) == 0)
                      v = g_entries[k].value;
              snprintf(title_vals[i], MAX_VALUE, "%s", v ? v : recomp_title_settings[i].def);
@@ -98,13 +121,13 @@ index ecc7a68..34794d1 100644
 +     * there: a full disk or a crash leaves the old file whole. */
      make_parents(path);
 -    f = fopen(path, "wb");
-+    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
++    if (!sibling_tmp(path, tmp, sizeof tmp))
 +        return 0;
 +    f = fopen(tmp, "wb");
      if (!f)
          return 0;
  
-@@ -927,7 +1000,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -927,7 +1016,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
      }
  #endif
  
@@ -126,6 +149,20 @@ index ecc7a68..34794d1 100644
      return 1;
  }
  
+@@ -1086,11 +1188,11 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+  * (a full disk, say, leaves the old file whole). Returns 1 when replaced. */
+ static int write_replace(const char *path, const char *data, size_t n)
+ {
+-    char tmp[sizeof g_path + 8];
++    char tmp[sizeof g_path + 40];
+     FILE *f;
+     int ok;
+ 
+-    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
++    if (!sibling_tmp(path, tmp, sizeof tmp))
+         return 0;
+     if (!(f = fopen(tmp, "wb")))
+         return 0;
 diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
 index 41a1fae..89b05b2 100644
 --- a/src/config/recomp_config.h
@@ -223,10 +260,10 @@ index 135ba57..986d1e7 100644
          target_compile_options(${TARGET} PRIVATE
              /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 8c948c0..545e1e7 100644
+index 8c948c0..3e472c7 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
-@@ -131,6 +131,42 @@ static int            g_res_loaded = -1;   /* the index shown for a height set b
+@@ -131,6 +131,40 @@ static int            g_res_loaded = -1;   /* the index shown for a height set b
  static Row  g_video_rows[12];
  static int  g_video_count;
  
@@ -250,8 +287,7 @@ index 8c948c0..545e1e7 100644
 +static int g_hdr_peak_index, g_hdr_peak_edited;
 +
 +/* The title's own rows (recomp_add_launcher ROWS): an index into each
-+ * one's values, whether the player moved it (only then is it written), and
-+ * whether the file had its line when read. */
++ * one's values, and whether the player moved it (only then is it written). */
 +#ifdef LAUNCHER_TITLE_ROWS
 +#include LAUNCHER_TITLE_ROWS
 +#define TITLE_ROWS ((int)(sizeof launcher_title_rows / sizeof launcher_title_rows[0]))
@@ -260,7 +296,6 @@ index 8c948c0..545e1e7 100644
 +#define TITLE_ROWS 0
 +#endif
 +static int g_title_index[TITLE_ROWS + 1], g_title_edited[TITLE_ROWS + 1];
-+static int g_title_in_file[TITLE_ROWS + 1];
 +static char g_save_error[200];          /* settings_save failed: said in place of the help */
 +
 +static Row  g_gfx_rows[8 + TITLE_ROWS];
@@ -269,7 +304,7 @@ index 8c948c0..545e1e7 100644
  /* ---- System Link ---- */
  
  /* The rows depend on the mode: a host is not asked for an address, and a
-@@ -231,32 +267,13 @@ static void build_rows(void)
+@@ -231,32 +265,13 @@ static void build_rows(void)
      r++;
  #endif
  
@@ -303,7 +338,7 @@ index 8c948c0..545e1e7 100644
      r->kind  = ROW_BOOL; r->ival = &g_settings.vrr;
      r++;
  
-@@ -266,13 +283,66 @@ static void build_rows(void)
+@@ -266,13 +281,66 @@ static void build_rows(void)
      r->kind  = ROW_BOOL; r->ival = &g_settings.vsync;
      r++;
  
@@ -371,7 +406,7 @@ index 8c948c0..545e1e7 100644
  }
  
  static const char *link_mode_label(int i)
-@@ -406,10 +476,10 @@ static void row_value(const Row *r, char *out, size_t n)
+@@ -406,10 +474,10 @@ static void row_value(const Row *r, char *out, size_t n)
  #endif
          else if (r->ival == &g_link_mode)
              snprintf(out, n, "%s", link_mode_label(*r->ival));
@@ -385,7 +420,7 @@ index 8c948c0..545e1e7 100644
          break;
      default:
          snprintf(out, n, "%s", r->text ? r->text : "");
-@@ -437,6 +507,14 @@ static void row_move(Row *r, int delta)
+@@ -437,6 +505,19 @@ static void row_move(Row *r, int delta)
      default:
          break;
      }
@@ -394,13 +429,18 @@ index 8c948c0..545e1e7 100644
 +        g_hdr_nits_edited = 1;
 +    else if (r->ival == &g_hdr_peak_index)
 +        g_hdr_peak_edited = 1;
-+    else if (r->ival >= g_title_index && r->ival < g_title_index + TITLE_ROWS)
-+        g_title_edited[r->ival - g_title_index] = 1;
++    else {
++        int t;
++
++        for (t = 0; t < TITLE_ROWS; t++)
++            if (r->ival == &g_title_index[t])
++                g_title_edited[t] = 1;
++    }
 +    g_save_error[0] = '\0';
  }
  
  static int row_can(const Row *r, int delta)
-@@ -502,8 +580,16 @@ static char g_release_exe[128];
+@@ -502,8 +583,16 @@ static char g_release_exe[128];
  static char g_release_version[96];
  /* release.json's "look" ("sea": THEME_LOOK_SEA for the first-run screens)
   * and "home_url" (the project's page, a link on them). */
@@ -419,7 +459,7 @@ index 8c948c0..545e1e7 100644
  static char g_update_repo[128];          /* "update_repo": updates, below */
  static char g_user_dir[LAUNCHER_PATH];   /* where the builder builds it */
  
-@@ -1903,6 +1989,59 @@ static void settings_load(void)
+@@ -1903,6 +1992,58 @@ static void settings_load(void)
                  g_aniso_index = i;
      }
  
@@ -465,7 +505,6 @@ index 8c948c0..545e1e7 100644
 +
 +            g_title_index[t] = 0;
 +            g_title_edited[t] = 0;
-+            g_title_in_file[t] = got == 2;
 +            if (!got)
 +                continue;
 +            for (k = 0; launcher_title_rows[t].vals[k]; k++)
@@ -479,10 +518,23 @@ index 8c948c0..545e1e7 100644
      g_link_mode = LINK_OFF;
      {
          int i;
-@@ -1958,6 +2097,31 @@ static int settings_save(void)
+@@ -1958,6 +2099,45 @@ static int settings_save(void)
      snprintf(g_settings.frame_cap, sizeof g_settings.frame_cap, "%s",
               k_frame_caps[g_frame_cap_index]);
      g_settings.anisotropy = k_aniso_values[g_aniso_index];
++    /* HDR brightness and highlights: the player's choice when moved, else
++     * what the file holds now (the F2 menu may have changed it while the
++     * launcher was open), not what it held when the launcher started. */
++    {
++        char ini[1024];
++        RecompSettings now;
++
++        if (recomp_settings_path(g_title_id, ini, sizeof ini) &&
++            recomp_settings_read(ini, &now)) {
++            g_settings.hdr_brightness = now.hdr_brightness;
++            g_settings.hdr_peak = now.hdr_peak;
++        }
++    }
 +    if (g_hdr_nits_edited)
 +        g_settings.hdr_brightness = k_hdr_nits[g_hdr_nits_index];
 +    if (g_hdr_peak_edited)
@@ -496,12 +548,13 @@ index 8c948c0..545e1e7 100644
 +        for (t = 0; t < TITLE_ROWS; t++) {
 +            const LauncherTitleRow *tr = &launcher_title_rows[t];
 +
-+            if (!g_title_edited[t])
-+                continue;
-+            recomp_settings_title_set(tr->key, tr->vals[g_title_index[t]]);
-+            /* First written to a file from before this line: the lines it
-+             * replaces, still at their old defaults, now follow it. */
-+            if (!g_title_in_file[t] && ini[0])
++            if (g_title_edited[t])
++                recomp_settings_title_set(tr->key, tr->vals[g_title_index[t]]);
++            /* First written to a file from before this line -- moved or not,
++             * since every save writes every line: the lines it replaces,
++             * still at their old defaults, now follow it, as the game's own
++             * upgrade would have made them. Rates the player chose stay. */
++            if (ini[0] && recomp_settings_title_value(ini, tr->key, v, sizeof v) == 1)
 +                for (k = 0; tr->upgrade[k] && tr->upgrade[k + 1]; k += 2)
 +                    if (recomp_settings_title_value(ini, tr->upgrade[k], v, sizeof v) == 2 &&
 +                        strcasecmp(v, tr->upgrade[k + 1]) == 0)
@@ -511,7 +564,7 @@ index 8c948c0..545e1e7 100644
      if (g_res_index != g_res_loaded)
          g_settings.resolution = recomp_resolution_choices[g_res_index];
      if (g_link_mode != LINK_BY_HAND)
-@@ -2073,9 +2237,9 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
+@@ -2073,9 +2253,9 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
  /* ----------------------------------------------------------------- state */
  
  /* HOME is a self-building release's: Play, the version and its updates. */
@@ -523,7 +576,7 @@ index 8c948c0..545e1e7 100644
  };
  
  static Tab    g_tab;
-@@ -2092,6 +2256,10 @@ static Row *tab_rows(int *count)
+@@ -2092,6 +2272,10 @@ static Row *tab_rows(int *count)
          *count = g_video_count;
          return g_video_rows;
      }
@@ -534,7 +587,7 @@ index 8c948c0..545e1e7 100644
      if (g_tab == TAB_LINK) {
          *count = g_link_count;
          return g_link_rows;
-@@ -2159,7 +2327,7 @@ static int first_tab(void)
+@@ -2159,7 +2343,7 @@ static int first_tab(void)
  static ThemeRect tab_rect(int i)
  {
      ThemeRect r;
@@ -543,7 +596,7 @@ index 8c948c0..545e1e7 100644
      r.h = 40;
      r.x = 60 + (i - first_tab()) * (r.w + 14);
      /* Under the sea look's rope, which ends at 89. */
-@@ -2220,6 +2388,7 @@ static void set_tab(Tab t)
+@@ -2220,6 +2404,7 @@ static void set_tab(Tab t)
  static void rows_for_tab(void)
  {
      g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
@@ -551,7 +604,7 @@ index 8c948c0..545e1e7 100644
                    : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
                    : (g_tab == TAB_LINK)  ? g_link_count
                    : (g_tab == TAB_ABOUT && upd_available()) ? 2 : 0;
-@@ -2229,7 +2398,16 @@ static void rows_for_tab(void)
+@@ -2229,7 +2414,16 @@ static void rows_for_tab(void)
  
  static void do_play(void)
  {
@@ -569,7 +622,7 @@ index 8c948c0..545e1e7 100644
      bindings_save();
      if (launch_game())
          lhost_close();
-@@ -2436,7 +2614,9 @@ static int draw_rows(const Row *rows, int count, int wrap_help)
+@@ -2436,7 +2630,9 @@ static int draw_rows(const Row *rows, int count, int wrap_help)
  
      r.x = 62; r.y = 168 + count * 62 + 10;
      r.w = g_cw - 124; r.h = 46;
@@ -580,7 +633,7 @@ index 8c948c0..545e1e7 100644
          if (wrap_help)
              theme_text_wrapped(r, row_help(&rows[g_sel]), 11, THEME_TEXT_DIM);
          else
-@@ -3030,20 +3210,30 @@ static const char *const k_step_short[BUILD_STEPS] = {
+@@ -3030,20 +3226,30 @@ static const char *const k_step_short[BUILD_STEPS] = {
  /* The footer's links, left to right after the version. */
  enum { LINK_LOG, LINK_FOLDER, LINK_HOME, LINK_COUNT };
  
@@ -618,7 +671,7 @@ index 8c948c0..545e1e7 100644
  /* SET SAIL on the done screen. */
  static ThemeRect sea_ok_rect(void)
  {
-@@ -3119,7 +3309,8 @@ static void sea_footer(void)
+@@ -3119,7 +3325,8 @@ static void sea_footer(void)
  
      theme_hline(48, g_cw - 48, g_ch - 92, RGB(0x2B, 0x42, 0x58), 1.0, 0);
      r.x = 48; r.y = g_ch - 64; r.w = 100; r.h = 24;
@@ -628,7 +681,7 @@ index 8c948c0..545e1e7 100644
      for (i = 0; i < LINK_COUNT; i++)
          if (sea_link_shown(i)) {
              ThemeRect t;
-@@ -3926,14 +4117,27 @@ static void about_toggle(int i)
+@@ -3926,14 +4133,27 @@ static void about_toggle(int i)
      upd_prefs_save();
  }
  
@@ -659,7 +712,7 @@ index 8c948c0..545e1e7 100644
      theme_background(g_pulse);
  
      if (theme_look() == THEME_LOOK_SEA) {
-@@ -3982,10 +4186,13 @@ static void draw(void)
+@@ -3982,10 +4202,13 @@ static void draw(void)
  
      if (g_tab == TAB_HOME) {
          draw_home();
@@ -673,7 +726,7 @@ index 8c948c0..545e1e7 100644
      } else if (g_tab == TAB_LINK) {
          draw_link();
      } else if (g_tab == TAB_INPUT) {
-@@ -4145,7 +4352,7 @@ static void draw(void)
+@@ -4145,7 +4368,7 @@ static void draw(void)
          ThemeRect p = row_rect(0);
          char line[1024];
  
@@ -682,7 +735,7 @@ index 8c948c0..545e1e7 100644
          theme_panel(p, 0.25);
          p.x += 24; p.y += 18; p.w -= 48; p.h = 26;
          theme_text(p, g_title_name, 15, 700, THEME_TEXT, THEME_LEFT);
-@@ -4191,6 +4398,8 @@ static void draw(void)
+@@ -4191,6 +4414,8 @@ static void draw(void)
              draw_about_updates();
      }
  
@@ -691,7 +744,7 @@ index 8c948c0..545e1e7 100644
      if (theme_look() == THEME_LOOK_SEA) {
          ThemeRect b;
  
-@@ -4271,12 +4480,12 @@ void launcher_init(void)
+@@ -4271,12 +4496,12 @@ void launcher_init(void)
      bindings_load();
      build_rows();
      g_tab = g_tab_from = (Tab)first_tab();
@@ -1281,10 +1334,10 @@ index ca1613f..912d1ec 100644
          return 1;
  
 diff --git a/tools/release/make_release.py b/tools/release/make_release.py
-index 6371567..a3fc05d 100644
+index 6371567..f65a05a 100644
 --- a/tools/release/make_release.py
 +++ b/tools/release/make_release.py
-@@ -278,15 +278,89 @@ def macos_runtime(rel, sdk, sdl, cache):
+@@ -278,15 +278,91 @@ def macos_runtime(rel, sdk, sdl, cache):
          shutil.copy2(f, rel / folder / f.name)
  
  
@@ -1342,6 +1395,8 @@ index 6371567..a3fc05d 100644
 +        return f"is {w}x{h}; 4096 pixels is the most an icon needs"
 +    if w != h or w < 16:
 +        return f"is {w}x{h}; it must be square, 16 pixels or more"
++    if colour not in (2, 6) or depth != 8:
++        return "must be 8-bit RGB or RGBA (save it without a palette or grey)"
 +    if interlace:
 +        return "is interlaced; save it without interlacing"
 +    # Inflated no further than the image needs, so a small file cannot
@@ -1379,7 +1434,7 @@ index 6371567..a3fc05d 100644
      run(["iconutil", "-c", "icns", iconset, "-o", dst])
      shutil.rmtree(iconset)
  
-@@ -317,6 +391,13 @@ def main():
+@@ -317,6 +393,13 @@ def main():
      for img in images:
          if img.get("config") and not (project / img["config"]).is_dir():
              sys.exit(f"make_release: {img['config']} (for {img['sha1']}) is not in {project}")
@@ -1393,7 +1448,7 @@ index 6371567..a3fc05d 100644
      sdk = vulkan_sdk(args.vulkan_sdk) if MACOS else None
      out = Path(args.out).resolve()
      work = Path(args.work).resolve() if args.work else out.parent / "release-work"
-@@ -531,11 +612,12 @@ def main():
+@@ -531,11 +614,12 @@ def main():
          start=start, shortcut=shortcut, userdir=userdir,
          hashes="".join(f"  {i['sha1']}  {i.get('name', '')}\n" for i in images))
      (rel / "README.txt").write_text(readme)
