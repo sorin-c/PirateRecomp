@@ -932,7 +932,17 @@ Each one, with the reason it exists:
   The sea background is drawn once a size and copied each frame. The
   launcher's .rc depends on the .ico (`OBJECT_DEPENDS`), make_release checks
   `icon_png` (decoded through: a whole, square PNG) before replacing anything and builds the Mac .icns from it. The About panel is a little taller so its note fits.
-  This project passes LOOK sea, its GitHub page and the Jolly Roger in
+  The settings are two tabs now: Video (resolution, widescreen,
+  fullscreen, variable refresh, VSync, HDR, HDR brightness, HDR
+  highlights, the counter) and Graphics (texture sharpness, the title's
+  own rows, the frame rate cap, interpolation). `ROWS <header.h>` names a
+  title's `launcher_title_rows[]` (`LauncherTitleRow`, launcher.h): lines
+  of its settings file, read and written through the new
+  `recomp_settings_title_value`/`_set` (recomp_config.h); a value set by
+  hand that is none of a row's is kept unless the row is moved.
+  This project passes LOOK sea, its GitHub page, `src/launcher_rows.h`
+  (Frame rate, HUD layout, Water reflections, as F2's Display tab has
+  them) and the Jolly Roger in
   `src/icon` (made from Sorin's flag image by `tools/icon/make_icon.py`).
 
 - **0086-settings-menu-darker-blue** (`src/d3d/d3d8_menu.cpp`). The F2

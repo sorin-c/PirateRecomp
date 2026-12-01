@@ -1,8 +1,114 @@
+diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
+index ecc7a68..7086789 100644
+--- a/src/config/recomp_config.c
++++ b/src/config/recomp_config.c
+@@ -680,6 +680,70 @@ static void make_parents(const char *path)
+ /* The one place the file's text is written: the runtime's first-run
+  * default and the launcher's save are the same function, so the comments
+  * a player reads cannot drift from the keys the runtime looks for. */
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++/* recomp_settings_title_set's values, for the next write only. */
++static char g_title_set[RECOMP_TITLE_SETTINGS_COUNT][MAX_VALUE];
++static int  g_title_is_set[RECOMP_TITLE_SETTINGS_COUNT];
++
++static int title_index(const char *key)
++{
++    int i;
++
++    for (i = 0; key && i < RECOMP_TITLE_SETTINGS_COUNT; i++)
++        if (strcmp(recomp_title_settings[i].key, key) == 0)
++            return i;
++    return -1;
++}
++#endif
++
++int recomp_settings_title_value(const char *path, const char *key, char *out, size_t n)
++{
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++    int i = title_index(key);
++    Entry saved[MAX_ENTRIES];
++    int saved_count = g_entry_count;
++    const char *v = NULL;
++    FILE *f;
++
++    if (i < 0 || !out || !n)
++        return 0;
++    snprintf(out, n, "%s", recomp_title_settings[i].def);
++    f = path ? fopen(path, "rb") : NULL;
++    if (!f)
++        return 1;
++    /* The lookup path's table, borrowed and put back (recomp_settings_read). */
++    memcpy(saved, g_entries, sizeof saved);
++    g_entry_count = 0;
++    parse(f);
++    fclose(f);
++    v = from_table(key);
++    if (v)
++        snprintf(out, n, "%s", v);
++    memcpy(g_entries, saved, sizeof saved);
++    g_entry_count = saved_count;
++    return 1;
++#else
++    (void)path; (void)key; (void)out; (void)n;
++    return 0;
++#endif
++}
++
++int recomp_settings_title_set(const char *key, const char *value)
++{
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++    int i = title_index(key);
++
++    if (i < 0 || !value)
++        return 0;
++    snprintf(g_title_set[i], MAX_VALUE, "%s", value);
++    g_title_is_set[i] = 1;
++    return 1;
++#else
++    (void)key; (void)value;
++    return 0;
++#endif
++}
++
+ int recomp_settings_write(const char *path, const RecompSettings *s)
+ {
+     RecompSettings d;
+@@ -722,6 +786,11 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+                 if (strcmp(g_entries[k].key, recomp_title_settings[i].key) == 0)
+                     v = g_entries[k].value;
+             snprintf(title_vals[i], MAX_VALUE, "%s", v ? v : recomp_title_settings[i].def);
++            /* A launcher's choice wins over the file, once. */
++            if (g_title_is_set[i]) {
++                snprintf(title_vals[i], MAX_VALUE, "%s", g_title_set[i]);
++                g_title_is_set[i] = 0;
++            }
+         }
+         memcpy(g_entries, saved, sizeof saved);
+         g_entry_count = saved_count;
+diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
+index 41a1fae..aac9811 100644
+--- a/src/config/recomp_config.h
++++ b/src/config/recomp_config.h
+@@ -385,6 +385,14 @@ int  recomp_settings_read(const char *path, RecompSettings *s);
+  * alike. */
+ int  recomp_settings_write(const char *path, const RecompSettings *s);
+ 
++/* The title's own lines (RECOMP_TITLE_SETTINGS_HEADER), for a launcher that
++ * offers some of them. _value: what `key` holds in the file at path, else
++ * its default; 0 for a key the title does not have. _set: the value the
++ * next recomp_settings_write gives `key` (otherwise it keeps the file's);
++ * 0 for a key the title does not have. */
++int  recomp_settings_title_value(const char *path, const char *key, char *out, size_t n);
++int  recomp_settings_title_set(const char *key, const char *value);
++
+ /* The launcher's one widescreen switch, applied to settings read from a
+  * file that may hold more than the switch: a hor_plus someone set by hand,
+  * or the 0 / 0.75 an older launcher wrote from its second switch.
 diff --git a/src/launcher/CMakeLists.txt b/src/launcher/CMakeLists.txt
-index 135ba57..c8f1d9d 100644
+index 135ba57..986d1e7 100644
 --- a/src/launcher/CMakeLists.txt
 +++ b/src/launcher/CMakeLists.txt
-@@ -9,8 +9,9 @@
+@@ -9,8 +9,10 @@
  #
  #     recomp_add_launcher(gladius_launcher $<TARGET_FILE_NAME:gladius_recomp>)
  #
@@ -10,20 +116,21 @@ index 135ba57..c8f1d9d 100644
 -# below. What the one Widescreen switch does for a title that does offer it
 +# (add NO_WIDESCREEN for a title where widescreen must not be offered, and
 +# LOOK sea / HOME_URL <url> for a title drawn in its own look, and
-+# ICON <file.ico> ICON_RGBA <header.h> for its own icon; see below. What the one Widescreen switch does for a title that does offer it
++# ICON <file.ico> ICON_RGBA <header.h> for its own icon, and ROWS
++# <header.h> for its own settings on the Graphics tab; see below. What the one Widescreen switch does for a title that does offer it
  # is said with recomp_title_widescreen, src/config/CMakeLists.txt)
  #
  # and gets the launcher beside the game, reading the game's own XBE for the
-@@ -26,7 +27,7 @@
+@@ -26,7 +28,7 @@
  # title's CMakeLists need not ask which host it is on.
  
  function(recomp_add_launcher TARGET GAME_EXE)
 -    cmake_parse_arguments(_launcher "NO_WIDESCREEN" "" "" ${ARGN})
-+    cmake_parse_arguments(_launcher "NO_WIDESCREEN" "LOOK;HOME_URL;ICON;ICON_RGBA" "" ${ARGN})
++    cmake_parse_arguments(_launcher "NO_WIDESCREEN" "LOOK;HOME_URL;ICON;ICON_RGBA;ROWS" "" ${ARGN})
      set(_dir ${CMAKE_CURRENT_FUNCTION_LIST_DIR})
  
      if(WIN32)
-@@ -37,7 +38,16 @@ function(recomp_add_launcher TARGET GAME_EXE)
+@@ -37,7 +39,16 @@ function(recomp_add_launcher TARGET GAME_EXE)
              ${_dir}/launcher_theme_gdi.c
              ${_dir}/launcher_bindings.c
          )
@@ -41,7 +148,7 @@ index 135ba57..c8f1d9d 100644
              xboxrecomp_icon_rc(_icon_rc)        # cmake/title_icon.cmake
              target_sources(${TARGET} PRIVATE "${_icon_rc}")
          endif()
-@@ -144,6 +154,25 @@ function(recomp_add_launcher TARGET GAME_EXE)
+@@ -144,6 +155,32 @@ function(recomp_add_launcher TARGET GAME_EXE)
      if(_launcher_NO_WIDESCREEN)
          target_compile_definitions(${TARGET} PRIVATE LAUNCHER_NO_WIDESCREEN=1)
      endif()
@@ -60,6 +167,13 @@ index 135ba57..c8f1d9d 100644
 +        get_filename_component(_rgba "${_launcher_ICON_RGBA}" ABSOLUTE)
 +        target_compile_definitions(${TARGET} PRIVATE LAUNCHER_ICON_HEADER="${_rgba}")
 +    endif()
++    # ROWS: a header defining launcher_title_rows[] (LauncherTitleRow,
++    # launcher.h): lines of the title's settings file (its
++    # RECOMP_TITLE_SETTINGS_HEADER) offered on the Graphics tab.
++    if(_launcher_ROWS)
++        get_filename_component(_rows "${_launcher_ROWS}" ABSOLUTE)
++        target_compile_definitions(${TARGET} PRIVATE LAUNCHER_TITLE_ROWS="${_rows}")
++    endif()
 +    if(_launcher_HOME_URL)
 +        target_compile_definitions(${TARGET} PRIVATE
 +            LAUNCHER_HOME_URL="${_launcher_HOME_URL}")
@@ -68,10 +182,165 @@ index 135ba57..c8f1d9d 100644
          target_compile_options(${TARGET} PRIVATE
              /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 8c948c0..828e9cb 100644
+index 8c948c0..645c616 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
-@@ -502,8 +502,16 @@ static char g_release_exe[128];
+@@ -131,6 +131,38 @@ static int            g_res_loaded = -1;   /* the index shown for a height set b
+ static Row  g_video_rows[12];
+ static int  g_video_count;
+ 
++/* ---- Graphics: how the picture is made, and the game's frame rate ---- */
++
++/* HDR (rhi_swapchain_set_hdr): brightness is the game's white, highlights
++ * how far above it the brightest parts go. As the F2 menu offers them. */
++static const int         k_hdr_nits[] = { 80, 100, 120, 150, 200, 250, 300, 400, 500, 600 };
++static const char *const k_hdr_nit_names[] = {
++    "80 nits", "100 nits", "120 nits", "150 nits", "200 nits", "250 nits", "300 nits",
++    "400 nits", "500 nits", "600 nits", NULL
++};
++static const int         k_hdr_peaks[] = { RECOMP_HDR_PEAK_AUTO, 0, 400, 600, 800, 1000, 1500, 2000, 4000 };
++static const char *const k_hdr_peak_names[] = {
++    "Display's peak", "Off", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits",
++    "2000 nits", "4000 nits", NULL
++};
++static int g_hdr_nits_index, g_hdr_nits_loaded;   /* loaded: kept unless moved */
++static int g_hdr_peak_index, g_hdr_peak_loaded;
++
++/* The title's own rows (recomp_add_launcher ROWS): an index into each
++ * one's values, and the index it had when read, so a value written by hand
++ * that is none of them is kept unless the row is moved. */
++#ifdef LAUNCHER_TITLE_ROWS
++#include LAUNCHER_TITLE_ROWS
++#define TITLE_ROWS ((int)(sizeof launcher_title_rows / sizeof launcher_title_rows[0]))
++#else
++static const LauncherTitleRow launcher_title_rows[1];
++#define TITLE_ROWS 0
++#endif
++static int g_title_index[TITLE_ROWS + 1], g_title_loaded[TITLE_ROWS + 1];
++
++static Row  g_gfx_rows[8 + TITLE_ROWS];
++static int  g_gfx_count;
++
+ /* ---- System Link ---- */
+ 
+ /* The rows depend on the mode: a host is not asked for an address, and a
+@@ -231,32 +263,13 @@ static void build_rows(void)
+     r++;
+ #endif
+ 
+-    r->label = "Texture sharpness";
+-    r->help  = "Sharpen textures seen at a glancing angle: floors, walls, roads.";
+-    r->kind  = ROW_CHOICE; r->choices = k_aniso_names; r->ival = &g_aniso_index;
+-    r++;
+-
+-    r->label = "Frame rate";
+-    r->help  = recomp_title_keeps_time()
+-             ? "Adaptive paces the game at 60, as the console did. This game keeps"
+-               " time, so it plays right faster too. F10 changes it while playing."
+-             : "Adaptive paces the game the way the console did. F10 changes it"
+-               " while playing.";
+-    r->kind  = ROW_CHOICE; r->choices = k_frame_caps; r->ival = &g_frame_cap_index;
+-    r++;
+-
+-    r->label = "Show frame rate";
+-    r->help  = "Start with the counter on screen. F8 toggles it while playing.";
+-    r->kind  = ROW_BOOL; r->ival = &g_settings.fps_overlay;
+-    r++;
+-
+     r->label = "Fullscreen";
+     r->help  = "Fill the screen, without a window frame. Alt+Enter switches in game.";
+     r->kind  = ROW_BOOL; r->ival = &g_settings.fullscreen;
+     r++;
+ 
+     r->label = "Variable refresh rate";
+-    r->help  = "In fullscreen on a G-SYNC or FreeSync display: an even 60, no judder.";
++    r->help  = "In fullscreen on a G-SYNC or FreeSync display: each frame shown when it is ready.";
+     r->kind  = ROW_BOOL; r->ival = &g_settings.vrr;
+     r++;
+ 
+@@ -266,13 +279,66 @@ static void build_rows(void)
+     r->kind  = ROW_BOOL; r->ival = &g_settings.vsync;
+     r++;
+ 
++    r->label = "HDR";
++    r->help  = "Brighter whites and highlights on an HDR display. Needs HDR on in"
++               " Windows (Win+Alt+B).";
++    r->kind  = ROW_BOOL; r->ival = &g_settings.hdr;
++    r++;
++
++    r->label = "HDR brightness";
++    r->help  = "How bright the game's white is in HDR. Match what Windows shows, or"
++               " raise it in a bright room.";
++    r->kind  = ROW_CHOICE; r->choices = k_hdr_nit_names; r->ival = &g_hdr_nits_index;
++    r++;
++
++    r->label = "HDR highlights";
++    r->help  = "How far the sun, sails and sparkles go above that. Display's peak uses"
++               " what the display reports.";
++    r->kind  = ROW_CHOICE; r->choices = k_hdr_peak_names; r->ival = &g_hdr_peak_index;
++    r++;
++
++    r->label = "Show frame rate";
++    r->help  = "Start with the counter on screen. F8 toggles it while playing.";
++    r->kind  = ROW_BOOL; r->ival = &g_settings.fps_overlay;
++    r++;
++
++    g_video_count = (int)(r - g_video_rows);
++
++    r = g_gfx_rows;
++    r->label = "Texture sharpness";
++    r->help  = "Sharpen textures seen at a glancing angle: floors, walls, roads.";
++    r->kind  = ROW_CHOICE; r->choices = k_aniso_names; r->ival = &g_aniso_index;
++    r++;
++
++    {
++        int t;
++
++        for (t = 0; t < TITLE_ROWS; t++) {
++            r->label = launcher_title_rows[t].label;
++            r->help  = launcher_title_rows[t].help;
++            r->kind  = ROW_CHOICE;
++            r->choices = launcher_title_rows[t].names;
++            r->ival  = &g_title_index[t];
++            r++;
++        }
++    }
++
++    r->label = TITLE_ROWS ? "Frame rate cap" : "Frame rate";
++    r->help  = recomp_title_keeps_time()
++             ? "Adaptive paces the game at 60, as the console did. This game keeps"
++               " time, so it plays right faster too. F10 changes it while playing."
++             : "Adaptive paces the game the way the console did. F10 changes it"
++               " while playing.";
++    r->kind  = ROW_CHOICE; r->choices = k_frame_caps; r->ival = &g_frame_cap_index;
++    r++;
++
+     r->label = "Frame interpolation";
+     r->help  = "Draw frames between the game's own: smoother motion while the game"
+                " still runs at 60. Best with Variable refresh rate.";
+     r->kind  = ROW_INT; r->lo = 1; r->hi = 4; r->ival = &g_settings.frame_interp;
+     r++;
+ 
+-    g_video_count = (int)(r - g_video_rows);
++    g_gfx_count = (int)(r - g_gfx_rows);
+ }
+ 
+ static const char *link_mode_label(int i)
+@@ -406,10 +472,10 @@ static void row_value(const Row *r, char *out, size_t n)
+ #endif
+         else if (r->ival == &g_link_mode)
+             snprintf(out, n, "%s", link_mode_label(*r->ival));
+-        else if (r->ival == &g_aniso_index)
+-            snprintf(out, n, "%s", k_aniso_names[*r->ival]);
+-        else
++        else if (r->ival == &g_frame_cap_index)
+             snprintf(out, n, "%s", frame_cap_label(*r->ival));
++        else
++            snprintf(out, n, "%s", r->choices[*r->ival]);
+         break;
+     default:
+         snprintf(out, n, "%s", r->text ? r->text : "");
+@@ -502,8 +568,16 @@ static char g_release_exe[128];
  static char g_release_version[96];
  /* release.json's "look" ("sea": THEME_LOOK_SEA for the first-run screens)
   * and "home_url" (the project's page, a link on them). */
@@ -90,7 +359,125 @@ index 8c948c0..828e9cb 100644
  static char g_update_repo[128];          /* "update_repo": updates, below */
  static char g_user_dir[LAUNCHER_PATH];   /* where the builder builds it */
  
-@@ -3030,20 +3038,30 @@ static const char *const k_step_short[BUILD_STEPS] = {
+@@ -1903,6 +1977,58 @@ static void settings_load(void)
+                 g_aniso_index = i;
+     }
+ 
++    /* HDR: the nearest of the offered values; one set by hand between
++     * two is kept unless the row is moved. */
++    {
++        int i, best = -1;
++
++        g_hdr_nits_index = 0;
++        for (i = 0; i < (int)(sizeof k_hdr_nits / sizeof k_hdr_nits[0]); i++) {
++            int d = abs(k_hdr_nits[i] - g_settings.hdr_brightness);
++            if (best < 0 || d < best) {
++                best = d;
++                g_hdr_nits_index = i;
++            }
++        }
++        g_hdr_nits_loaded = best == 0 ? -1 : g_hdr_nits_index;
++        g_hdr_peak_index = 0;
++        best = -1;
++        for (i = 0; i < (int)(sizeof k_hdr_peaks / sizeof k_hdr_peaks[0]); i++) {
++            int d = g_settings.hdr_peak == k_hdr_peaks[i] ? 0
++                  : (k_hdr_peaks[i] <= 0 || g_settings.hdr_peak <= 0) ? 1 << 30
++                  : abs(k_hdr_peaks[i] - g_settings.hdr_peak);
++            if (best < 0 || d < best) {
++                best = d;
++                g_hdr_peak_index = i;
++            }
++        }
++        g_hdr_peak_loaded = best == 0 ? -1 : g_hdr_peak_index;
++    }
++
++    /* The title's rows: its value as one of the row's; anything else (set
++     * by hand) shows as the first and is kept unless the row is moved. */
++    {
++        char path[1024], v[512];
++        int t, k;
++
++        if (!recomp_settings_path(g_title_id, path, sizeof path))
++            path[0] = '\0';
++        for (t = 0; t < TITLE_ROWS; t++) {
++            g_title_index[t] = 0;
++            g_title_loaded[t] = 0;
++            if (!recomp_settings_title_value(path[0] ? path : NULL,
++                                             launcher_title_rows[t].key, v, sizeof v))
++                continue;
++            for (k = 0; launcher_title_rows[t].vals[k]; k++)
++                if (strcasecmp(v, launcher_title_rows[t].vals[k]) == 0)
++                    break;
++            if (launcher_title_rows[t].vals[k]) {
++                g_title_index[t] = k;
++                g_title_loaded[t] = -1;
++            }
++        }
++    }
++
+     g_link_mode = LINK_OFF;
+     {
+         int i;
+@@ -1958,6 +2084,18 @@ static int settings_save(void)
+     snprintf(g_settings.frame_cap, sizeof g_settings.frame_cap, "%s",
+              k_frame_caps[g_frame_cap_index]);
+     g_settings.anisotropy = k_aniso_values[g_aniso_index];
++    if (g_hdr_nits_index != g_hdr_nits_loaded)
++        g_settings.hdr_brightness = k_hdr_nits[g_hdr_nits_index];
++    if (g_hdr_peak_index != g_hdr_peak_loaded)
++        g_settings.hdr_peak = k_hdr_peaks[g_hdr_peak_index];
++    {
++        int t;
++
++        for (t = 0; t < TITLE_ROWS; t++)
++            if (g_title_index[t] != g_title_loaded[t])
++                recomp_settings_title_set(launcher_title_rows[t].key,
++                                          launcher_title_rows[t].vals[g_title_index[t]]);
++    }
+     if (g_res_index != g_res_loaded)
+         g_settings.resolution = recomp_resolution_choices[g_res_index];
+     if (g_link_mode != LINK_BY_HAND)
+@@ -2073,9 +2211,9 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
+ /* ----------------------------------------------------------------- state */
+ 
+ /* HOME is a self-building release's: Play, the version and its updates. */
+-typedef enum { TAB_HOME, TAB_VIDEO, TAB_INPUT, TAB_LINK, TAB_ABOUT, TAB_COUNT } Tab;
++typedef enum { TAB_HOME, TAB_VIDEO, TAB_GFX, TAB_INPUT, TAB_LINK, TAB_ABOUT, TAB_COUNT } Tab;
+ static const char *const k_tab_names[TAB_COUNT] = {
+-    "HOME", "VIDEO", "INPUT", "SYSTEM LINK", "ABOUT"
++    "HOME", "VIDEO", "GRAPHICS", "INPUT", "SYSTEM LINK", "ABOUT"
+ };
+ 
+ static Tab    g_tab;
+@@ -2092,6 +2230,10 @@ static Row *tab_rows(int *count)
+         *count = g_video_count;
+         return g_video_rows;
+     }
++    if (g_tab == TAB_GFX) {
++        *count = g_gfx_count;
++        return g_gfx_rows;
++    }
+     if (g_tab == TAB_LINK) {
+         *count = g_link_count;
+         return g_link_rows;
+@@ -2159,7 +2301,7 @@ static int first_tab(void)
+ static ThemeRect tab_rect(int i)
+ {
+     ThemeRect r;
+-    r.w = 130;
++    r.w = 116;                          /* six tabs in a release, 780 units */
+     r.h = 40;
+     r.x = 60 + (i - first_tab()) * (r.w + 14);
+     /* Under the sea look's rope, which ends at 89. */
+@@ -2220,6 +2362,7 @@ static void set_tab(Tab t)
+ static void rows_for_tab(void)
+ {
+     g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
++                  : (g_tab == TAB_GFX)   ? g_gfx_count
+                   : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
+                   : (g_tab == TAB_LINK)  ? g_link_count
+                   : (g_tab == TAB_ABOUT && upd_available()) ? 2 : 0;
+@@ -3030,20 +3173,30 @@ static const char *const k_step_short[BUILD_STEPS] = {
  /* The footer's links, left to right after the version. */
  enum { LINK_LOG, LINK_FOLDER, LINK_HOME, LINK_COUNT };
  
@@ -128,7 +515,7 @@ index 8c948c0..828e9cb 100644
  /* SET SAIL on the done screen. */
  static ThemeRect sea_ok_rect(void)
  {
-@@ -3119,7 +3137,8 @@ static void sea_footer(void)
+@@ -3119,7 +3272,8 @@ static void sea_footer(void)
  
      theme_hline(48, g_cw - 48, g_ch - 92, RGB(0x2B, 0x42, 0x58), 1.0, 0);
      r.x = 48; r.y = g_ch - 64; r.w = 100; r.h = 24;
@@ -138,7 +525,7 @@ index 8c948c0..828e9cb 100644
      for (i = 0; i < LINK_COUNT; i++)
          if (sea_link_shown(i)) {
              ThemeRect t;
-@@ -3931,9 +3950,11 @@ static void draw(void)
+@@ -3931,9 +4085,11 @@ static void draw(void)
      ThemeRect r;
      int i;
  
@@ -153,7 +540,16 @@ index 8c948c0..828e9cb 100644
      theme_background(g_pulse);
  
      if (theme_look() == THEME_LOOK_SEA) {
-@@ -4145,7 +4166,7 @@ static void draw(void)
+@@ -3986,6 +4142,8 @@ static void draw(void)
+         return;
+     } else if (g_tab == TAB_VIDEO) {
+         draw_rows(g_video_rows, g_video_count, 0);
++    } else if (g_tab == TAB_GFX) {
++        draw_rows(g_gfx_rows, g_gfx_count, 0);
+     } else if (g_tab == TAB_LINK) {
+         draw_link();
+     } else if (g_tab == TAB_INPUT) {
+@@ -4145,7 +4303,7 @@ static void draw(void)
          ThemeRect p = row_rect(0);
          char line[1024];
  
@@ -162,11 +558,26 @@ index 8c948c0..828e9cb 100644
          theme_panel(p, 0.25);
          p.x += 24; p.y += 18; p.w -= 48; p.h = 26;
          theme_text(p, g_title_name, 15, 700, THEME_TEXT, THEME_LEFT);
+@@ -4271,12 +4429,12 @@ void launcher_init(void)
+     bindings_load();
+     build_rows();
+     g_tab = g_tab_from = (Tab)first_tab();
+-    /* RECOMP_LAUNCHER_TAB=video|input|link|about: open on that tab, for a
++    /* RECOMP_LAUNCHER_TAB=video|graphics|input|link|about: open on that tab, for a
+      * script taking each tab's picture (RECOMP_LAUNCHER_SHOT). */
+     {
+         const char *tab = getenv("RECOMP_LAUNCHER_TAB");
+         static const char *const k_tab_keys[TAB_COUNT] = {
+-            "home", "video", "input", "link", "about"
++            "home", "video", "graphics", "input", "link", "about"
+         };
+         int i;
+ 
 diff --git a/src/launcher/launcher.h b/src/launcher/launcher.h
-index 3e2d0a9..0a22f62 100644
+index 3e2d0a9..8451004 100644
 --- a/src/launcher/launcher.h
 +++ b/src/launcher/launcher.h
-@@ -17,6 +17,11 @@
+@@ -17,6 +17,24 @@
  
  #define LAUNCHER_WINDOW_W 900
  #define LAUNCHER_WINDOW_H 862           /* nine Video rows, their help, the footer */
@@ -175,6 +586,19 @@ index 3e2d0a9..0a22f62 100644
 + * whatever the display said, and so small on a 4K screen at 150%. Smaller
 + * only where the screen has no room for it (launcher_win32.c). */
 +#define LAUNCHER_ZOOM 1.0
++
++/* A title's own setting, offered on the Graphics tab: a line of the
++ * title's settings file (RECOMP_TITLE_SETTINGS_HEADER), its values as
++ * written there and as shown, each list ending in NULL. A title names a
++ * header defining launcher_title_rows[] of these with
++ * recomp_add_launcher(... ROWS <header.h>). */
++typedef struct LauncherTitleRow {
++    const char *key;
++    const char *label;
++    const char *help;
++    const char *vals[13];
++    const char *names[13];
++} LauncherTitleRow;
  
  /* Keys, as the front end reports them and as launcher.c asks after them. A
   * letter or a digit is itself, upper case ('A'..'Z', '0'..'9'), as a
@@ -443,7 +867,7 @@ index a47688f..f8d9ab5 100644
      SelectObject(g_dc, old);
      DeleteObject(font);
 diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
-index ca1613f..bffdbc3 100644
+index ca1613f..912d1ec 100644
 --- a/src/launcher/launcher_win32.c
 +++ b/src/launcher/launcher_win32.c
 @@ -13,12 +13,14 @@
@@ -461,7 +885,7 @@ index ca1613f..bffdbc3 100644
  
  static HWND g_hwnd;
  
-@@ -413,6 +415,132 @@ static int key_of(WPARAM vk)
+@@ -413,6 +415,130 @@ static int key_of(WPARAM vk)
      }
  }
  
@@ -473,7 +897,6 @@ index ca1613f..bffdbc3 100644
 + * than stretched by Windows. */
 +static double   g_scale = 1.0;
 +static UINT     g_dpi = 96;
-+static HMONITOR g_monitor;
 +
 +#define LAUNCHER_STYLE (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)
 +#ifndef WM_DPICHANGED
@@ -570,7 +993,6 @@ index ca1613f..bffdbc3 100644
 +    int ow, oh;
 +
 +    g_dpi = dpi;
-+    g_monitor = mon;
 +    g_scale = scale_for(dpi, &work);
 +    theme_set_scale(g_scale);
 +    outer_size((int)(LAUNCHER_WINDOW_W * g_scale + 0.5),
@@ -594,7 +1016,7 @@ index ca1613f..bffdbc3 100644
  static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
  {
      switch (msg) {
-@@ -437,7 +565,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -437,7 +563,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          return 0;
      case WM_LBUTTONDOWN:
          if (!launcher_mouse_button(LMOUSE_LEFT))
@@ -603,7 +1025,7 @@ index ca1613f..bffdbc3 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_RBUTTONDOWN:
-@@ -451,7 +579,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -451,7 +577,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          InvalidateRect(h, NULL, FALSE);
          return msg == WM_XBUTTONDOWN ? TRUE : 0;
      case WM_MOUSEMOVE:
@@ -612,7 +1034,7 @@ index ca1613f..bffdbc3 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_MOUSEWHEEL: {
-@@ -470,7 +598,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -470,7 +596,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          pt.y = (short)HIWORD(lp);
          ScreenToClient(h, &pt);
          if (rows) {
@@ -621,7 +1043,7 @@ index ca1613f..bffdbc3 100644
              InvalidateRect(h, NULL, FALSE);
          }
          return 0;
-@@ -479,8 +607,28 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -479,8 +605,28 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          launcher_tick();
          InvalidateRect(h, NULL, FALSE);
          return 0;
@@ -651,7 +1073,7 @@ index ca1613f..bffdbc3 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_PICKED:
-@@ -503,16 +651,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+@@ -503,16 +649,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
  {
      WNDCLASSA wc;
      MSG msg;
@@ -681,7 +1103,7 @@ index ca1613f..bffdbc3 100644
  
      memset(&wc, 0, sizeof wc);
      wc.lpfnWndProc   = wndproc;
-@@ -523,23 +682,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+@@ -523,23 +680,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
      if (!RegisterClassA(&wc))
          return 1;
  
@@ -720,10 +1142,10 @@ index ca1613f..bffdbc3 100644
          return 1;
  
 diff --git a/tools/release/make_release.py b/tools/release/make_release.py
-index 6371567..537f092 100644
+index 6371567..7d5a543 100644
 --- a/tools/release/make_release.py
 +++ b/tools/release/make_release.py
-@@ -278,15 +278,70 @@ def macos_runtime(rel, sdk, sdl, cache):
+@@ -278,15 +278,80 @@ def macos_runtime(rel, sdk, sdl, cache):
          shutil.copy2(f, rel / folder / f.name)
  
  
@@ -742,7 +1164,7 @@ index 6371567..537f092 100644
 +        return f"cannot be read ({e.strerror})"
 +    if data[:8] != b"\x89PNG\r\n\x1a\n":
 +        return "is not a PNG"
-+    pos, ihdr, idat, ended = 8, None, [], False
++    pos, ihdr, idat, ended, plte = 8, None, [], False, None
 +    while pos + 12 <= len(data):
 +        n = int.from_bytes(data[pos:pos + 4], "big")
 +        kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + n]
@@ -754,6 +1176,10 @@ index 6371567..537f092 100644
 +            return "is not a PNG (no IHDR first)"
 +        if kind == b"IHDR":
 +            ihdr = body
++        elif kind == b"PLTE":
++            if idat or plte is not None:
++                return "is damaged (its palette is out of place)"
++            plte = body
 +        elif kind == b"IDAT":
 +            idat.append(body)
 +        elif kind == b"IEND":
@@ -765,8 +1191,14 @@ index 6371567..537f092 100644
 +    w, h = int.from_bytes(ihdr[0:4], "big"), int.from_bytes(ihdr[4:8], "big")
 +    depth, colour, interlace = ihdr[8], ihdr[9], ihdr[12]
 +    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(colour)
-+    if channels is None or interlace not in (0, 1):
++    depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
++    if channels is None or depth not in depths[colour] or interlace not in (0, 1) \
++            or ihdr[10] != 0 or ihdr[11] != 0:
 +        return "is not a PNG this release can use"
++    if colour == 3 and (plte is None or not plte or len(plte) % 3 or len(plte) > 3 * (1 << depth)):
++        return "is damaged (an indexed PNG without a usable palette)"
++    if w > 4096:
++        return f"is {w}x{h}; 4096 pixels is the most an icon needs"
 +    if w != h or w < 16:
 +        return f"is {w}x{h}; it must be square, 16 pixels or more"
 +    if interlace:
@@ -799,7 +1231,7 @@ index 6371567..537f092 100644
      run(["iconutil", "-c", "icns", iconset, "-o", dst])
      shutil.rmtree(iconset)
  
-@@ -317,6 +372,13 @@ def main():
+@@ -317,6 +382,13 @@ def main():
      for img in images:
          if img.get("config") and not (project / img["config"]).is_dir():
              sys.exit(f"make_release: {img['config']} (for {img['sha1']}) is not in {project}")
@@ -813,7 +1245,7 @@ index 6371567..537f092 100644
      sdk = vulkan_sdk(args.vulkan_sdk) if MACOS else None
      out = Path(args.out).resolve()
      work = Path(args.work).resolve() if args.work else out.parent / "release-work"
-@@ -531,11 +593,12 @@ def main():
+@@ -531,11 +603,12 @@ def main():
          start=start, shortcut=shortcut, userdir=userdir,
          hashes="".join(f"  {i['sha1']}  {i.get('name', '')}\n" for i in images))
      (rel / "README.txt").write_text(readme)

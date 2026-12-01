@@ -251,11 +251,13 @@ endif()
 # then the game started. Beside the game's executable, as pirates_launcher.
 # In the release's sea look (as release/pirates.json's "look" says) with the
 # Jolly Roger icon (src/icon, from tools/icon/make_icon.py), in a developer's
-# build as in a release.
+# build as in a release, with the F2 Display tab's own lines (frame rate, HUD
+# layout, water reflections) on its Graphics tab (src/launcher_rows.h).
 if(COMMAND recomp_add_launcher AND NOT ANDROID)
     recomp_add_launcher(pirates_launcher $<TARGET_FILE_NAME:${PROJECT_NAME}>
         LOOK sea
         HOME_URL "https://github.com/sorin-c/PirateRecomp"
         ICON "${CMAKE_CURRENT_SOURCE_DIR}/src/icon/pirates.ico"
-        ICON_RGBA "${CMAKE_CURRENT_SOURCE_DIR}/src/icon/pirates_icon.h")
+        ICON_RGBA "${CMAKE_CURRENT_SOURCE_DIR}/src/icon/pirates_icon.h"
+        ROWS "${CMAKE_CURRENT_SOURCE_DIR}/src/launcher_rows.h")
 endif()
