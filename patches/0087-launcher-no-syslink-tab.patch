@@ -1,5 +1,5 @@
 diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
-index 1324d50..36722be 100644
+index 1324d50..dd7c3ea 100644
 --- a/src/config/recomp_config.c
 +++ b/src/config/recomp_config.c
 @@ -774,6 +774,16 @@ int recomp_settings_read(const char *path, RecompSettings *s)
@@ -19,11 +19,39 @@ index 1324d50..36722be 100644
      fclose(f);
  
      {
+@@ -854,6 +864,8 @@ int recomp_settings_read(const char *path, RecompSettings *s)
+             snprintf(s->syslink_code, sizeof s->syslink_code, "%s", v);
+         if ((v = from_table("syslink_upnp")) != NULL)
+             s->syslink_upnp = !off_word(v);
++        if ((v = from_table("syslink_remote")) != NULL)
++            snprintf(s->syslink_remote, sizeof s->syslink_remote, "%s", v);
+     }
+ 
+     memcpy(g_entries, saved, sizeof saved);
+@@ -1179,6 +1191,10 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+         fprintf(f, "syslink_host = %s\n", s->syslink_host);
+     else
+         fprintf(f, "# syslink_host =\n");
++    /* Set by hand with syslink = udp, never by the launcher: kept as it
++     * is, and not offered where nobody set it. */
++    if (s->syslink_remote[0])
++        fprintf(f, "syslink_remote = %s\n", s->syslink_remote);
+     fprintf(f,
+         "#\n"
+         "# The UDP port a host listens on, and joins use when the address names\n"
 diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
-index e1729fa..91a8fd4 100644
+index e1729fa..1703c2e 100644
 --- a/src/config/recomp_config.h
 +++ b/src/config/recomp_config.h
-@@ -376,7 +376,8 @@ void recomp_settings_set_title_dir(const char *dir);
+@@ -334,6 +334,7 @@ typedef struct RecompSettings {
+     int  syslink_port;          /* the port a host listens on, and joins use */
+     char syslink_code[64];      /* the session's join code; empty for none */
+     int  syslink_upnp;          /* host: ask the router to forward the port */
++    char syslink_remote[128];   /* udp, by hand: the other end's address */
+ } RecompSettings;
+ 
+ /* The port a System Link host listens on when nobody chooses one. The same
+@@ -376,7 +377,8 @@ void recomp_settings_set_title_dir(const char *dir);
  
  /* Read the file at `path` into `s`, starting from the defaults. Absent
   * keys keep their default, so an older file gains new settings rather
@@ -70,10 +98,10 @@ index 986d1e7..ce93555 100644
      # title's own look, and its project page, in every build of it -- the
      # launcher a developer builds as well as a release's, whose release.json
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index fb2e99b..6555b37 100644
+index fb2e99b..5229aa6 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
-@@ -2104,13 +2104,36 @@ static int settings_save(void)
+@@ -2104,13 +2104,37 @@ static int settings_save(void)
       * launcher was open), not what it held when the launcher started. */
      {
          char ini[1024];
@@ -108,12 +136,13 @@ index fb2e99b..6555b37 100644
 +            g_settings.syslink_port = now.syslink_port;
 +            memcpy(g_settings.syslink_code, now.syslink_code, sizeof now.syslink_code);
 +            g_settings.syslink_upnp = now.syslink_upnp;
++            memcpy(g_settings.syslink_remote, now.syslink_remote, sizeof now.syslink_remote);
 +        }
 +#endif
      }
      if (g_hdr_nits_edited)
          g_settings.hdr_brightness = k_hdr_nits[g_hdr_nits_index];
-@@ -2141,10 +2164,12 @@ static int settings_save(void)
+@@ -2141,10 +2165,12 @@ static int settings_save(void)
      }
      if (g_res_index != g_res_loaded)
          g_settings.resolution = recomp_resolution_choices[g_res_index];
@@ -126,7 +155,7 @@ index fb2e99b..6555b37 100644
  
      if (!recomp_settings_path(g_title_id, path, sizeof path))
          return 0;
-@@ -2341,12 +2366,43 @@ static int first_tab(void)
+@@ -2341,12 +2367,43 @@ static int first_tab(void)
      return g_release ? TAB_HOME : TAB_VIDEO;
  }
  
@@ -171,7 +200,7 @@ index fb2e99b..6555b37 100644
      /* Under the sea look's rope, which ends at 89. */
      r.y = theme_look() == THEME_LOOK_SEA ? 98 : 92;
      return r;
-@@ -2471,11 +2527,8 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+@@ -2471,11 +2528,8 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
              g_capturing = 0;
          return;
      }
@@ -185,7 +214,7 @@ index fb2e99b..6555b37 100644
      if (g_tab == TAB_HOME) {
          if (dx || dy)
              home_move(dx + dy);
-@@ -4191,6 +4244,8 @@ static void draw(void)
+@@ -4191,6 +4245,8 @@ static void draw(void)
      for (i = first_tab(); i < TAB_COUNT; i++) {
          ThemeRect t = tab_rect(i);
  
@@ -194,7 +223,7 @@ index fb2e99b..6555b37 100644
          theme_text(t, k_tab_names[i], 12, 700,
                     i == (int)g_tab ? THEME_GREEN : THEME_TEXT_DIM, THEME_CENTRE);
      }
-@@ -4507,7 +4562,7 @@ void launcher_init(void)
+@@ -4507,7 +4563,7 @@ void launcher_init(void)
          int i;
  
          for (i = first_tab(); tab && i < TAB_COUNT; i++)
@@ -203,7 +232,7 @@ index fb2e99b..6555b37 100644
                  g_tab = g_tab_from = (Tab)i;
      }
      rows_for_tab();
-@@ -4616,6 +4671,8 @@ void launcher_click(int mx, int my)
+@@ -4616,6 +4672,8 @@ void launcher_click(int mx, int my)
      for (i = first_tab(); i < TAB_COUNT; i++) {
          ThemeRect t = tab_rect(i);
  

@@ -959,7 +959,9 @@ Each one, with the reason it exists:
   defaults if the file has been deleted (ENOENT), and no save at all (the
   launcher's save error) on any other failure. `recomp_settings_read` now
   returns 0, with the defaults, when a read fails part-way (`ferror`)
-  instead of handing back half the file.
+  instead of handing back half the file, and `syslink_remote` (the peer of
+  a hand-made `syslink = udp` pair) is read and written back instead of
+  dropped by every save.
   Pirates uses it (Sorin asked, 2026-12-01).
 
 - **0088-anisotropic-filtering-label** (`src/launcher/launcher.c`,
