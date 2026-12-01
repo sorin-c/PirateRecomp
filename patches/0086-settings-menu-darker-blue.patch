@@ -1,0 +1,43 @@
+diff --git a/src/d3d/d3d8_menu.cpp b/src/d3d/d3d8_menu.cpp
+index 6f792e7..87be076 100644
+--- a/src/d3d/d3d8_menu.cpp
++++ b/src/d3d/d3d8_menu.cpp
+@@ -99,18 +99,19 @@ inline Rgba hex(unsigned v, float a = 1.0f)
+     return Rgba{ ((v >> 16) & 255) / 255.0f, ((v >> 8) & 255) / 255.0f, (v & 255) / 255.0f, a };
+ }
+ 
+-/* The launcher's "sea" look: a navy panel lit from the top, brass for what
++/* The launcher's "sea" look, a shade darker, so it sits over the game
++ * as night water: a navy panel lit from the top, brass for what
+  * is chosen, cream and mist for text, a rope under the header. */
+-const Rgba kDim       = { 0.016f, 0.04f, 0.07f, 0.45f };       /* over the game */
+-const Rgba kNavyTop   = hex(0x1A3B58, 0.97f);
+-const Rgba kNavy      = hex(0x10263A, 0.97f);
+-const Rgba kNavyDeep  = hex(0x0C1D2D, 0.97f);
+-const Rgba kEdge      = hex(0x233A50);
+-const Rgba kLine      = hex(0x2B4258);
++const Rgba kDim       = { 0.012f, 0.03f, 0.05f, 0.55f };       /* over the game */
++const Rgba kNavyTop   = hex(0x10263A, 0.98f);
++const Rgba kNavy      = hex(0x0A1928, 0.98f);
++const Rgba kNavyDeep  = hex(0x06111C, 0.98f);
++const Rgba kEdge      = hex(0x1C3045);
++const Rgba kLine      = hex(0x23384C);
+ const Rgba kRoute     = hex(0x3A5670);
+-const Rgba kCard      = hex(0x0F2234, 0.80f);
+-const Rgba kCardHot   = hex(0x13293D, 0.90f);
+-const Rgba kCardSel   = hex(0x16314A);
++const Rgba kCard      = hex(0x0A1726, 0.85f);
++const Rgba kCardHot   = hex(0x0E1F31, 0.92f);
++const Rgba kCardSel   = hex(0x12283D);
+ const Rgba kBrass     = hex(0xD9B25F);
+ const Rgba kBrassLt   = hex(0xF0D28A);
+ const Rgba kBrassMid  = hex(0xB98F43);
+@@ -120,7 +121,7 @@ const Rgba kInkShadow = hex(0x100C04);
+ const Rgba kCream     = hex(0xF3EAD4);
+ const Rgba kMist      = hex(0xB9C6D2);
+ const Rgba kSlate     = hex(0x7D8FA1);
+-const Rgba kButton    = hex(0x13293D);
++const Rgba kButton    = hex(0x0E1F31);
+ const Rgba kShadow    = { 0.0f, 0.0f, 0.0f, 0.45f };
+ const Rgba kRestart   = hex(0xF0D28A);
+ const Rgba kExp       = hex(0xB9A3DA);

@@ -934,3 +934,7 @@ Each one, with the reason it exists:
   `icon_png` (decoded through: a whole, square PNG) before replacing anything and builds the Mac .icns from it. The About panel is a little taller so its note fits.
   This project passes LOOK sea, its GitHub page and the Jolly Roger in
   `src/icon` (made from Sorin's flag image by `tools/icon/make_icon.py`).
+
+- **0086-settings-menu-darker-blue** (`src/d3d/d3d8_menu.cpp`). The F2
+  menu's navy a shade darker (panel, cards, buttons, lines, and the dim
+  over the game 0.45 -> 0.55), as Sorin asked; brass and text unchanged.
