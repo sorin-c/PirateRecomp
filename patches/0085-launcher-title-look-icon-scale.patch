@@ -1,27 +1,63 @@
 diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
-index ecc7a68..761036d 100644
+index ecc7a68..8b8c31d 100644
 --- a/src/config/recomp_config.c
 +++ b/src/config/recomp_config.c
-@@ -27,10 +27,124 @@
+@@ -27,10 +27,200 @@
  
  #if defined(_WIN32)
  #include <windows.h>     /* GetModuleFileNameA: the title's settings file */
 +#include <io.h>          /* _open_osfhandle: a stream on a CREATE_NEW handle */
 +#include <fcntl.h>
 +#include <stdint.h>
++#include <sddl.h>        /* the temp file's owner-only access list */
  #else
  #include <unistd.h>      /* readlink: the same, on Linux */
 +#include <fcntl.h>       /* open: a new temp file, at the old file's mode */
 +#include <errno.h>
  #endif
  
++#if defined(_WIN32)
++/* An access list for the temp file that lets in only this user, SYSTEM and
++ * Administrators -- not whatever the folder hands down -- so the new text
++ * (the System Link session code among it) is never readable by others while
++ * it waits, nor afterwards if it becomes a new pirates.ini. Built once;
++ * NULL if Windows will not say who this user is, and then nothing is saved. */
++static void *owner_only_sd(void)
++{
++    static PSECURITY_DESCRIPTOR sd;
++    HANDLE token;
++    union { TOKEN_USER tu; unsigned char raw[256]; } user;
++    DWORD got = 0;
++    char *sid = NULL, sddl[320];
++
++    if (sd)
++        return sd;
++    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
++        return NULL;
++    if (GetTokenInformation(token, TokenUser, &user, sizeof user, &got) &&
++        ConvertSidToStringSidA(user.tu.User.Sid, &sid)) {
++        int len = snprintf(sddl, sizeof sddl,
++                           "D:P(A;;FA;;;%s)(A;;FA;;;SY)(A;;FA;;;BA)", sid);
++        if (len > 0 && (size_t)len < sizeof sddl &&
++            !ConvertStringSecurityDescriptorToSecurityDescriptorA(
++                sddl, SDDL_REVISION_1, &sd, NULL))
++            sd = NULL;
++        LocalFree(sid);
++    }
++    CloseHandle(token);
++    return sd;
++}
++#endif
++
 +/* A file to write `path`'s new text into before it replaces `path`: in the
 + * same folder (so the move is a rename), created new by this call -- never
 + * one that was there -- so two writers (the launcher and the game's F2
 + * menu, or two launchers) never share one. Its name, "~xxxx.tmp", is no
 + * longer than "pirates.ini", so a path Windows takes for the file it takes
 + * for this one too. Off Windows it has the permissions of the file it
-+ * replaces (0600 stays 0600), else the owner's only. Returns the open
++ * replaces (0600 stays 0600), else the owner's only; on Windows it lets in
++ * only this user, SYSTEM and Administrators, and ReplaceFile then gives it
++ * the old file's access list. Returns the open
 + * stream, with its name in tmp, or NULL with tmp empty and nothing left
 + * behind. */
 +static FILE *open_sibling_tmp(const char *path, char *tmp, size_t n)
@@ -35,6 +71,7 @@ index ecc7a68..761036d 100644
 +    DWORD got = GetFullPathNameA(path, (DWORD)sizeof full, full, NULL);
 +    const char *back;
 +    unsigned long pid = (unsigned long)GetCurrentProcessId();
++    SECURITY_ATTRIBUTES sa;
 +
 +    if (got == 0 || got >= sizeof full) {
 +        if (n)
@@ -44,6 +81,9 @@ index ecc7a68..761036d 100644
 +    path = full;
 +    slash = strrchr(path, '/');
 +    back = strrchr(path, '\\');
++    sa.nLength = sizeof sa;
++    sa.lpSecurityDescriptor = owner_only_sd();
++    sa.bInheritHandle = FALSE;
 +#else
 +    unsigned long pid = (unsigned long)getpid();
 +    struct stat st;
@@ -68,10 +108,13 @@ index ecc7a68..761036d 100644
 +            break;
 +#if defined(_WIN32)
 +        {
-+            HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
-+                                   FILE_ATTRIBUTE_NORMAL, NULL);
++            HANDLE h;
 +            int fd;
 +
++            if (!sa.lpSecurityDescriptor)
++                break;
++            h = CreateFileA(tmp, GENERIC_WRITE, 0, &sa, CREATE_NEW,
++                            FILE_ATTRIBUTE_NORMAL, NULL);
 +            if (h == INVALID_HANDLE_VALUE) {
 +                if (GetLastError() == ERROR_FILE_EXISTS)
 +                    continue;
@@ -110,15 +153,48 @@ index ecc7a68..761036d 100644
 +}
 +
 +/* tmp, written and closed, put in place of path. On Windows an existing
-+ * file is replaced with ReplaceFile, which keeps its access rights (a
-+ * pirates.ini locked down further than its folder stays so) and its
-+ * attributes; a new one is moved into place. */
++ * file is replaced with ReplaceFile, which gives the new text the old
++ * file's access rights (a pirates.ini locked down further than its folder
++ * stays so) and attributes, and fails rather than drop them. Its old text
++ * goes to a backup beside it first, which is put back if Windows takes the
++ * old file away and then cannot move the new one in, and kept if even that
++ * fails; nothing is ever left with no copy of the settings. A file that is
++ * not there yet is moved into place, never over one that appeared since.
++ * tmp is still there, under its own name, whenever this returns 0. */
 +static int replace_with_tmp(const char *tmp, const char *path)
 +{
 +#if defined(_WIN32)
-+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES)
-+        return ReplaceFileA(path, tmp, NULL, REPLACEFILE_IGNORE_MERGE_ERRORS, NULL, NULL) != 0;
-+    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
++    char bak[MAX_PATH * 2];
++    FILE *b;
++    int ok;
++
++    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
++        DWORD e;
++
++        if (MoveFileExA(tmp, path, MOVEFILE_WRITE_THROUGH))
++            return 1;
++        e = GetLastError();
++        if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS)
++            return 0;
++    }
++    /* A free name for the backup: made new, then given up just before
++     * ReplaceFile wants it. */
++    if (!(b = open_sibling_tmp(path, bak, sizeof bak)))
++        return 0;
++    fclose(b);
++    DeleteFileA(bak);
++    ok = ReplaceFileA(path, tmp, bak, 0, NULL, NULL) != 0;
++    if (GetFileAttributesA(bak) == INVALID_FILE_ATTRIBUTES)
++        return ok;
++    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
++        DeleteFileA(bak);               /* path holds the new or the old text */
++        return ok;
++    }
++    /* The old file was moved aside and the new one never arrived
++     * (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2): put the old one back. If even
++     * that fails, bak stays, so the old text is not thrown away. */
++    MoveFileExA(bak, path, MOVEFILE_WRITE_THROUGH);
++    return 0;
 +#else
 +    return rename(tmp, path) == 0;
 +#endif
@@ -127,7 +203,7 @@ index ecc7a68..761036d 100644
  /* A title's own settings file, beside its executables.
   *
   * RECOMP_TITLE_SETTINGS_FILE (a file name, from the title's CMakeLists)
-@@ -680,11 +794,83 @@ static void make_parents(const char *path)
+@@ -680,11 +870,83 @@ static void make_parents(const char *path)
  /* The one place the file's text is written: the runtime's first-run
   * default and the launcher's save are the same function, so the comments
   * a player reads cannot drift from the keys the runtime looks for. */
@@ -212,7 +288,7 @@ index ecc7a68..761036d 100644
  
      if (!path)
          return 0;
-@@ -722,14 +908,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -722,14 +984,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
                  if (strcmp(g_entries[k].key, recomp_title_settings[i].key) == 0)
                      v = g_entries[k].value;
              snprintf(title_vals[i], MAX_VALUE, "%s", v ? v : recomp_title_settings[i].def);
@@ -234,7 +310,7 @@ index ecc7a68..761036d 100644
      if (!f)
          return 0;
  
-@@ -927,7 +1119,16 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -927,7 +1195,16 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
      }
  #endif
  
@@ -252,7 +328,7 @@ index ecc7a68..761036d 100644
      return 1;
  }
  
-@@ -1086,22 +1287,16 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+@@ -1086,22 +1363,16 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
   * (a full disk, say, leaves the old file whole). Returns 1 when replaced. */
  static int write_replace(const char *path, const char *data, size_t n)
  {
