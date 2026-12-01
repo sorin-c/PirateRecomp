@@ -926,10 +926,11 @@ Each one, with the reason it exists:
   the display's scaling, per monitor (per-monitor DPI awareness v2, resized
   on `WM_DPICHANGED`): the window and text are 900x862 units times that
   display's scale (times `LAUNCHER_ZOOM`, 1.0), shrunk only to fit its work
-  area; before, it was drawn at 100% whatever Windows said, so it was small
-  on a 4K screen at 150%. Mouse positions map to the unit the pixel lies in.
+  area (and kept inside it, also after a drag to another display); before,
+  it was drawn at 100% whatever Windows said, so it was small on a 4K
+  screen at 150%. Mouse positions map to the unit the pixel lies in.
   The sea background is drawn once a size and copied each frame. The
   launcher's .rc depends on the .ico (`OBJECT_DEPENDS`), make_release checks
-  `icon_png` before replacing anything and builds the Mac .icns from it. The About panel is a little taller so its note fits.
+  `icon_png` (a square PNG) before replacing anything and builds the Mac .icns from it. The About panel is a little taller so its note fits.
   This project passes LOOK sea, its GitHub page and the Jolly Roger in
   `src/icon` (made from Sorin's flag image by `tools/icon/make_icon.py`).

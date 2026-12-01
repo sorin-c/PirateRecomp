@@ -299,7 +299,7 @@ index 57154ee..1ad14e5 100644
   * macOS: a CGImageRef the caller releases, a copy, so drawing the next
   * frame does not reach into the one being shown. Linux: the buffer itself
 diff --git a/src/launcher/launcher_theme_gdi.c b/src/launcher/launcher_theme_gdi.c
-index a47688f..42a3ecc 100644
+index a47688f..f8d9ab5 100644
 --- a/src/launcher/launcher_theme_gdi.c
 +++ b/src/launcher/launcher_theme_gdi.c
 @@ -3,7 +3,9 @@
@@ -321,7 +321,7 @@ index a47688f..42a3ecc 100644
 +
 +void theme_set_scale(double scale)
 +{
-+    g_want_scale = scale > 0.5 ? scale : 1.0;
++    g_want_scale = scale > 0.0 ? scale : 1.0;     /* the window's, whatever it is */
 +}
  
  int theme_begin(int width, int height)
@@ -443,10 +443,18 @@ index a47688f..42a3ecc 100644
      SelectObject(g_dc, old);
      DeleteObject(font);
 diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
-index ca1613f..321a343 100644
+index ca1613f..1ab1cf3 100644
 --- a/src/launcher/launcher_win32.c
 +++ b/src/launcher/launcher_win32.c
-@@ -413,6 +413,114 @@ static int key_of(WPARAM vk)
+@@ -13,6 +13,7 @@
+ #include <shobjidl.h>
+ #include <shellapi.h>
+ 
++#include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -413,6 +414,128 @@ static int key_of(WPARAM vk)
      }
  }
  
@@ -456,8 +464,9 @@ index ca1613f..321a343 100644
 + * positions in units. Per monitor: moved to a display at another scale,
 + * the window is resized and redrawn at that scale (WM_DPICHANGED) rather
 + * than stretched by Windows. */
-+static double g_scale = 1.0;
-+static UINT   g_dpi = 96;
++static double   g_scale = 1.0;
++static UINT     g_dpi = 96;
++static HMONITOR g_monitor;
 +
 +#define LAUNCHER_STYLE (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)
 +#ifndef WM_DPICHANGED
@@ -491,11 +500,12 @@ index ca1613f..321a343 100644
 +    }
 +}
 +
-+/* A position in pixels as a unit: the unit the pixel lies in, so a click
-+ * on a control's last painted pixel is still on it. */
++/* A position in pixels as a unit: the unit whose pixels, as the theme
++ * rounds a unit to the nearest pixel, hold this one -- so a click on a
++ * control's first or last painted pixel is on it at any scale. */
 +static int unit(int px)
 +{
-+    return (int)(px / g_scale);
++    return (int)floor((px + 0.5) / g_scale);
 +}
 +
 +/* The window's outer size for a client area of w x h pixels at dpi. */
@@ -541,27 +551,39 @@ index ca1613f..321a343 100644
 +}
 +
 +/* Size the window for dpi on monitor `mon`, its top left at (x, y), or
-+ * where it is when x is CW_USEDEFAULT. */
++ * where it is when x is CW_USEDEFAULT, moved as far as it takes to lie
++ * inside that monitor's work area. */
 +static void apply_scale(HWND h, UINT dpi, HMONITOR mon, int x, int y)
 +{
 +    RECT work = monitor_work(mon);
 +    int ow, oh;
 +
 +    g_dpi = dpi;
++    g_monitor = mon;
 +    g_scale = scale_for(dpi, &work);
 +    theme_set_scale(g_scale);
 +    outer_size((int)(LAUNCHER_WINDOW_W * g_scale + 0.5),
 +               (int)(LAUNCHER_WINDOW_H * g_scale + 0.5), dpi, &ow, &oh);
 +    if (!h)
 +        return;
-+    SetWindowPos(h, NULL, x, y, ow, oh,
-+                 SWP_NOZORDER | SWP_NOACTIVATE | (x == CW_USEDEFAULT ? SWP_NOMOVE : 0));
++    if (x == CW_USEDEFAULT) {
++        RECT at;
++
++        GetWindowRect(h, &at);
++        x = at.left;
++        y = at.top;
++    }
++    if (x + ow > work.right)  x = work.right - ow;
++    if (y + oh > work.bottom) y = work.bottom - oh;
++    if (x < work.left)        x = work.left;
++    if (y < work.top)         y = work.top;
++    SetWindowPos(h, NULL, x, y, ow, oh, SWP_NOZORDER | SWP_NOACTIVATE);
 +}
 +
  static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
  {
      switch (msg) {
-@@ -437,7 +545,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -437,7 +560,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          return 0;
      case WM_LBUTTONDOWN:
          if (!launcher_mouse_button(LMOUSE_LEFT))
@@ -570,7 +592,7 @@ index ca1613f..321a343 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_RBUTTONDOWN:
-@@ -451,7 +559,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -451,7 +574,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          InvalidateRect(h, NULL, FALSE);
          return msg == WM_XBUTTONDOWN ? TRUE : 0;
      case WM_MOUSEMOVE:
@@ -579,7 +601,7 @@ index ca1613f..321a343 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_MOUSEWHEEL: {
-@@ -470,7 +578,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -470,7 +593,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          pt.y = (short)HIWORD(lp);
          ScreenToClient(h, &pt);
          if (rows) {
@@ -588,7 +610,7 @@ index ca1613f..321a343 100644
              InvalidateRect(h, NULL, FALSE);
          }
          return 0;
-@@ -479,8 +587,19 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -479,8 +602,28 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          launcher_tick();
          InvalidateRect(h, NULL, FALSE);
          return 0;
@@ -602,6 +624,15 @@ index ca1613f..321a343 100644
 +        InvalidateRect(h, NULL, FALSE);
 +        return 0;
 +    }
++    case WM_EXITSIZEMOVE: {
++        /* Dragged to another display at the same scale: its work area may
++         * be smaller, so fit to it (a change of scale came as WM_DPICHANGED). */
++        HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
++
++        if (mon != g_monitor)
++            apply_scale(h, g_dpi, mon, CW_USEDEFAULT, 0);
++        return 0;
++    }
      case WM_SIZE:
 -        launcher_resize(LOWORD(lp), HIWORD(lp));
 +        launcher_resize((int)(LOWORD(lp) / g_scale + 0.5),
@@ -609,7 +640,7 @@ index ca1613f..321a343 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_PICKED:
-@@ -503,16 +622,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+@@ -503,16 +646,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
  {
      WNDCLASSA wc;
      MSG msg;
@@ -639,7 +670,7 @@ index ca1613f..321a343 100644
  
      memset(&wc, 0, sizeof wc);
      wc.lpfnWndProc   = wndproc;
-@@ -523,23 +653,29 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+@@ -523,23 +677,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
      if (!RegisterClassA(&wc))
          return 1;
  
@@ -671,20 +702,41 @@ index ca1613f..321a343 100644
 +
 +        if (dpi != g_dpi || mon != MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY))
 +            apply_scale(g_hwnd, dpi, mon, CW_USEDEFAULT, 0);
++        else
++            g_monitor = mon;
 +    }
      if (!theme_begin(LAUNCHER_WINDOW_W, LAUNCHER_WINDOW_H))
          return 1;
  
 diff --git a/tools/release/make_release.py b/tools/release/make_release.py
-index 6371567..479fc47 100644
+index 6371567..6d4dcc0 100644
 --- a/tools/release/make_release.py
 +++ b/tools/release/make_release.py
-@@ -278,15 +278,19 @@ def macos_runtime(rel, sdk, sdl, cache):
+@@ -278,15 +278,38 @@ def macos_runtime(rel, sdk, sdl, cache):
          shutil.copy2(f, rel / folder / f.name)
  
  
 -def macos_icon(dst):
 -    """The toolkit's icon as an .icns, from its PNGs."""
++def png_square_problem(path):
++    """Why `path` cannot be the release's icon, or None: it must be a PNG
++    (signature, then an IHDR chunk with its CRC right), square, at least 16
++    pixels. Checked before anything is replaced."""
++    import zlib
++    try:
++        head = path.read_bytes()[:33]
++    except OSError as e:
++        return f"cannot be read ({e.strerror})"
++    if len(head) < 33 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
++        return "is not a PNG"
++    if int.from_bytes(head[29:33], "big") != zlib.crc32(head[12:29]):
++        return "is damaged (its header does not match its checksum)"
++    w, h = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
++    if w != h or w < 16:
++        return f"is {w}x{h}; it must be square, 16 pixels or more"
++    return None
++
++
 +def macos_icon(dst, title_png=None):
 +    """The toolkit's icon as an .icns, from its PNGs; or the title's, one
 +    PNG (the recipe's icon_png) scaled to each size with sips."""
@@ -704,19 +756,21 @@ index 6371567..479fc47 100644
      run(["iconutil", "-c", "icns", iconset, "-o", dst])
      shutil.rmtree(iconset)
  
-@@ -317,6 +321,11 @@ def main():
+@@ -317,6 +340,13 @@ def main():
      for img in images:
          if img.get("config") and not (project / img["config"]).is_dir():
              sys.exit(f"make_release: {img['config']} (for {img['sha1']}) is not in {project}")
 +    # The title's own icon (a square PNG in its project), checked before
 +    # anything is replaced; the toolkit's when the recipe names none.
 +    icon_png = project / recipe["icon_png"] if recipe.get("icon_png") else None
-+    if icon_png and not icon_png.is_file():
-+        sys.exit(f"make_release: the recipe's icon_png {icon_png} is not there")
++    if icon_png:
++        why = png_square_problem(icon_png)
++        if why:
++            sys.exit(f"make_release: the recipe's icon_png {icon_png} {why}")
      sdk = vulkan_sdk(args.vulkan_sdk) if MACOS else None
      out = Path(args.out).resolve()
      work = Path(args.work).resolve() if args.work else out.parent / "release-work"
-@@ -531,11 +540,12 @@ def main():
+@@ -531,11 +561,12 @@ def main():
          start=start, shortcut=shortcut, userdir=userdir,
          hashes="".join(f"  {i['sha1']}  {i.get('name', '')}\n" for i in images))
      (rel / "README.txt").write_text(readme)
