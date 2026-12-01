@@ -443,10 +443,10 @@ index a47688f..f8d9ab5 100644
      SelectObject(g_dc, old);
      DeleteObject(font);
 diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
-index ca1613f..1ab1cf3 100644
+index ca1613f..bffdbc3 100644
 --- a/src/launcher/launcher_win32.c
 +++ b/src/launcher/launcher_win32.c
-@@ -13,6 +13,7 @@
+@@ -13,12 +13,14 @@
  #include <shobjidl.h>
  #include <shellapi.h>
  
@@ -454,7 +454,14 @@ index ca1613f..1ab1cf3 100644
  #include <stdio.h>
  #include <stdlib.h>
  #include <string.h>
-@@ -413,6 +414,128 @@ static int key_of(WPARAM vk)
+ 
+ #include "launcher.h"
+ #include "launcher_theme.h"
++#include "launcher_theme_buf.h"             /* theme_scale: the one drawing uses */
+ 
+ static HWND g_hwnd;
+ 
+@@ -413,6 +415,132 @@ static int key_of(WPARAM vk)
      }
  }
  
@@ -502,10 +509,14 @@ index ca1613f..1ab1cf3 100644
 +
 +/* A position in pixels as a unit: the unit whose pixels, as the theme
 + * rounds a unit to the nearest pixel, hold this one -- so a click on a
-+ * control's first or last painted pixel is on it at any scale. */
++ * control's first or last painted pixel is on it at any scale. By the
++ * scale the buffer was actually drawn at (the window's pixels over its
++ * whole units), not the one asked for. */
 +static int unit(int px)
 +{
-+    return (int)floor((px + 0.5) / g_scale);
++    double s = theme_scale > 0.0 ? theme_scale : g_scale;
++
++    return (int)floor((px + 0.5) / s);
 +}
 +
 +/* The window's outer size for a client area of w x h pixels at dpi. */
@@ -583,7 +594,7 @@ index ca1613f..1ab1cf3 100644
  static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
  {
      switch (msg) {
-@@ -437,7 +560,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -437,7 +565,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          return 0;
      case WM_LBUTTONDOWN:
          if (!launcher_mouse_button(LMOUSE_LEFT))
@@ -592,7 +603,7 @@ index ca1613f..1ab1cf3 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_RBUTTONDOWN:
-@@ -451,7 +574,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -451,7 +579,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          InvalidateRect(h, NULL, FALSE);
          return msg == WM_XBUTTONDOWN ? TRUE : 0;
      case WM_MOUSEMOVE:
@@ -601,7 +612,7 @@ index ca1613f..1ab1cf3 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_MOUSEWHEEL: {
-@@ -470,7 +593,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -470,7 +598,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          pt.y = (short)HIWORD(lp);
          ScreenToClient(h, &pt);
          if (rows) {
@@ -610,7 +621,7 @@ index ca1613f..1ab1cf3 100644
              InvalidateRect(h, NULL, FALSE);
          }
          return 0;
-@@ -479,8 +602,28 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -479,8 +607,28 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          launcher_tick();
          InvalidateRect(h, NULL, FALSE);
          return 0;
@@ -625,12 +636,12 @@ index ca1613f..1ab1cf3 100644
 +        return 0;
 +    }
 +    case WM_EXITSIZEMOVE: {
-+        /* Dragged to another display at the same scale: its work area may
-+         * be smaller, so fit to it (a change of scale came as WM_DPICHANGED). */
-+        HMONITOR mon = MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST);
-+
-+        if (mon != g_monitor)
-+            apply_scale(h, g_dpi, mon, CW_USEDEFAULT, 0);
++        /* Dragged to another display at the same scale (whose work area may
++         * be smaller), or partly off this one: fit it and put it back inside
++         * the work area, so Play and the footer are never out of reach. A
++         * change of scale came as WM_DPICHANGED. */
++        apply_scale(h, g_dpi, MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST),
++                    CW_USEDEFAULT, 0);
 +        return 0;
 +    }
      case WM_SIZE:
@@ -640,7 +651,7 @@ index ca1613f..1ab1cf3 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_PICKED:
-@@ -503,16 +646,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+@@ -503,16 +651,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
  {
      WNDCLASSA wc;
      MSG msg;
@@ -670,7 +681,7 @@ index ca1613f..1ab1cf3 100644
  
      memset(&wc, 0, sizeof wc);
      wc.lpfnWndProc   = wndproc;
-@@ -523,23 +677,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+@@ -523,23 +682,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
      if (!RegisterClassA(&wc))
          return 1;
  
@@ -697,43 +708,75 @@ index ca1613f..1ab1cf3 100644
          return 1;
 +    if (p_GetDpiForWindow) {
 +        UINT dpi = p_GetDpiForWindow(g_hwnd);
-+        HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
-+        POINT origin = { 0, 0 };
-+
-+        if (dpi != g_dpi || mon != MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY))
-+            apply_scale(g_hwnd, dpi, mon, CW_USEDEFAULT, 0);
-+        else
-+            g_monitor = mon;
++        /* The display it actually opened on decides its size and place. */
++        apply_scale(g_hwnd, dpi, MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST),
++                    CW_USEDEFAULT, 0);
++    } else {
++        /* System DPI only: the size is right, the place may not be. */
++        apply_scale(g_hwnd, g_dpi, MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST),
++                    CW_USEDEFAULT, 0);
 +    }
      if (!theme_begin(LAUNCHER_WINDOW_W, LAUNCHER_WINDOW_H))
          return 1;
  
 diff --git a/tools/release/make_release.py b/tools/release/make_release.py
-index 6371567..6d4dcc0 100644
+index 6371567..537f092 100644
 --- a/tools/release/make_release.py
 +++ b/tools/release/make_release.py
-@@ -278,15 +278,38 @@ def macos_runtime(rel, sdk, sdl, cache):
+@@ -278,15 +278,70 @@ def macos_runtime(rel, sdk, sdl, cache):
          shutil.copy2(f, rel / folder / f.name)
  
  
 -def macos_icon(dst):
 -    """The toolkit's icon as an .icns, from its PNGs."""
 +def png_square_problem(path):
-+    """Why `path` cannot be the release's icon, or None: it must be a PNG
-+    (signature, then an IHDR chunk with its CRC right), square, at least 16
-+    pixels. Checked before anything is replaced."""
++    """Why `path` cannot be the release's icon, or None. It is read through
++    as a PNG decoder reads it: the signature, every chunk's CRC, IHDR first
++    and IEND last, and the IDAT data inflated to exactly the bytes its
++    width, height and pixel format need. Square, 16 pixels or more, not
++    interlaced. Checked before anything is replaced."""
 +    import zlib
 +    try:
-+        head = path.read_bytes()[:33]
++        data = path.read_bytes()
 +    except OSError as e:
 +        return f"cannot be read ({e.strerror})"
-+    if len(head) < 33 or head[:8] != b"\x89PNG\r\n\x1a\n" or head[12:16] != b"IHDR":
++    if data[:8] != b"\x89PNG\r\n\x1a\n":
 +        return "is not a PNG"
-+    if int.from_bytes(head[29:33], "big") != zlib.crc32(head[12:29]):
-+        return "is damaged (its header does not match its checksum)"
-+    w, h = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
++    pos, ihdr, idat, ended = 8, None, [], False
++    while pos + 12 <= len(data):
++        n = int.from_bytes(data[pos:pos + 4], "big")
++        kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + n]
++        if len(body) != n or pos + 12 + n > len(data):
++            return "is cut short"
++        if int.from_bytes(data[pos + 8 + n:pos + 12 + n], "big") != zlib.crc32(kind + body):
++            return f"is damaged (its {kind.decode('latin-1')} chunk fails its checksum)"
++        if ihdr is None and kind != b"IHDR":
++            return "is not a PNG (no IHDR first)"
++        if kind == b"IHDR":
++            ihdr = body
++        elif kind == b"IDAT":
++            idat.append(body)
++        elif kind == b"IEND":
++            ended = True
++            break
++        pos += 12 + n
++    if ihdr is None or len(ihdr) != 13 or not ended or not idat:
++        return "is cut short (no image data, or no end)"
++    w, h = int.from_bytes(ihdr[0:4], "big"), int.from_bytes(ihdr[4:8], "big")
++    depth, colour, interlace = ihdr[8], ihdr[9], ihdr[12]
++    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(colour)
++    if channels is None or interlace not in (0, 1):
++        return "is not a PNG this release can use"
 +    if w != h or w < 16:
 +        return f"is {w}x{h}; it must be square, 16 pixels or more"
++    if interlace:
++        return "is interlaced; save it without interlacing"
++    try:
++        pixels = zlib.decompress(b"".join(idat))
++    except zlib.error as e:
++        return f"is damaged (its image data does not inflate: {e})"
++    if len(pixels) != h * (1 + (w * channels * depth + 7) // 8):
++        return "is damaged (its image data is the wrong size)"
 +    return None
 +
 +
@@ -756,7 +799,7 @@ index 6371567..6d4dcc0 100644
      run(["iconutil", "-c", "icns", iconset, "-o", dst])
      shutil.rmtree(iconset)
  
-@@ -317,6 +340,13 @@ def main():
+@@ -317,6 +372,13 @@ def main():
      for img in images:
          if img.get("config") and not (project / img["config"]).is_dir():
              sys.exit(f"make_release: {img['config']} (for {img['sha1']}) is not in {project}")
@@ -770,7 +813,7 @@ index 6371567..6d4dcc0 100644
      sdk = vulkan_sdk(args.vulkan_sdk) if MACOS else None
      out = Path(args.out).resolve()
      work = Path(args.work).resolve() if args.work else out.parent / "release-work"
-@@ -531,11 +561,12 @@ def main():
+@@ -531,11 +593,12 @@ def main():
          start=start, shortcut=shortcut, userdir=userdir,
          hashes="".join(f"  {i['sha1']}  {i.get('name', '')}\n" for i in images))
      (rel / "README.txt").write_text(readme)
