@@ -1,0 +1,126 @@
+diff --git a/src/launcher/CMakeLists.txt b/src/launcher/CMakeLists.txt
+index 986d1e7..ce93555 100644
+--- a/src/launcher/CMakeLists.txt
++++ b/src/launcher/CMakeLists.txt
+@@ -9,7 +9,8 @@
+ #
+ #     recomp_add_launcher(gladius_launcher $<TARGET_FILE_NAME:gladius_recomp>)
+ #
+-# (add NO_WIDESCREEN for a title where widescreen must not be offered, and
++# (add NO_WIDESCREEN for a title where widescreen must not be offered,
++# NO_SYSLINK for one with no System Link tab, and
+ # LOOK sea / HOME_URL <url> for a title drawn in its own look, and
+ # ICON <file.ico> ICON_RGBA <header.h> for its own icon, and ROWS
+ # <header.h> for its own settings on the Graphics tab; see below. What the one Widescreen switch does for a title that does offer it
+@@ -28,7 +29,7 @@
+ # title's CMakeLists need not ask which host it is on.
+ 
+ function(recomp_add_launcher TARGET GAME_EXE)
+-    cmake_parse_arguments(_launcher "NO_WIDESCREEN" "LOOK;HOME_URL;ICON;ICON_RGBA;ROWS" "" ${ARGN})
++    cmake_parse_arguments(_launcher "NO_WIDESCREEN;NO_SYSLINK" "LOOK;HOME_URL;ICON;ICON_RGBA;ROWS" "" ${ARGN})
+     set(_dir ${CMAKE_CURRENT_FUNCTION_LIST_DIR})
+ 
+     if(WIN32)
+@@ -155,6 +156,12 @@ function(recomp_add_launcher TARGET GAME_EXE)
+     if(_launcher_NO_WIDESCREEN)
+         target_compile_definitions(${TARGET} PRIVATE LAUNCHER_NO_WIDESCREEN=1)
+     endif()
++    # recomp_add_launcher(<target> <exe> NO_SYSLINK): a title whose players
++    # have no use for System Link has no System Link tab. The settings file
++    # keeps whatever syslink lines it has.
++    if(_launcher_NO_SYSLINK)
++        target_compile_definitions(${TARGET} PRIVATE LAUNCHER_NO_SYSLINK=1)
++    endif()
+     # recomp_add_launcher(<target> <exe> LOOK sea HOME_URL <url>): the
+     # title's own look, and its project page, in every build of it -- the
+     # launcher a developer builds as well as a release's, whose release.json
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index fb2e99b..0cdc7e2 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -2341,12 +2341,43 @@ static int first_tab(void)
+     return g_release ? TAB_HOME : TAB_VIDEO;
+ }
+ 
++/* Whether tab i is offered: Home only in a release, System Link not for a
++ * title built with recomp_add_launcher(... NO_SYSLINK). */
++static int tab_shown(int i)
++{
++    if (i < first_tab() || i >= TAB_COUNT)
++        return 0;
++#ifdef LAUNCHER_NO_SYSLINK
++    if (i == TAB_LINK)
++        return 0;
++#endif
++    return 1;
++}
++
++/* The tab `delta` places from tab i, round the shown ones. */
++static Tab tab_step(int i, int delta)
++{
++    int dir = delta < 0 ? -1 : 1, steps = delta < 0 ? -delta : delta;
++
++    while (steps-- > 0)
++        do
++            i = (i + dir + TAB_COUNT) % TAB_COUNT;
++        while (!tab_shown(i));
++    return (Tab)i;
++}
++
+ static ThemeRect tab_rect(int i)
+ {
+     ThemeRect r;
+     r.w = 116;                          /* six tabs in a release, 780 units */
+     r.h = 40;
+-    r.x = 60 + (i - first_tab()) * (r.w + 14);
++    {
++        int slot = 0, j;
++
++        for (j = first_tab(); j < i; j++)
++            slot += tab_shown(j);
++        r.x = 60 + slot * (r.w + 14);
++    }
+     /* Under the sea look's rope, which ends at 89. */
+     r.y = theme_look() == THEME_LOOK_SEA ? 98 : 92;
+     return r;
+@@ -2471,11 +2502,8 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+             g_capturing = 0;
+         return;
+     }
+-    if (tabdelta) {
+-        int n = TAB_COUNT - first_tab();
+-
+-        set_tab((Tab)(first_tab() + (g_tab - first_tab() + tabdelta + n) % n));
+-    }
++    if (tabdelta)
++        set_tab(tab_step(g_tab, tabdelta));
+     if (g_tab == TAB_HOME) {
+         if (dx || dy)
+             home_move(dx + dy);
+@@ -4191,6 +4219,8 @@ static void draw(void)
+     for (i = first_tab(); i < TAB_COUNT; i++) {
+         ThemeRect t = tab_rect(i);
+ 
++        if (!tab_shown(i))
++            continue;
+         theme_text(t, k_tab_names[i], 12, 700,
+                    i == (int)g_tab ? THEME_GREEN : THEME_TEXT_DIM, THEME_CENTRE);
+     }
+@@ -4507,7 +4537,7 @@ void launcher_init(void)
+         int i;
+ 
+         for (i = first_tab(); tab && i < TAB_COUNT; i++)
+-            if (strcmp(tab, k_tab_keys[i]) == 0)
++            if (tab_shown(i) && strcmp(tab, k_tab_keys[i]) == 0)
+                 g_tab = g_tab_from = (Tab)i;
+     }
+     rows_for_tab();
+@@ -4616,6 +4646,8 @@ void launcher_click(int mx, int my)
+     for (i = first_tab(); i < TAB_COUNT; i++) {
+         ThemeRect t = tab_rect(i);
+ 
++        if (!tab_shown(i))
++            continue;
+         if (mx >= t.x && mx < t.x + t.w && my >= t.y && my < t.y + t.h) {
+             set_tab((Tab)i);
+             return;

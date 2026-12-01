@@ -948,3 +948,10 @@ Each one, with the reason it exists:
 - **0086-settings-menu-darker-blue** (`src/d3d/d3d8_menu.cpp`). The F2
   menu's navy a shade darker (panel, cards, buttons, lines, and the dim
   over the game 0.45 -> 0.55), as Sorin asked; brass and text unchanged.
+
+- **0087-launcher-no-syslink-tab** (`src/launcher/CMakeLists.txt`,
+  `launcher.c`). `recomp_add_launcher(... NO_SYSLINK)` leaves the System
+  Link tab out: tabs are laid out, cycled (LB/RB, arrows) and clicked over
+  the shown ones only, and `RECOMP_LAUNCHER_TAB=link` falls back to the
+  first tab. The settings file's `syslink*` lines are kept as they are.
+  Pirates uses it (Sorin asked, 2026-12-01).
