@@ -961,7 +961,8 @@ Each one, with the reason it exists:
   returns 0, with the defaults, when a read fails part-way (`ferror`)
   instead of handing back half the file, and `syslink_remote` (the peer of
   a hand-made `syslink = udp` pair) is read and written back instead of
-  dropped by every save.
+  dropped by every save. It and `syslink_host` hold 255 characters, as
+  the runtime's endpoint does.
   Pirates uses it (Sorin asked, 2026-12-01).
 
 - **0088-anisotropic-filtering-label** (`src/launcher/launcher.c`,

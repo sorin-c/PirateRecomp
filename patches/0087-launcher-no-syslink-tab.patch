@@ -40,14 +40,19 @@ index 1324d50..dd7c3ea 100644
          "#\n"
          "# The UDP port a host listens on, and joins use when the address names\n"
 diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
-index e1729fa..1703c2e 100644
+index e1729fa..d45dce4 100644
 --- a/src/config/recomp_config.h
 +++ b/src/config/recomp_config.h
-@@ -334,6 +334,7 @@ typedef struct RecompSettings {
+@@ -330,10 +330,11 @@ typedef struct RecompSettings {
+ 
+     /* System Link (src/kernel/xbox_net_udp.c). */
+     char syslink[8];            /* "off", "host", "join"; "udp" by hand only */
+-    char syslink_host[128];     /* join: the host's address or name, [:port] */
++    char syslink_host[256];     /* join: the host's address or name, [:port] */
      int  syslink_port;          /* the port a host listens on, and joins use */
      char syslink_code[64];      /* the session's join code; empty for none */
      int  syslink_upnp;          /* host: ask the router to forward the port */
-+    char syslink_remote[128];   /* udp, by hand: the other end's address */
++    char syslink_remote[256];   /* udp, by hand: the other end's address */
  } RecompSettings;
  
  /* The port a System Link host listens on when nobody chooses one. The same
