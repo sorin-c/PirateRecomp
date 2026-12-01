@@ -909,3 +909,23 @@ Each one, with the reason it exists:
   `RECOMP_LAUNCHER_SHOT`). Disabled on macOS (the release is an app
   bundle); Linux releases are .tar.xz, so there it links to the release
   page instead of installing.
+
+- **0085-launcher-title-look-icon-scale** (`src/launcher/CMakeLists.txt`,
+  `launcher.c/.h`, `launcher_sdl.c`, `launcher_win32.c`,
+  `launcher_theme.c/.h`, `launcher_theme_gdi.c`,
+  `tools/release/make_release.py`). One launcher, one look:
+  `recomp_add_launcher(... LOOK sea HOME_URL <url>)` gives a launcher built
+  beside the game (a developer's build, "Play latest") the release's sea
+  look, so its settings tabs look like the first-run build screens instead
+  of the toolkit's green dashboard. Without release.json it has no Home tab
+  and no builder log, so its footer reads "Dev build" and shows only the
+  GitHub link. `ICON <file.ico> ICON_RGBA <header.h>` give the launcher the
+  title's own icon (Windows resource id 1; SDL window icon); the recipe's
+  `icon_png` becomes the release's icon.png. The row arrows and the dim
+  green follow the look (brass at sea). On Windows the launcher now follows
+  the display's scaling: the window and text are 900x862 units times the
+  DPI scale (times `LAUNCHER_ZOOM`, 1.0), shrunk only to fit the work area;
+  before, it was drawn at 100% whatever Windows said, so it was small on a
+  4K screen at 150%. The About panel is a little taller so its note fits.
+  This project passes LOOK sea, its GitHub page and the Jolly Roger in
+  `src/icon` (drawn by `tools/icon/make_icon.py`).
