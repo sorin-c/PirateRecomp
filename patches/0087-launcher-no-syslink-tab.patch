@@ -1,3 +1,38 @@
+diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
+index 1324d50..36722be 100644
+--- a/src/config/recomp_config.c
++++ b/src/config/recomp_config.c
+@@ -774,6 +774,16 @@ int recomp_settings_read(const char *path, RecompSettings *s)
+     memcpy(saved, g_entries, sizeof saved);
+     g_entry_count = 0;
+     parse(f);
++    /* A read that stopped on an error is not the file: say so rather than
++     * hand back half of it, which a save would then write over the rest. */
++    if (ferror(f)) {
++        fclose(f);
++        memcpy(g_entries, saved, sizeof saved);
++        g_entry_count = saved_count;
++        g_loaded = saved_loaded;
++        recomp_settings_defaults(s);
++        return 0;
++    }
+     fclose(f);
+ 
+     {
+diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
+index e1729fa..91a8fd4 100644
+--- a/src/config/recomp_config.h
++++ b/src/config/recomp_config.h
+@@ -376,7 +376,8 @@ void recomp_settings_set_title_dir(const char *dir);
+ 
+ /* Read the file at `path` into `s`, starting from the defaults. Absent
+  * keys keep their default, so an older file gains new settings rather
+- * than losing them. Returns 0 if the file could not be read at all. */
++ * than losing them. Returns 0 if the file could not be opened, or a read
++ * of it failed part-way; `s` then holds the defaults. */
+ int  recomp_settings_read(const char *path, RecompSettings *s);
+ 
+ /* Write `s` to `path`, comments and all, creating the directories above
 diff --git a/src/launcher/CMakeLists.txt b/src/launcher/CMakeLists.txt
 index 986d1e7..ce93555 100644
 --- a/src/launcher/CMakeLists.txt
@@ -35,18 +70,20 @@ index 986d1e7..ce93555 100644
      # title's own look, and its project page, in every build of it -- the
      # launcher a developer builds as well as a release's, whose release.json
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index fb2e99b..6d6b609 100644
+index fb2e99b..6555b37 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
-@@ -2106,11 +2106,31 @@ static int settings_save(void)
+@@ -2104,13 +2104,36 @@ static int settings_save(void)
+      * launcher was open), not what it held when the launcher started. */
+     {
          char ini[1024];
-         RecompSettings now;
+-        RecompSettings now;
++        RecompSettings now = {0};          /* filled by the reader whenever `have` */
++        int have = recomp_settings_path(g_title_id, ini, sizeof ini);
++        int got = have && recomp_settings_read(ini, &now);
  
 -        if (recomp_settings_path(g_title_id, ini, sizeof ini) &&
 -            recomp_settings_read(ini, &now)) {
-+        int have = recomp_settings_path(g_title_id, ini, sizeof ini);
-+        int got = have && recomp_settings_read(ini, &now);
-+
 +        if (got) {
              g_settings.hdr_brightness = now.hdr_brightness;
              g_settings.hdr_peak = now.hdr_peak;
@@ -55,13 +92,17 @@ index fb2e99b..6d6b609 100644
 +        /* No tab offers System Link, so its lines are the file's own, as
 +         * they are now -- whatever the F2 menu or a hand edit put there
 +         * while the launcher was open -- or the defaults (which a failed
-+         * read leaves in `now`) if the file has gone. A file that is there
-+         * and cannot be read is not written over with stale ones. */
-+        if (have) {
++         * read leaves in `now`) if the file has gone. Any other failure --
++         * a file there that cannot be read, or read to the end -- is no
++         * save at all, never stale or default lines written over it. */
++        if (have && !got) {
 +            struct stat st;
 +
-+            if (!got && stat(ini, &st) == 0)
++            errno = 0;
++            if (stat(ini, &st) == 0 || errno != ENOENT)
 +                return 0;
++        }
++        if (have) {
 +            memcpy(g_settings.syslink, now.syslink, sizeof now.syslink);
 +            memcpy(g_settings.syslink_host, now.syslink_host, sizeof now.syslink_host);
 +            g_settings.syslink_port = now.syslink_port;
@@ -72,7 +113,7 @@ index fb2e99b..6d6b609 100644
      }
      if (g_hdr_nits_edited)
          g_settings.hdr_brightness = k_hdr_nits[g_hdr_nits_index];
-@@ -2141,10 +2161,12 @@ static int settings_save(void)
+@@ -2141,10 +2164,12 @@ static int settings_save(void)
      }
      if (g_res_index != g_res_loaded)
          g_settings.resolution = recomp_resolution_choices[g_res_index];
@@ -85,7 +126,7 @@ index fb2e99b..6d6b609 100644
  
      if (!recomp_settings_path(g_title_id, path, sizeof path))
          return 0;
-@@ -2341,12 +2363,43 @@ static int first_tab(void)
+@@ -2341,12 +2366,43 @@ static int first_tab(void)
      return g_release ? TAB_HOME : TAB_VIDEO;
  }
  
@@ -130,7 +171,7 @@ index fb2e99b..6d6b609 100644
      /* Under the sea look's rope, which ends at 89. */
      r.y = theme_look() == THEME_LOOK_SEA ? 98 : 92;
      return r;
-@@ -2471,11 +2524,8 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+@@ -2471,11 +2527,8 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
              g_capturing = 0;
          return;
      }
@@ -144,7 +185,7 @@ index fb2e99b..6d6b609 100644
      if (g_tab == TAB_HOME) {
          if (dx || dy)
              home_move(dx + dy);
-@@ -4191,6 +4241,8 @@ static void draw(void)
+@@ -4191,6 +4244,8 @@ static void draw(void)
      for (i = first_tab(); i < TAB_COUNT; i++) {
          ThemeRect t = tab_rect(i);
  
@@ -153,7 +194,7 @@ index fb2e99b..6d6b609 100644
          theme_text(t, k_tab_names[i], 12, 700,
                     i == (int)g_tab ? THEME_GREEN : THEME_TEXT_DIM, THEME_CENTRE);
      }
-@@ -4507,7 +4559,7 @@ void launcher_init(void)
+@@ -4507,7 +4562,7 @@ void launcher_init(void)
          int i;
  
          for (i = first_tab(); tab && i < TAB_COUNT; i++)
@@ -162,7 +203,7 @@ index fb2e99b..6d6b609 100644
                  g_tab = g_tab_from = (Tab)i;
      }
      rows_for_tab();
-@@ -4616,6 +4668,8 @@ void launcher_click(int mx, int my)
+@@ -4616,6 +4671,8 @@ void launcher_click(int mx, int my)
      for (i = first_tab(); i < TAB_COUNT; i++) {
          ThemeRect t = tab_rect(i);
  
