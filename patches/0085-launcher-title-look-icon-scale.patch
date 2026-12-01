@@ -1,8 +1,25 @@
+diff --git a/src/config/CMakeLists.txt b/src/config/CMakeLists.txt
+index 2e5c526..02e6c8a 100644
+--- a/src/config/CMakeLists.txt
++++ b/src/config/CMakeLists.txt
+@@ -9,9 +9,10 @@ add_library(xbox_config STATIC
+ 
+ target_include_directories(xbox_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+ 
+-# EnumDisplaySettingsW: the display's size, for resolution = native.
++# EnumDisplaySettingsW: the display's size, for resolution = native (user32).
++# The settings temp file's owner-only access list (advapi32).
+ if(WIN32)
+-    target_link_libraries(xbox_config PUBLIC user32)
++    target_link_libraries(xbox_config PUBLIC user32 advapi32)
+ endif()
+ 
+ if(MSVC)
 diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
-index ecc7a68..8b8c31d 100644
+index ecc7a68..1324d50 100644
 --- a/src/config/recomp_config.c
 +++ b/src/config/recomp_config.c
-@@ -27,10 +27,200 @@
+@@ -27,10 +27,214 @@
  
  #if defined(_WIN32)
  #include <windows.h>     /* GetModuleFileNameA: the title's settings file */
@@ -152,48 +169,62 @@ index ecc7a68..8b8c31d 100644
 +    return NULL;
 +}
 +
++#if defined(_WIN32)
++/* 1 if the file at p is there and holds at least one byte. */
++static int has_bytes(const char *p)
++{
++    WIN32_FILE_ATTRIBUTE_DATA d;
++
++    return GetFileAttributesExA(p, GetFileExInfoStandard, &d) &&
++           (d.nFileSizeHigh || d.nFileSizeLow);
++}
++#endif
++
 +/* tmp, written and closed, put in place of path. On Windows an existing
 + * file is replaced with ReplaceFile, which gives the new text the old
 + * file's access rights (a pirates.ini locked down further than its folder
-+ * stays so) and attributes, and fails rather than drop them. Its old text
-+ * goes to a backup beside it first, which is put back if Windows takes the
-+ * old file away and then cannot move the new one in, and kept if even that
-+ * fails; nothing is ever left with no copy of the settings. A file that is
-+ * not there yet is moved into place, never over one that appeared since.
-+ * tmp is still there, under its own name, whenever this returns 0. */
++ * stays so) and attributes, and fails rather than drop them. The old text
++ * goes to a backup beside it, under a name this save made new and keeps
++ * (ReplaceFile writes over that empty file), so no other save can use it.
++ * If Windows moved the old file aside and could not move the new one in,
++ * the backup goes back in place; if even that cannot be done, it stays,
++ * and its name is printed. A file that is not there yet is moved into
++ * place, never over one that appeared since. tmp is still there, under its
++ * own name, whenever this returns 0. */
 +static int replace_with_tmp(const char *tmp, const char *path)
 +{
 +#if defined(_WIN32)
 +    char bak[MAX_PATH * 2];
 +    FILE *b;
-+    int ok;
++    DWORD e;
 +
 +    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
-+        DWORD e;
-+
 +        if (MoveFileExA(tmp, path, MOVEFILE_WRITE_THROUGH))
 +            return 1;
 +        e = GetLastError();
 +        if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS)
 +            return 0;
 +    }
-+    /* A free name for the backup: made new, then given up just before
-+     * ReplaceFile wants it. */
 +    if (!(b = open_sibling_tmp(path, bak, sizeof bak)))
 +        return 0;
 +    fclose(b);
-+    DeleteFileA(bak);
-+    ok = ReplaceFileA(path, tmp, bak, 0, NULL, NULL) != 0;
-+    if (GetFileAttributesA(bak) == INVALID_FILE_ATTRIBUTES)
-+        return ok;
-+    if (GetFileAttributesA(path) != INVALID_FILE_ATTRIBUTES) {
-+        DeleteFileA(bak);               /* path holds the new or the old text */
-+        return ok;
++    if (ReplaceFileA(path, tmp, bak, 0, NULL, NULL)) {
++        DeleteFileA(bak);               /* ours: the old text, now replaced */
++        return 1;
 +    }
-+    /* The old file was moved aside and the new one never arrived
-+     * (ERROR_UNABLE_TO_MOVE_REPLACEMENT_2): put the old one back. If even
-+     * that fails, bak stays, so the old text is not thrown away. */
-+    MoveFileExA(bak, path, MOVEFILE_WRITE_THROUGH);
++    e = GetLastError();
++    if (e == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 ||
++        (e != ERROR_UNABLE_TO_REMOVE_REPLACED &&
++         e != ERROR_UNABLE_TO_MOVE_REPLACEMENT && has_bytes(bak))) {
++        /* The old file is under bak now. Back in place, but never over a
++         * file another writer put there since. */
++        if (!MoveFileExA(bak, path, MOVEFILE_WRITE_THROUGH))
++            fprintf(stderr, "settings: could not put back %s; the previous "
++                            "settings are in %s\n", path, bak);
++        return 0;
++    }
++    /* Both files kept their names: bak is still the empty file made above. */
++    DeleteFileA(bak);
 +    return 0;
 +#else
 +    return rename(tmp, path) == 0;
@@ -203,7 +234,7 @@ index ecc7a68..8b8c31d 100644
  /* A title's own settings file, beside its executables.
   *
   * RECOMP_TITLE_SETTINGS_FILE (a file name, from the title's CMakeLists)
-@@ -680,11 +870,83 @@ static void make_parents(const char *path)
+@@ -680,11 +884,83 @@ static void make_parents(const char *path)
  /* The one place the file's text is written: the runtime's first-run
   * default and the launcher's save are the same function, so the comments
   * a player reads cannot drift from the keys the runtime looks for. */
@@ -288,7 +319,7 @@ index ecc7a68..8b8c31d 100644
  
      if (!path)
          return 0;
-@@ -722,14 +984,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -722,14 +998,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
                  if (strcmp(g_entries[k].key, recomp_title_settings[i].key) == 0)
                      v = g_entries[k].value;
              snprintf(title_vals[i], MAX_VALUE, "%s", v ? v : recomp_title_settings[i].def);
@@ -310,7 +341,7 @@ index ecc7a68..8b8c31d 100644
      if (!f)
          return 0;
  
-@@ -927,7 +1195,16 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -927,7 +1209,16 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
      }
  #endif
  
@@ -328,7 +359,7 @@ index ecc7a68..8b8c31d 100644
      return 1;
  }
  
-@@ -1086,22 +1363,16 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+@@ -1086,22 +1377,16 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
   * (a full disk, say, leaves the old file whole). Returns 1 when replaced. */
  static int write_replace(const char *path, const char *data, size_t n)
  {
