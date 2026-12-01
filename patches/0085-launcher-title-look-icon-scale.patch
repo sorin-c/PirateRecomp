@@ -1,9 +1,14 @@
 diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
-index ecc7a68..9f7c3d5 100644
+index ecc7a68..6a0e3d6 100644
 --- a/src/config/recomp_config.c
 +++ b/src/config/recomp_config.c
-@@ -29,8 +29,74 @@
+@@ -27,10 +27,94 @@
+ 
+ #if defined(_WIN32)
  #include <windows.h>     /* GetModuleFileNameA: the title's settings file */
++#include <io.h>          /* _open_osfhandle: a stream on a CREATE_NEW handle */
++#include <fcntl.h>
++#include <stdint.h>
  #else
  #include <unistd.h>      /* readlink: the same, on Linux */
 +#include <fcntl.h>       /* open: a new temp file, at the old file's mode */
@@ -11,12 +16,14 @@ index ecc7a68..9f7c3d5 100644
  #endif
  
 +/* A file to write `path`'s new text into before it replaces `path`: in the
-+ * same folder (so the move is a rename), with a short name of its own for
-+ * this process and this write, so two writers (the launcher and the game's
-+ * F2 menu, or two launchers) never share one and a long path does not grow
-+ * past what Windows takes. Created new, never reusing a file; off Windows
-+ * with the permissions the file it replaces has (0600 stays 0600), else
-+ * the owner's only. NULL when it cannot be made. */
++ * same folder (so the move is a rename), created new by this call -- never
++ * one that was there -- so two writers (the launcher and the game's F2
++ * menu, or two launchers) never share one. Its name, "~xxxx.tmp", is no
++ * longer than "pirates.ini", so a path Windows takes for the file it takes
++ * for this one too. Off Windows it has the permissions of the file it
++ * replaces (0600 stays 0600), else the owner's only. Returns the open
++ * stream, with its name in tmp, or NULL with tmp empty and nothing left
++ * behind. */
 +static FILE *open_sibling_tmp(const char *path, char *tmp, size_t n)
 +{
 +    static unsigned serial;
@@ -26,6 +33,8 @@ index ecc7a68..9f7c3d5 100644
 +    unsigned long pid = (unsigned long)GetCurrentProcessId();
 +#else
 +    unsigned long pid = (unsigned long)getpid();
++    struct stat st;
++    mode_t mode = stat(path, &st) == 0 ? (st.st_mode & 0777) : 0600;
 +#endif
 +    size_t dir_len;
 +    int tries;
@@ -35,49 +44,60 @@ index ecc7a68..9f7c3d5 100644
 +        slash = back;
 +#endif
 +    dir_len = slash ? (size_t)(slash - path) + 1 : 0;
-+    for (tries = 0; tries < 16; tries++) {
-+        int len = snprintf(tmp, n, "%.*s~rc%lu-%u.tmp", (int)dir_len, path, pid, serial++);
-+#if !defined(_WIN32)
-+        struct stat st;
-+        mode_t mode = stat(path, &st) == 0 ? (st.st_mode & 0777) : 0600;
-+        int fd;
-+#endif
++    for (tries = 0; tries < 64; tries++) {
++        unsigned tag = (unsigned)((pid * 2654435761UL + serial++) & 0xFFFF);
++        int len = snprintf(tmp, n, "%.*s~%04x.tmp", (int)dir_len, path, tag);
++        FILE *f = NULL;
 +
 +        if (len <= 0 || (size_t)len >= n)
-+            return NULL;
++            break;
 +#if defined(_WIN32)
 +        {
 +            HANDLE h = CreateFileA(tmp, GENERIC_WRITE, 0, NULL, CREATE_NEW,
 +                                   FILE_ATTRIBUTE_NORMAL, NULL);
-+            if (h != INVALID_HANDLE_VALUE) {
-+                CloseHandle(h);         /* made by us, empty: now written */
-+                return fopen(tmp, "wb");
++            int fd;
++
++            if (h == INVALID_HANDLE_VALUE) {
++                if (GetLastError() == ERROR_FILE_EXISTS)
++                    continue;
++                break;
 +            }
-+            if (GetLastError() != ERROR_FILE_EXISTS)
-+                return NULL;
++            /* The stream writes to the very file CREATE_NEW made. */
++            fd = _open_osfhandle((intptr_t)h, _O_WRONLY | _O_BINARY);
++            if (fd < 0) {
++                CloseHandle(h);
++            } else if (!(f = _fdopen(fd, "wb"))) {
++                _close(fd);
++            }
 +        }
 +#else
-+        fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, mode);
-+        if (fd >= 0) {
-+            FILE *f;
++        {
++            int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, mode);
 +
-+            fchmod(fd, mode);           /* past the umask */
-+            f = fdopen(fd, "wb");
-+            if (!f)
++            if (fd < 0) {
++                if (errno == EEXIST)
++                    continue;
++                break;
++            }
++            /* Past the umask; a file that cannot have them is not used. */
++            if (fchmod(fd, mode) != 0 || !(f = fdopen(fd, "wb")))
 +                close(fd);
-+            return f;
 +        }
-+        if (errno != EEXIST)
-+            return NULL;
 +#endif
++        if (f)
++            return f;
++        remove(tmp);                    /* ours, made just now */
++        break;
 +    }
++    if (n)
++        tmp[0] = '\0';
 +    return NULL;
 +}
 +
  /* A title's own settings file, beside its executables.
   *
   * RECOMP_TITLE_SETTINGS_FILE (a file name, from the title's CMakeLists)
-@@ -680,11 +746,83 @@ static void make_parents(const char *path)
+@@ -680,11 +764,83 @@ static void make_parents(const char *path)
  /* The one place the file's text is written: the runtime's first-run
   * default and the launcher's save are the same function, so the comments
   * a player reads cannot drift from the keys the runtime looks for. */
@@ -162,7 +182,7 @@ index ecc7a68..9f7c3d5 100644
  
      if (!path)
          return 0;
-@@ -722,16 +860,25 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -722,14 +878,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
                  if (strcmp(g_entries[k].key, recomp_title_settings[i].key) == 0)
                      v = g_entries[k].value;
              snprintf(title_vals[i], MAX_VALUE, "%s", v ? v : recomp_title_settings[i].def);
@@ -180,17 +200,11 @@ index ecc7a68..9f7c3d5 100644
 +     * there: a full disk or a crash leaves the old file whole. */
      make_parents(path);
 -    f = fopen(path, "wb");
--    if (!f)
 +    f = open_sibling_tmp(path, tmp, sizeof tmp);
-+    if (!f) {
-+        if (tmp[0])
-+            remove(tmp);
+     if (!f)
          return 0;
-+    }
  
-     /* An override is written as a line, auto as the same line commented
-      * out. Not as the word alone: a build from before "auto" would read it
-@@ -927,7 +1074,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -927,7 +1089,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
      }
  #endif
  
@@ -212,7 +226,7 @@ index ecc7a68..9f7c3d5 100644
      return 1;
  }
  
-@@ -1086,14 +1246,16 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+@@ -1086,13 +1261,11 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
   * (a full disk, say, leaves the old file whole). Returns 1 when replaced. */
  static int write_replace(const char *path, const char *data, size_t n)
  {
@@ -224,15 +238,10 @@ index ecc7a68..9f7c3d5 100644
 -    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
 -        return 0;
 -    if (!(f = fopen(tmp, "wb")))
-+    tmp[0] = '\0';
-+    if (!(f = open_sibling_tmp(path, tmp, sizeof tmp))) {
-+        if (tmp[0])
-+            remove(tmp);
++    if (!(f = open_sibling_tmp(path, tmp, sizeof tmp)))
          return 0;
-+    }
      ok = fwrite(data, 1, n, f) == n;
      ok = fflush(f) == 0 && ok;
-     ok = fclose(f) == 0 && ok;
 diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
 index 41a1fae..e1729fa 100644
 --- a/src/config/recomp_config.h
