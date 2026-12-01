@@ -1,0 +1,248 @@
+diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
+index 1324d50..dd7c3ea 100644
+--- a/src/config/recomp_config.c
++++ b/src/config/recomp_config.c
+@@ -774,6 +774,16 @@ int recomp_settings_read(const char *path, RecompSettings *s)
+     memcpy(saved, g_entries, sizeof saved);
+     g_entry_count = 0;
+     parse(f);
++    /* A read that stopped on an error is not the file: say so rather than
++     * hand back half of it, which a save would then write over the rest. */
++    if (ferror(f)) {
++        fclose(f);
++        memcpy(g_entries, saved, sizeof saved);
++        g_entry_count = saved_count;
++        g_loaded = saved_loaded;
++        recomp_settings_defaults(s);
++        return 0;
++    }
+     fclose(f);
+ 
+     {
+@@ -854,6 +864,8 @@ int recomp_settings_read(const char *path, RecompSettings *s)
+             snprintf(s->syslink_code, sizeof s->syslink_code, "%s", v);
+         if ((v = from_table("syslink_upnp")) != NULL)
+             s->syslink_upnp = !off_word(v);
++        if ((v = from_table("syslink_remote")) != NULL)
++            snprintf(s->syslink_remote, sizeof s->syslink_remote, "%s", v);
+     }
+ 
+     memcpy(g_entries, saved, sizeof saved);
+@@ -1179,6 +1191,10 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+         fprintf(f, "syslink_host = %s\n", s->syslink_host);
+     else
+         fprintf(f, "# syslink_host =\n");
++    /* Set by hand with syslink = udp, never by the launcher: kept as it
++     * is, and not offered where nobody set it. */
++    if (s->syslink_remote[0])
++        fprintf(f, "syslink_remote = %s\n", s->syslink_remote);
+     fprintf(f,
+         "#\n"
+         "# The UDP port a host listens on, and joins use when the address names\n"
+diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
+index e1729fa..d45dce4 100644
+--- a/src/config/recomp_config.h
++++ b/src/config/recomp_config.h
+@@ -330,10 +330,11 @@ typedef struct RecompSettings {
+ 
+     /* System Link (src/kernel/xbox_net_udp.c). */
+     char syslink[8];            /* "off", "host", "join"; "udp" by hand only */
+-    char syslink_host[128];     /* join: the host's address or name, [:port] */
++    char syslink_host[256];     /* join: the host's address or name, [:port] */
+     int  syslink_port;          /* the port a host listens on, and joins use */
+     char syslink_code[64];      /* the session's join code; empty for none */
+     int  syslink_upnp;          /* host: ask the router to forward the port */
++    char syslink_remote[256];   /* udp, by hand: the other end's address */
+ } RecompSettings;
+ 
+ /* The port a System Link host listens on when nobody chooses one. The same
+@@ -376,7 +377,8 @@ void recomp_settings_set_title_dir(const char *dir);
+ 
+ /* Read the file at `path` into `s`, starting from the defaults. Absent
+  * keys keep their default, so an older file gains new settings rather
+- * than losing them. Returns 0 if the file could not be read at all. */
++ * than losing them. Returns 0 if the file could not be opened, or a read
++ * of it failed part-way; `s` then holds the defaults. */
+ int  recomp_settings_read(const char *path, RecompSettings *s);
+ 
+ /* Write `s` to `path`, comments and all, creating the directories above
+diff --git a/src/launcher/CMakeLists.txt b/src/launcher/CMakeLists.txt
+index 986d1e7..ce93555 100644
+--- a/src/launcher/CMakeLists.txt
++++ b/src/launcher/CMakeLists.txt
+@@ -9,7 +9,8 @@
+ #
+ #     recomp_add_launcher(gladius_launcher $<TARGET_FILE_NAME:gladius_recomp>)
+ #
+-# (add NO_WIDESCREEN for a title where widescreen must not be offered, and
++# (add NO_WIDESCREEN for a title where widescreen must not be offered,
++# NO_SYSLINK for one with no System Link tab, and
+ # LOOK sea / HOME_URL <url> for a title drawn in its own look, and
+ # ICON <file.ico> ICON_RGBA <header.h> for its own icon, and ROWS
+ # <header.h> for its own settings on the Graphics tab; see below. What the one Widescreen switch does for a title that does offer it
+@@ -28,7 +29,7 @@
+ # title's CMakeLists need not ask which host it is on.
+ 
+ function(recomp_add_launcher TARGET GAME_EXE)
+-    cmake_parse_arguments(_launcher "NO_WIDESCREEN" "LOOK;HOME_URL;ICON;ICON_RGBA;ROWS" "" ${ARGN})
++    cmake_parse_arguments(_launcher "NO_WIDESCREEN;NO_SYSLINK" "LOOK;HOME_URL;ICON;ICON_RGBA;ROWS" "" ${ARGN})
+     set(_dir ${CMAKE_CURRENT_FUNCTION_LIST_DIR})
+ 
+     if(WIN32)
+@@ -155,6 +156,12 @@ function(recomp_add_launcher TARGET GAME_EXE)
+     if(_launcher_NO_WIDESCREEN)
+         target_compile_definitions(${TARGET} PRIVATE LAUNCHER_NO_WIDESCREEN=1)
+     endif()
++    # recomp_add_launcher(<target> <exe> NO_SYSLINK): a title whose players
++    # have no use for System Link has no System Link tab. The settings file
++    # keeps whatever syslink lines it has.
++    if(_launcher_NO_SYSLINK)
++        target_compile_definitions(${TARGET} PRIVATE LAUNCHER_NO_SYSLINK=1)
++    endif()
+     # recomp_add_launcher(<target> <exe> LOOK sea HOME_URL <url>): the
+     # title's own look, and its project page, in every build of it -- the
+     # launcher a developer builds as well as a release's, whose release.json
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index fb2e99b..5229aa6 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -2104,13 +2104,37 @@ static int settings_save(void)
+      * launcher was open), not what it held when the launcher started. */
+     {
+         char ini[1024];
+-        RecompSettings now;
++        RecompSettings now = {0};          /* filled by the reader whenever `have` */
++        int have = recomp_settings_path(g_title_id, ini, sizeof ini);
++        int got = have && recomp_settings_read(ini, &now);
+ 
+-        if (recomp_settings_path(g_title_id, ini, sizeof ini) &&
+-            recomp_settings_read(ini, &now)) {
++        if (got) {
+             g_settings.hdr_brightness = now.hdr_brightness;
+             g_settings.hdr_peak = now.hdr_peak;
+         }
++#ifdef LAUNCHER_NO_SYSLINK
++        /* No tab offers System Link, so its lines are the file's own, as
++         * they are now -- whatever the F2 menu or a hand edit put there
++         * while the launcher was open -- or the defaults (which a failed
++         * read leaves in `now`) if the file has gone. Any other failure --
++         * a file there that cannot be read, or read to the end -- is no
++         * save at all, never stale or default lines written over it. */
++        if (have && !got) {
++            struct stat st;
++
++            errno = 0;
++            if (stat(ini, &st) == 0 || errno != ENOENT)
++                return 0;
++        }
++        if (have) {
++            memcpy(g_settings.syslink, now.syslink, sizeof now.syslink);
++            memcpy(g_settings.syslink_host, now.syslink_host, sizeof now.syslink_host);
++            g_settings.syslink_port = now.syslink_port;
++            memcpy(g_settings.syslink_code, now.syslink_code, sizeof now.syslink_code);
++            g_settings.syslink_upnp = now.syslink_upnp;
++            memcpy(g_settings.syslink_remote, now.syslink_remote, sizeof now.syslink_remote);
++        }
++#endif
+     }
+     if (g_hdr_nits_edited)
+         g_settings.hdr_brightness = k_hdr_nits[g_hdr_nits_index];
+@@ -2141,10 +2165,12 @@ static int settings_save(void)
+     }
+     if (g_res_index != g_res_loaded)
+         g_settings.resolution = recomp_resolution_choices[g_res_index];
++#ifndef LAUNCHER_NO_SYSLINK
+     if (g_link_mode != LINK_BY_HAND)
+         snprintf(g_settings.syslink, sizeof g_settings.syslink, "%s",
+                  k_link_modes[g_link_mode]);
+     g_settings.syslink_port = link_port();
++#endif
+ 
+     if (!recomp_settings_path(g_title_id, path, sizeof path))
+         return 0;
+@@ -2341,12 +2367,43 @@ static int first_tab(void)
+     return g_release ? TAB_HOME : TAB_VIDEO;
+ }
+ 
++/* Whether tab i is offered: Home only in a release, System Link not for a
++ * title built with recomp_add_launcher(... NO_SYSLINK). */
++static int tab_shown(int i)
++{
++    if (i < first_tab() || i >= TAB_COUNT)
++        return 0;
++#ifdef LAUNCHER_NO_SYSLINK
++    if (i == TAB_LINK)
++        return 0;
++#endif
++    return 1;
++}
++
++/* The tab `delta` places from tab i, round the shown ones. */
++static Tab tab_step(int i, int delta)
++{
++    int dir = delta < 0 ? -1 : 1, steps = delta < 0 ? -delta : delta;
++
++    while (steps-- > 0)
++        do
++            i = (i + dir + TAB_COUNT) % TAB_COUNT;
++        while (!tab_shown(i));
++    return (Tab)i;
++}
++
+ static ThemeRect tab_rect(int i)
+ {
+     ThemeRect r;
+     r.w = 116;                          /* six tabs in a release, 780 units */
+     r.h = 40;
+-    r.x = 60 + (i - first_tab()) * (r.w + 14);
++    {
++        int slot = 0, j;
++
++        for (j = first_tab(); j < i; j++)
++            slot += tab_shown(j);
++        r.x = 60 + slot * (r.w + 14);
++    }
+     /* Under the sea look's rope, which ends at 89. */
+     r.y = theme_look() == THEME_LOOK_SEA ? 98 : 92;
+     return r;
+@@ -2471,11 +2528,8 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+             g_capturing = 0;
+         return;
+     }
+-    if (tabdelta) {
+-        int n = TAB_COUNT - first_tab();
+-
+-        set_tab((Tab)(first_tab() + (g_tab - first_tab() + tabdelta + n) % n));
+-    }
++    if (tabdelta)
++        set_tab(tab_step(g_tab, tabdelta));
+     if (g_tab == TAB_HOME) {
+         if (dx || dy)
+             home_move(dx + dy);
+@@ -4191,6 +4245,8 @@ static void draw(void)
+     for (i = first_tab(); i < TAB_COUNT; i++) {
+         ThemeRect t = tab_rect(i);
+ 
++        if (!tab_shown(i))
++            continue;
+         theme_text(t, k_tab_names[i], 12, 700,
+                    i == (int)g_tab ? THEME_GREEN : THEME_TEXT_DIM, THEME_CENTRE);
+     }
+@@ -4507,7 +4563,7 @@ void launcher_init(void)
+         int i;
+ 
+         for (i = first_tab(); tab && i < TAB_COUNT; i++)
+-            if (strcmp(tab, k_tab_keys[i]) == 0)
++            if (tab_shown(i) && strcmp(tab, k_tab_keys[i]) == 0)
+                 g_tab = g_tab_from = (Tab)i;
+     }
+     rows_for_tab();
+@@ -4616,6 +4672,8 @@ void launcher_click(int mx, int my)
+     for (i = first_tab(); i < TAB_COUNT; i++) {
+         ThemeRect t = tab_rect(i);
+ 
++        if (!tab_shown(i))
++            continue;
+         if (mx >= t.x && mx < t.x + t.w && my >= t.y && my < t.y + t.h) {
+             set_tab((Tab)i);
+             return;

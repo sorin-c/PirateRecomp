@@ -948,3 +948,25 @@ Each one, with the reason it exists:
 - **0086-settings-menu-darker-blue** (`src/d3d/d3d8_menu.cpp`). The F2
   menu's navy a shade darker (panel, cards, buttons, lines, and the dim
   over the game 0.45 -> 0.55), as Sorin asked; brass and text unchanged.
+
+- **0087-launcher-no-syslink-tab** (`src/launcher/CMakeLists.txt`,
+  `launcher.c`, `src/config/recomp_config.c`). `recomp_add_launcher(... NO_SYSLINK)` leaves the System
+  Link tab out: tabs are laid out, cycled (LB/RB, Tab/Shift+Tab) and
+  clicked over the shown ones only, and `RECOMP_LAUNCHER_TAB=link` falls
+  back to the first tab. A save copies the `syslink*` values from the file
+  as it is at that moment (what F2 or a hand edit put there while the
+  launcher was open), rather than from when the launcher started; the
+  defaults if the file has been deleted (ENOENT), and no save at all (the
+  launcher's save error) on any other failure. `recomp_settings_read` now
+  returns 0, with the defaults, when a read fails part-way (`ferror`)
+  instead of handing back half the file, and `syslink_remote` (the peer of
+  a hand-made `syslink = udp` pair) is read and written back instead of
+  dropped by every save. It and `syslink_host` hold 255 characters, as
+  the runtime's endpoint does.
+  Pirates uses it (Sorin asked, 2026-12-01).
+
+- **0088-anisotropic-filtering-label** (`src/launcher/launcher.c`,
+  `src/hle/hle_settings_menu.c`). The `anisotropy` row is called
+  "Anisotropic filtering" in the launcher and F2 (was "Texture sharpness"),
+  as Sorin asked: it is exactly that, the renderer switches linear-filtered
+  samplers to anisotropic at the chosen level (`d3d8_states.c`).

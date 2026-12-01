@@ -1,0 +1,40 @@
+diff --git a/src/hle/hle_settings_menu.c b/src/hle/hle_settings_menu.c
+index 78850ad..0695f9a 100644
+--- a/src/hle/hle_settings_menu.c
++++ b/src/hle/hle_settings_menu.c
+@@ -161,9 +161,9 @@ static const Item ITEMS[] = {
+       { "Native", "Console", "720p", "1080p", "1440p", "4K", "5K", "8K" },
+       "How sharp the picture is. Native matches your display. Higher than your display is "
+       "supersampled: smoother edges, and more work for the graphics card." },
+-    { TAB_DISPLAY, "Picture", "Texture sharpness", "anisotropy", "RECOMP_ANISO", LIVE_NONE, 0, 0, 6,
++    { TAB_DISPLAY, "Picture", "Anisotropic filtering", "anisotropy", "RECOMP_ANISO", LIVE_NONE, 0, 0, 6,
+       { "0", "1", "2", "4", "8", "16" }, { "Off", "1x", "2x", "4x", "8x", "16x" },
+-      "Anisotropic filtering: keeps the ground, decks and water sharp at a slant. "
++      "Keeps the ground, decks and water sharp at a slant. "
+       "Off uses the game's own filtering." },
+     { TAB_DISPLAY, "Picture", "Water reflections", "water_reflection", "RECOMP_PIRATES_WATER_REFLECTION", LIVE_NONE, 1, 0, 2,
+       { "1", "clear" }, { "Console", "Improved" },
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index 5229aa6..8f31b03 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -114,7 +114,7 @@ static const char *const *k_frame_caps = k_frame_caps_console;
+ 
+ static RecompSettings g_settings;
+ static int            g_frame_cap_index;   /* into k_frame_caps */
+-/* Texture sharpness: off (the game's own filtering) or anisotropic at 1-16. */
++/* Anisotropic filtering: off (the game's own filtering) or 1-16x. */
+ static const char *const k_aniso_names[] = { "Off", "1x", "2x", "4x", "8x", "16x", NULL };
+ static const int         k_aniso_values[] = { 0, 1, 2, 4, 8, 16 };
+ static int            g_aniso_index;       /* into k_aniso_values */
+@@ -307,8 +307,8 @@ static void build_rows(void)
+     g_video_count = (int)(r - g_video_rows);
+ 
+     r = g_gfx_rows;
+-    r->label = "Texture sharpness";
+-    r->help  = "Sharpen textures seen at a glancing angle: floors, walls, roads.";
++    r->label = "Anisotropic filtering";
++    r->help  = "Keeps textures sharp at a glancing angle: floors, decks, water. Off uses the game's own.";
+     r->kind  = ROW_CHOICE; r->choices = k_aniso_names; r->ival = &g_aniso_index;
+     r++;
+ 

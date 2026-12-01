@@ -5,9 +5,10 @@
 `PirateRecomp.exe` in the download (`pirates_launcher.exe` in a build of
 your own) is the toolkit's launcher, set up for this game.
 
-- **Video**: resolution, fullscreen, widescreen, frame rate cap, frame
-  interpolation, texture sharpness, variable refresh rate and the frame-rate
-  counter.
+- **Video**: resolution, widescreen, fullscreen, variable refresh rate,
+  VSync, HDR (with its brightness and highlights) and the frame-rate counter.
+- **Graphics**: anisotropic filtering, frame rate, HUD layout, water
+  reflections, frame rate cap and frame interpolation.
 - **Input**: keyboard and mouse bindings and the controllers.
 - **Play** starts the game. `pirates_recomp.exe` can also be started directly.
 
@@ -29,7 +30,7 @@ Back pressed alone still reaches the game as usual.
 | Resolution (native, console, 720p to 8K) | next start |
 | Widescreen (16:9) | next start |
 | HUD layout (anchored to edges, centered 4:3) | at once |
-| Texture sharpness (off, 1x, 2x, 4x, 8x, 16x) | next start |
+| Anisotropic filtering (off, 1x, 2x, 4x, 8x, 16x) | next start |
 | Variable refresh | next start |
 | VSync | at once |
 | HDR, HDR brightness (80 to 600 nits), HDR highlights (display's peak, off, 400 to 4000 nits) | at once |
@@ -247,7 +248,7 @@ defaults. Every line names the environment variable that overrides it, so a
 | `menu_fps` | `default` | Experimental (F2 Debug tab; `default` follows `game_fps`): frames a second in the front end: title, main menu, new career, load and save (`0` unlocked). |
 | `fps_overlay` | `0` | Frame-rate counter. |
 | `fullscreen` | `0` | Fullscreen window. |
-| `anisotropy` | `0` | Texture sharpness: `0` off (the game's own filtering), `1`, `2`, `4`, `8` or `16`. |
+| `anisotropy` | `0` | Anisotropic filtering: `0` off (the game's own filtering), `1`, `2`, `4`, `8` or `16`. |
 | `water_reflection` | `1` | The ship's reflection in the sea: `1` as the console (a faint rippled smear), `clear` (F2: Improved) four times larger with gentler ripples. `mirror`, `2` and `4` from older files read as `clear`. Applies at the next start. |
 | `vrr` | `0` | Variable refresh rate. |
 | `vsync` | `1` | Wait for the monitor's refresh: no tearing, frame rate at most the refresh rate. `0` off. |
