@@ -14,7 +14,7 @@ black tile with rounded corners.
 
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw
+from PIL import Image, ImageDraw
 
 OUT = Path(__file__).resolve().parents[2] / "src" / "icon"
 SIZES = [16, 24, 32, 48, 64, 128, 256]
@@ -22,11 +22,13 @@ MARGIN = 0.07          # of the tile, around the skull and bones
 CORNER = 0.16          # the tile's corner radius, of its side
 
 
-def tile(flag, size):
-    """The skull and bones, square, at `size` pixels, on a rounded black tile."""
+def tile(flag, source):
+    """The skull and bones, square, on a rounded black tile, at 1024 pixels."""
     big = 1024
-    grey = flag.convert("L")
-    box = grey.point(lambda v: 255 if v > 128 else 0).getbbox()
+    box = flag.convert("L").point(lambda v: 255 if v > 128 else 0).getbbox()
+    if box is None:
+        raise SystemExit(f"make_icon: {source} has no light pixels (the skull and "
+                         "bones are found as what is brighter than mid grey)")
     cx, cy = (box[0] + box[2]) / 2, (box[1] + box[3]) / 2
     side = max(box[2] - box[0], box[3] - box[1]) / (1 - 2 * MARGIN)
     crop = flag.convert("RGB").crop((round(cx - side / 2), round(cy - side / 2),
@@ -35,16 +37,17 @@ def tile(flag, size):
     mask = Image.new("L", (big, big), 0)
     ImageDraw.Draw(mask).rounded_rectangle((0, 0, big - 1, big - 1),
                                            radius=round(big * CORNER), fill=255)
-    art.putalpha(ImageChops.multiply(mask, art.getchannel("A")))
-    return art.resize((size, size), Image.LANCZOS)
+    art.putalpha(mask)
+    return art
 
 
 def main():
-    flag = Image.open(OUT / "jolly-roger-flag.png")
+    source = OUT / "jolly-roger-flag.png"
+    big = tile(Image.open(source), source)
     (OUT / "png").mkdir(parents=True, exist_ok=True)
     images = {}
     for size in SIZES:
-        images[size] = tile(flag, size)
+        images[size] = big.resize((size, size), Image.LANCZOS)
         images[size].save(OUT / "png" / f"{size}.png", optimize=True)
     images[256].save(OUT / "pirates.ico", sizes=[(s, s) for s in SIZES],
                      append_images=[images[s] for s in SIZES[:-1]])

@@ -1,5 +1,5 @@
 diff --git a/src/launcher/CMakeLists.txt b/src/launcher/CMakeLists.txt
-index 135ba57..dd19545 100644
+index 135ba57..c8f1d9d 100644
 --- a/src/launcher/CMakeLists.txt
 +++ b/src/launcher/CMakeLists.txt
 @@ -9,8 +9,9 @@
@@ -23,7 +23,7 @@ index 135ba57..dd19545 100644
      set(_dir ${CMAKE_CURRENT_FUNCTION_LIST_DIR})
  
      if(WIN32)
-@@ -37,7 +38,13 @@ function(recomp_add_launcher TARGET GAME_EXE)
+@@ -37,7 +38,16 @@ function(recomp_add_launcher TARGET GAME_EXE)
              ${_dir}/launcher_theme_gdi.c
              ${_dir}/launcher_bindings.c
          )
@@ -33,12 +33,15 @@ index 135ba57..dd19545 100644
 +            get_filename_component(_ico "${_launcher_ICON}" ABSOLUTE)
 +            set(_icon_rc "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_icon.rc")
 +            file(CONFIGURE OUTPUT "${_icon_rc}" CONTENT "1 ICON \"${_ico}\"\n")
++            # The .rc names the .ico but does not hold it: a new icon at the
++            # same path must still rebuild the resource (Ninja, zig rc).
++            set_source_files_properties("${_icon_rc}" PROPERTIES OBJECT_DEPENDS "${_ico}")
 +            target_sources(${TARGET} PRIVATE "${_icon_rc}")
 +        elseif(COMMAND xboxrecomp_icon_rc)
              xboxrecomp_icon_rc(_icon_rc)        # cmake/title_icon.cmake
              target_sources(${TARGET} PRIVATE "${_icon_rc}")
          endif()
-@@ -144,6 +151,25 @@ function(recomp_add_launcher TARGET GAME_EXE)
+@@ -144,6 +154,25 @@ function(recomp_add_launcher TARGET GAME_EXE)
      if(_launcher_NO_WIDESCREEN)
          target_compile_definitions(${TARGET} PRIVATE LAUNCHER_NO_WIDESCREEN=1)
      endif()
@@ -201,7 +204,7 @@ index a26e9f0..a171808 100644
          SDL_Surface *icon = SDL_CreateSurfaceFrom(RECOMP_ICON_SIZE, RECOMP_ICON_SIZE,
                                                    SDL_PIXELFORMAT_RGBA32,
 diff --git a/src/launcher/launcher_theme.c b/src/launcher/launcher_theme.c
-index 4e10408..e27a593 100644
+index 4e10408..be56608 100644
 --- a/src/launcher/launcher_theme.c
 +++ b/src/launcher/launcher_theme.c
 @@ -40,6 +40,7 @@ uint32_t theme_map_colour(uint32_t c)
@@ -212,7 +215,47 @@ index 4e10408..e27a593 100644
      if (c == THEME_TEXT)     return THEME_CREAM;
      if (c == THEME_TEXT_DIM) return THEME_SLATE;
      return c;
-@@ -379,6 +380,7 @@ void theme_arrows(ThemeRect r, int can_left, int can_right, double lit)
+@@ -77,6 +78,9 @@ static void blend(int x, int y, int r, int g, int b, double a)
+  * a pixel every frame is most of a frame on a Retina display. */
+ static float *g_bg_dist, *g_bg_vignette;
+ static int    g_bg_w, g_bg_h;
++/* The sea look's water, which does not breathe: drawn once a size and
++ * copied each frame after that (a 4K screen at 150% is 1.7M pixels). */
++static uint32_t *g_bg_sea;
+ 
+ static int background_cache(void)
+ {
+@@ -88,6 +92,8 @@ static int background_cache(void)
+         return 1;
+     free(g_bg_dist);
+     free(g_bg_vignette);
++    free(g_bg_sea);
++    g_bg_sea = NULL;
+     g_bg_dist = malloc(n * sizeof *g_bg_dist);
+     g_bg_vignette = malloc(n * sizeof *g_bg_vignette);
+     if (!g_bg_dist || !g_bg_vignette) {
+@@ -129,6 +135,10 @@ void theme_background(double pulse)
+         const double reach = theme_w * 0.75;
+ 
+         n = (size_t)theme_w * theme_h;
++        if (g_bg_sea) {
++            memcpy(theme_px, g_bg_sea, n * sizeof *theme_px);
++            return;
++        }
+         for (i = 0; i < n; i++) {
+             double t = clamp01(g_bg_dist[i] / reach), k = g_bg_vignette[i];
+             /* #16324A at the centre, #0E2236 halfway, #081624 at the edge. */
+@@ -140,6 +150,9 @@ void theme_background(double pulse)
+             theme_px[i] = ((uint32_t)(r - r * k) << 16) | ((uint32_t)(g - g * k) << 8) |
+                           (uint32_t)(b - b * k);
+         }
++        g_bg_sea = malloc(n * sizeof *g_bg_sea);     /* none: drawn each time */
++        if (g_bg_sea)
++            memcpy(g_bg_sea, theme_px, n * sizeof *g_bg_sea);
+         return;
+     }
+ 
+@@ -379,6 +392,7 @@ void theme_arrows(ThemeRect r, int can_left, int can_right, double lit)
      const double s = theme_scale;
      const int size = (int)(7 * s);
      const double a = 0.25 + 0.65 * lit;
@@ -220,7 +263,7 @@ index 4e10408..e27a593 100644
      int cy = (int)((r.y + r.h / 2) * s);
      int left = (int)(r.x * s), right = (int)((r.x + r.w) * s) - 1;
      int i;
-@@ -389,9 +391,9 @@ void theme_arrows(ThemeRect r, int can_left, int can_right, double lit)
+@@ -389,9 +403,9 @@ void theme_arrows(ThemeRect r, int can_left, int can_right, double lit)
  
          for (j = -run / 2; j <= run / 2; j++) {
              if (can_left)
@@ -256,7 +299,7 @@ index 57154ee..1ad14e5 100644
   * macOS: a CGImageRef the caller releases, a copy, so drawing the next
   * frame does not reach into the one being shown. Linux: the buffer itself
 diff --git a/src/launcher/launcher_theme_gdi.c b/src/launcher/launcher_theme_gdi.c
-index a47688f..cfc0553 100644
+index a47688f..42a3ecc 100644
 --- a/src/launcher/launcher_theme_gdi.c
 +++ b/src/launcher/launcher_theme_gdi.c
 @@ -3,7 +3,9 @@
@@ -288,7 +331,7 @@ index a47688f..cfc0553 100644
 +    int ph = (int)(height * g_want_scale + 0.5);
  
 -    if (g_dc && width == theme_w && height == theme_h)
-+    if (g_dc && pw == theme_w && ph == theme_h)
++    if (g_dc && pw == theme_w && ph == theme_h && theme_scale == (double)pw / width)
          return 1;
      theme_shutdown();
  
@@ -400,52 +443,125 @@ index a47688f..cfc0553 100644
      SelectObject(g_dc, old);
      DeleteObject(font);
 diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
-index ca1613f..df3cb89 100644
+index ca1613f..321a343 100644
 --- a/src/launcher/launcher_win32.c
 +++ b/src/launcher/launcher_win32.c
-@@ -413,6 +413,41 @@ static int key_of(WPARAM vk)
+@@ -413,6 +413,114 @@ static int key_of(WPARAM vk)
      }
  }
  
-+/* Pixels per window unit: the display's scale (125%, 150%...) times
-+ * LAUNCHER_ZOOM, made smaller only when the window would not fit on the
-+ * screen. launcher.c lays out and is told positions in units. */
++/* Pixels per window unit: the scale of the display the window is on (125%,
++ * 150%...) times LAUNCHER_ZOOM, made smaller only when the window would
++ * not fit that display's work area. launcher.c lays out and is told
++ * positions in units. Per monitor: moved to a display at another scale,
++ * the window is resized and redrawn at that scale (WM_DPICHANGED) rather
++ * than stretched by Windows. */
 +static double g_scale = 1.0;
++static UINT   g_dpi = 96;
 +
-+static int unit(int px)
++#define LAUNCHER_STYLE (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)
++#ifndef WM_DPICHANGED
++#define WM_DPICHANGED 0x02E0
++#endif
++
++/* The per-monitor calls are Windows 10's: looked up, so the launcher still
++ * starts (system DPI only) where they are missing. */
++typedef BOOL (WINAPI *SetDpiCtxFn)(HANDLE);
++typedef UINT (WINAPI *GetDpiWndFn)(HWND);
++typedef BOOL (WINAPI *AdjustForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
++static GetDpiWndFn    p_GetDpiForWindow;
++static AdjustForDpiFn p_AdjustWindowRectExForDpi;
++
++static void dpi_aware(void)
 +{
-+    return (int)(px / g_scale + 0.5);
++    HMODULE user = GetModuleHandleA("user32.dll");
++    SetDpiCtxFn set_ctx = user ? (SetDpiCtxFn)(void (*)(void))
++        GetProcAddress(user, "SetProcessDpiAwarenessContext") : NULL;
++
++    if (user) {
++        p_GetDpiForWindow = (GetDpiWndFn)(void (*)(void))
++            GetProcAddress(user, "GetDpiForWindow");
++        p_AdjustWindowRectExForDpi = (AdjustForDpiFn)(void (*)(void))
++            GetProcAddress(user, "AdjustWindowRectExForDpi");
++    }
++    /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is (HANDLE)-4. */
++    if (!set_ctx || !set_ctx((HANDLE)(INT_PTR)-4)) {
++        SetProcessDPIAware();
++        p_GetDpiForWindow = NULL;       /* system DPI it is */
++    }
 +}
 +
-+static void choose_scale(void)
++/* A position in pixels as a unit: the unit the pixel lies in, so a click
++ * on a control's last painted pixel is still on it. */
++static int unit(int px)
 +{
-+    HDC screen = GetDC(NULL);
-+    double dpi = screen ? GetDeviceCaps(screen, LOGPIXELSY) : 96;
-+    RECT work, frame = { 0, 0, 0, 0 };
-+    double fit;
++    return (int)(px / g_scale);
++}
 +
-+    if (screen)
-+        ReleaseDC(NULL, screen);
-+    g_scale = (dpi > 0 ? dpi / 96.0 : 1.0) * LAUNCHER_ZOOM;
-+    /* Room for the frame and caption, which the work area must hold too. */
-+    AdjustWindowRect(&frame, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
-+    if (SystemParametersInfoA(SPI_GETWORKAREA, 0, &work, 0)) {
-+        fit = (double)(work.bottom - work.top - (frame.bottom - frame.top)) / LAUNCHER_WINDOW_H;
-+        if (fit < g_scale)
-+            g_scale = fit;
-+        fit = (double)(work.right - work.left - (frame.right - frame.left)) / LAUNCHER_WINDOW_W;
-+        if (fit < g_scale)
-+            g_scale = fit;
-+    }
-+    if (g_scale < 0.75)
-+        g_scale = 0.75;
++/* The window's outer size for a client area of w x h pixels at dpi. */
++static void outer_size(int w, int h, UINT dpi, int *ow, int *oh)
++{
++    RECT r = { 0, 0, w, h };
++
++    if (p_AdjustWindowRectExForDpi)
++        p_AdjustWindowRectExForDpi(&r, LAUNCHER_STYLE, FALSE, 0, dpi);
++    else
++        AdjustWindowRect(&r, LAUNCHER_STYLE, FALSE);
++    *ow = r.right - r.left;
++    *oh = r.bottom - r.top;
++}
++
++/* The scale for a display at dpi whose work area is `work`. */
++static double scale_for(UINT dpi, const RECT *work)
++{
++    double s = (dpi ? dpi / 96.0 : 1.0) * LAUNCHER_ZOOM, fit;
++    int fw, fh;
++
++    outer_size(0, 0, dpi, &fw, &fh);    /* the frame and caption alone */
++    fit = (double)(work->bottom - work->top - fh) / LAUNCHER_WINDOW_H;
++    if (fit < s)
++        s = fit;
++    fit = (double)(work->right - work->left - fw) / LAUNCHER_WINDOW_W;
++    if (fit < s)
++        s = fit;
++    if (s < 0.25)                       /* a work area too small to mean anything */
++        s = 0.25;
++    return s;
++}
++
++static RECT monitor_work(HMONITOR mon)
++{
++    MONITORINFO mi;
++
++    memset(&mi, 0, sizeof mi);
++    mi.cbSize = sizeof mi;
++    if (!mon || !GetMonitorInfoA(mon, &mi))
++        SystemParametersInfoA(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
++    return mi.rcWork;
++}
++
++/* Size the window for dpi on monitor `mon`, its top left at (x, y), or
++ * where it is when x is CW_USEDEFAULT. */
++static void apply_scale(HWND h, UINT dpi, HMONITOR mon, int x, int y)
++{
++    RECT work = monitor_work(mon);
++    int ow, oh;
++
++    g_dpi = dpi;
++    g_scale = scale_for(dpi, &work);
 +    theme_set_scale(g_scale);
++    outer_size((int)(LAUNCHER_WINDOW_W * g_scale + 0.5),
++               (int)(LAUNCHER_WINDOW_H * g_scale + 0.5), dpi, &ow, &oh);
++    if (!h)
++        return;
++    SetWindowPos(h, NULL, x, y, ow, oh,
++                 SWP_NOZORDER | SWP_NOACTIVATE | (x == CW_USEDEFAULT ? SWP_NOMOVE : 0));
 +}
 +
  static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
  {
      switch (msg) {
-@@ -437,7 +472,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -437,7 +545,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          return 0;
      case WM_LBUTTONDOWN:
          if (!launcher_mouse_button(LMOUSE_LEFT))
@@ -454,7 +570,7 @@ index ca1613f..df3cb89 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_RBUTTONDOWN:
-@@ -451,7 +486,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -451,7 +559,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          InvalidateRect(h, NULL, FALSE);
          return msg == WM_XBUTTONDOWN ? TRUE : 0;
      case WM_MOUSEMOVE:
@@ -463,7 +579,7 @@ index ca1613f..df3cb89 100644
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_MOUSEWHEEL: {
-@@ -470,7 +505,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -470,7 +578,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          pt.y = (short)HIWORD(lp);
          ScreenToClient(h, &pt);
          if (rows) {
@@ -472,39 +588,135 @@ index ca1613f..df3cb89 100644
              InvalidateRect(h, NULL, FALSE);
          }
          return 0;
-@@ -480,7 +515,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -479,8 +587,19 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+         launcher_tick();
          InvalidateRect(h, NULL, FALSE);
          return 0;
++    case WM_DPICHANGED: {
++        /* Moved to a display at another scale: Windows suggests where the
++         * window goes; its size is ours, from the same units. */
++        const RECT *at = (const RECT *)lp;
++
++        apply_scale(h, HIWORD(wp), MonitorFromRect(at, MONITOR_DEFAULTTONEAREST),
++                    at->left, at->top);
++        InvalidateRect(h, NULL, FALSE);
++        return 0;
++    }
      case WM_SIZE:
 -        launcher_resize(LOWORD(lp), HIWORD(lp));
-+        launcher_resize(unit(LOWORD(lp)), unit(HIWORD(lp)));
++        launcher_resize((int)(LOWORD(lp) / g_scale + 0.5),
++                        (int)(HIWORD(lp) / g_scale + 0.5));
          InvalidateRect(h, NULL, FALSE);
          return 0;
      case WM_PICKED:
-@@ -513,6 +548,7 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
-     SetProcessDPIAware();
+@@ -503,16 +622,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+ {
+     WNDCLASSA wc;
+     MSG msg;
+-    RECT r;
++    int ow, oh;
+ 
+     (void)prev; (void)cmd;
+ 
+     /* Before any window exists: otherwise Windows draws us smaller and
+      * scales the result up, which on a look made of soft edges and
+      * glows shows as a blur over all of it. */
+-    SetProcessDPIAware();
++    dpi_aware();
  
      launcher_init();
-+    choose_scale();
++    {
++        /* A first guess, the primary display's, for the window's size;
++         * once it exists, the display it actually opened on decides. */
++        HDC screen = GetDC(NULL);
++        UINT dpi = screen ? (UINT)GetDeviceCaps(screen, LOGPIXELSY) : 96;
++        POINT origin = { 0, 0 };
++
++        if (screen)
++            ReleaseDC(NULL, screen);
++        apply_scale(NULL, dpi, MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), 0, 0);
++    }
  
      memset(&wc, 0, sizeof wc);
      wc.lpfnWndProc   = wndproc;
-@@ -524,8 +560,8 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+@@ -523,23 +653,29 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+     if (!RegisterClassA(&wc))
          return 1;
  
-     r.left = r.top = 0;
+-    r.left = r.top = 0;
 -    r.right = LAUNCHER_WINDOW_W;
 -    r.bottom = LAUNCHER_WINDOW_H;
-+    r.right = (LONG)(LAUNCHER_WINDOW_W * g_scale + 0.5);
-+    r.bottom = (LONG)(LAUNCHER_WINDOW_H * g_scale + 0.5);
-     AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
+-    AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
++    outer_size((int)(LAUNCHER_WINDOW_W * g_scale + 0.5),
++               (int)(LAUNCHER_WINDOW_H * g_scale + 0.5), g_dpi, &ow, &oh);
  
      {
+         char caption[160];
+ 
+         snprintf(caption, sizeof caption, "%s", launcher_title());
+         g_hwnd = CreateWindowA(wc.lpszClassName, caption,
+-                               WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
++                               LAUNCHER_STYLE,
+                                CW_USEDEFAULT, CW_USEDEFAULT,
+-                               r.right - r.left, r.bottom - r.top,
++                               ow, oh,
+                                NULL, NULL, inst, NULL);
+     }
+     if (!g_hwnd)
+         return 1;
++    if (p_GetDpiForWindow) {
++        UINT dpi = p_GetDpiForWindow(g_hwnd);
++        HMONITOR mon = MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST);
++        POINT origin = { 0, 0 };
++
++        if (dpi != g_dpi || mon != MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY))
++            apply_scale(g_hwnd, dpi, mon, CW_USEDEFAULT, 0);
++    }
+     if (!theme_begin(LAUNCHER_WINDOW_W, LAUNCHER_WINDOW_H))
+         return 1;
+ 
 diff --git a/tools/release/make_release.py b/tools/release/make_release.py
-index 6371567..ea6f419 100644
+index 6371567..479fc47 100644
 --- a/tools/release/make_release.py
 +++ b/tools/release/make_release.py
-@@ -531,9 +531,13 @@ def main():
+@@ -278,15 +278,19 @@ def macos_runtime(rel, sdk, sdl, cache):
+         shutil.copy2(f, rel / folder / f.name)
+ 
+ 
+-def macos_icon(dst):
+-    """The toolkit's icon as an .icns, from its PNGs."""
++def macos_icon(dst, title_png=None):
++    """The toolkit's icon as an .icns, from its PNGs; or the title's, one
++    PNG (the recipe's icon_png) scaled to each size with sips."""
+     iconset = dst.parent / "icon.iconset"
+     iconset.mkdir()
+     png = ROOT / "assets/icon/png"
+     for size in (16, 32, 128, 256, 512):
+-        shutil.copy2(png / f"{size}.png", iconset / f"icon_{size}x{size}.png")
+-        if (png / f"{size * 2}.png").is_file():
+-            shutil.copy2(png / f"{size * 2}.png", iconset / f"icon_{size}x{size}@2x.png")
++        for px, name in ((size, f"icon_{size}x{size}.png"),
++                         (size * 2, f"icon_{size}x{size}@2x.png")):
++            if title_png:
++                run(["sips", "-z", str(px), str(px), title_png, "--out", iconset / name])
++            elif (png / f"{px}.png").is_file():
++                shutil.copy2(png / f"{px}.png", iconset / name)
+     run(["iconutil", "-c", "icns", iconset, "-o", dst])
+     shutil.rmtree(iconset)
+ 
+@@ -317,6 +321,11 @@ def main():
+     for img in images:
+         if img.get("config") and not (project / img["config"]).is_dir():
+             sys.exit(f"make_release: {img['config']} (for {img['sha1']}) is not in {project}")
++    # The title's own icon (a square PNG in its project), checked before
++    # anything is replaced; the toolkit's when the recipe names none.
++    icon_png = project / recipe["icon_png"] if recipe.get("icon_png") else None
++    if icon_png and not icon_png.is_file():
++        sys.exit(f"make_release: the recipe's icon_png {icon_png} is not there")
+     sdk = vulkan_sdk(args.vulkan_sdk) if MACOS else None
+     out = Path(args.out).resolve()
+     work = Path(args.work).resolve() if args.work else out.parent / "release-work"
+@@ -531,11 +540,12 @@ def main():
          start=start, shortcut=shortcut, userdir=userdir,
          hashes="".join(f"  {i['sha1']}  {i.get('name', '')}\n" for i in images))
      (rel / "README.txt").write_text(readme)
@@ -514,10 +726,10 @@ index 6371567..ea6f419 100644
 +    # The title's icon (the recipe's "icon_png", in its project), else the
 +    # toolkit's, for a desktop entry or a Steam shortcut; on a Mac, the
 +    # application's.
-+    icon_png = project / recipe["icon_png"] if recipe.get("icon_png") else None
-+    if icon_png and not icon_png.is_file():
-+        sys.exit(f"make_release: the recipe's icon_png {icon_png} is not there")
 +    shutil.copy2(icon_png or ROOT / "assets/icon/png/256.png", rel / "icon.png")
      if MACOS:
-         macos_icon(rel / "icon.icns")
+-        macos_icon(rel / "icon.icns")
++        macos_icon(rel / "icon.icns", icon_png)
          with open(app / "Contents/Info.plist", "wb") as f:
+             plistlib.dump({
+                 "CFBundleDevelopmentRegion": "en",
