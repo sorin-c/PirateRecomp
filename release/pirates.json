@@ -8,6 +8,7 @@
   "look": "sea",
   "home_url": "https://github.com/sorin-c/PirateRecomp",
   "update_repo": "sorin-c/PirateRecomp",
+  "icon_png": "src/icon/png/256.png",
   "xbe": "default.xbe",
   "images": [
     {

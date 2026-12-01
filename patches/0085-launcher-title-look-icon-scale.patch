@@ -1,0 +1,1692 @@
+diff --git a/src/config/CMakeLists.txt b/src/config/CMakeLists.txt
+index 2e5c526..02e6c8a 100644
+--- a/src/config/CMakeLists.txt
++++ b/src/config/CMakeLists.txt
+@@ -9,9 +9,10 @@ add_library(xbox_config STATIC
+ 
+ target_include_directories(xbox_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+ 
+-# EnumDisplaySettingsW: the display's size, for resolution = native.
++# EnumDisplaySettingsW: the display's size, for resolution = native (user32).
++# The settings temp file's owner-only access list (advapi32).
+ if(WIN32)
+-    target_link_libraries(xbox_config PUBLIC user32)
++    target_link_libraries(xbox_config PUBLIC user32 advapi32)
+ endif()
+ 
+ if(MSVC)
+diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
+index ecc7a68..1324d50 100644
+--- a/src/config/recomp_config.c
++++ b/src/config/recomp_config.c
+@@ -27,10 +27,214 @@
+ 
+ #if defined(_WIN32)
+ #include <windows.h>     /* GetModuleFileNameA: the title's settings file */
++#include <io.h>          /* _open_osfhandle: a stream on a CREATE_NEW handle */
++#include <fcntl.h>
++#include <stdint.h>
++#include <sddl.h>        /* the temp file's owner-only access list */
+ #else
+ #include <unistd.h>      /* readlink: the same, on Linux */
++#include <fcntl.h>       /* open: a new temp file, at the old file's mode */
++#include <errno.h>
+ #endif
+ 
++#if defined(_WIN32)
++/* An access list for the temp file that lets in only this user, SYSTEM and
++ * Administrators -- not whatever the folder hands down -- so the new text
++ * (the System Link session code among it) is never readable by others while
++ * it waits, nor afterwards if it becomes a new pirates.ini. Built once;
++ * NULL if Windows will not say who this user is, and then nothing is saved. */
++static void *owner_only_sd(void)
++{
++    static PSECURITY_DESCRIPTOR sd;
++    HANDLE token;
++    union { TOKEN_USER tu; unsigned char raw[256]; } user;
++    DWORD got = 0;
++    char *sid = NULL, sddl[320];
++
++    if (sd)
++        return sd;
++    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &token))
++        return NULL;
++    if (GetTokenInformation(token, TokenUser, &user, sizeof user, &got) &&
++        ConvertSidToStringSidA(user.tu.User.Sid, &sid)) {
++        int len = snprintf(sddl, sizeof sddl,
++                           "D:P(A;;FA;;;%s)(A;;FA;;;SY)(A;;FA;;;BA)", sid);
++        if (len > 0 && (size_t)len < sizeof sddl &&
++            !ConvertStringSecurityDescriptorToSecurityDescriptorA(
++                sddl, SDDL_REVISION_1, &sd, NULL))
++            sd = NULL;
++        LocalFree(sid);
++    }
++    CloseHandle(token);
++    return sd;
++}
++#endif
++
++/* A file to write `path`'s new text into before it replaces `path`: in the
++ * same folder (so the move is a rename), created new by this call -- never
++ * one that was there -- so two writers (the launcher and the game's F2
++ * menu, or two launchers) never share one. Its name, "~xxxx.tmp", is no
++ * longer than "pirates.ini", so a path Windows takes for the file it takes
++ * for this one too. Off Windows it has the permissions of the file it
++ * replaces (0600 stays 0600), else the owner's only; on Windows it lets in
++ * only this user, SYSTEM and Administrators, and ReplaceFile then gives it
++ * the old file's access list. Returns the open
++ * stream, with its name in tmp, or NULL with tmp empty and nothing left
++ * behind. */
++static FILE *open_sibling_tmp(const char *path, char *tmp, size_t n)
++{
++    static unsigned serial;
++    const char *slash;
++#if defined(_WIN32)
++    /* The folder as Windows resolves it: "C:pirates.ini" is on C: whatever
++     * the current drive, and the temp file must be on the same volume. */
++    char full[MAX_PATH * 2];
++    DWORD got = GetFullPathNameA(path, (DWORD)sizeof full, full, NULL);
++    const char *back;
++    unsigned long pid = (unsigned long)GetCurrentProcessId();
++    SECURITY_ATTRIBUTES sa;
++
++    if (got == 0 || got >= sizeof full) {
++        if (n)
++            tmp[0] = '\0';
++        return NULL;
++    }
++    path = full;
++    slash = strrchr(path, '/');
++    back = strrchr(path, '\\');
++    sa.nLength = sizeof sa;
++    sa.lpSecurityDescriptor = owner_only_sd();
++    sa.bInheritHandle = FALSE;
++#else
++    unsigned long pid = (unsigned long)getpid();
++    struct stat st;
++    mode_t mode = stat(path, &st) == 0 ? (st.st_mode & 0777) : 0600;
++
++    slash = strrchr(path, '/');
++#endif
++    size_t dir_len;
++    int tries;
++
++#if defined(_WIN32)
++    if (back && (!slash || back > slash))
++        slash = back;
++#endif
++    dir_len = slash ? (size_t)(slash - path) + 1 : 0;
++    for (tries = 0; tries < 64; tries++) {
++        unsigned tag = (unsigned)((pid * 2654435761UL + serial++) & 0xFFFF);
++        int len = snprintf(tmp, n, "%.*s~%04x.tmp", (int)dir_len, path, tag);
++        FILE *f = NULL;
++
++        if (len <= 0 || (size_t)len >= n)
++            break;
++#if defined(_WIN32)
++        {
++            HANDLE h;
++            int fd;
++
++            if (!sa.lpSecurityDescriptor)
++                break;
++            h = CreateFileA(tmp, GENERIC_WRITE, 0, &sa, CREATE_NEW,
++                            FILE_ATTRIBUTE_NORMAL, NULL);
++            if (h == INVALID_HANDLE_VALUE) {
++                if (GetLastError() == ERROR_FILE_EXISTS)
++                    continue;
++                break;
++            }
++            /* The stream writes to the very file CREATE_NEW made. */
++            fd = _open_osfhandle((intptr_t)h, _O_WRONLY | _O_BINARY);
++            if (fd < 0) {
++                CloseHandle(h);
++            } else if (!(f = _fdopen(fd, "wb"))) {
++                _close(fd);
++            }
++        }
++#else
++        {
++            int fd = open(tmp, O_WRONLY | O_CREAT | O_EXCL, mode);
++
++            if (fd < 0) {
++                if (errno == EEXIST)
++                    continue;
++                break;
++            }
++            /* Past the umask; a file that cannot have them is not used. */
++            if (fchmod(fd, mode) != 0 || !(f = fdopen(fd, "wb")))
++                close(fd);
++        }
++#endif
++        if (f)
++            return f;
++        remove(tmp);                    /* ours, made just now */
++        break;
++    }
++    if (n)
++        tmp[0] = '\0';
++    return NULL;
++}
++
++#if defined(_WIN32)
++/* 1 if the file at p is there and holds at least one byte. */
++static int has_bytes(const char *p)
++{
++    WIN32_FILE_ATTRIBUTE_DATA d;
++
++    return GetFileAttributesExA(p, GetFileExInfoStandard, &d) &&
++           (d.nFileSizeHigh || d.nFileSizeLow);
++}
++#endif
++
++/* tmp, written and closed, put in place of path. On Windows an existing
++ * file is replaced with ReplaceFile, which gives the new text the old
++ * file's access rights (a pirates.ini locked down further than its folder
++ * stays so) and attributes, and fails rather than drop them. The old text
++ * goes to a backup beside it, under a name this save made new and keeps
++ * (ReplaceFile writes over that empty file), so no other save can use it.
++ * If Windows moved the old file aside and could not move the new one in,
++ * the backup goes back in place; if even that cannot be done, it stays,
++ * and its name is printed. A file that is not there yet is moved into
++ * place, never over one that appeared since. tmp is still there, under its
++ * own name, whenever this returns 0. */
++static int replace_with_tmp(const char *tmp, const char *path)
++{
++#if defined(_WIN32)
++    char bak[MAX_PATH * 2];
++    FILE *b;
++    DWORD e;
++
++    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
++        if (MoveFileExA(tmp, path, MOVEFILE_WRITE_THROUGH))
++            return 1;
++        e = GetLastError();
++        if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS)
++            return 0;
++    }
++    if (!(b = open_sibling_tmp(path, bak, sizeof bak)))
++        return 0;
++    fclose(b);
++    if (ReplaceFileA(path, tmp, bak, 0, NULL, NULL)) {
++        DeleteFileA(bak);               /* ours: the old text, now replaced */
++        return 1;
++    }
++    e = GetLastError();
++    if (e == ERROR_UNABLE_TO_MOVE_REPLACEMENT_2 ||
++        (e != ERROR_UNABLE_TO_REMOVE_REPLACED &&
++         e != ERROR_UNABLE_TO_MOVE_REPLACEMENT && has_bytes(bak))) {
++        /* The old file is under bak now. Back in place, but never over a
++         * file another writer put there since. */
++        if (!MoveFileExA(bak, path, MOVEFILE_WRITE_THROUGH))
++            fprintf(stderr, "settings: could not put back %s; the previous "
++                            "settings are in %s\n", path, bak);
++        return 0;
++    }
++    /* Both files kept their names: bak is still the empty file made above. */
++    DeleteFileA(bak);
++    return 0;
++#else
++    return rename(tmp, path) == 0;
++#endif
++}
++
+ /* A title's own settings file, beside its executables.
+  *
+  * RECOMP_TITLE_SETTINGS_FILE (a file name, from the title's CMakeLists)
+@@ -680,11 +884,83 @@ static void make_parents(const char *path)
+ /* The one place the file's text is written: the runtime's first-run
+  * default and the launcher's save are the same function, so the comments
+  * a player reads cannot drift from the keys the runtime looks for. */
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++/* recomp_settings_title_set's values, for the next write only. */
++static char g_title_set[RECOMP_TITLE_SETTINGS_COUNT][MAX_VALUE];
++static int  g_title_is_set[RECOMP_TITLE_SETTINGS_COUNT];
++
++static int title_index(const char *key)
++{
++    int i;
++
++    for (i = 0; key && i < RECOMP_TITLE_SETTINGS_COUNT; i++)
++        if (strcmp(recomp_title_settings[i].key, key) == 0)
++            return i;
++    return -1;
++}
++#endif
++
++int recomp_settings_title_value(const char *path, const char *key, char *out, size_t n)
++{
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++    int i = title_index(key);
++    Entry saved[MAX_ENTRIES];
++    int saved_count = g_entry_count;
++    const char *v = NULL;
++    FILE *f;
++
++    if (i < 0 || !out || !n)
++        return 0;
++    snprintf(out, n, "%s", recomp_title_settings[i].def);
++    f = path ? fopen(path, "rb") : NULL;
++    if (!f)
++        return 1;
++    /* The lookup path's table, borrowed and put back (recomp_settings_read). */
++    memcpy(saved, g_entries, sizeof saved);
++    g_entry_count = 0;
++    parse(f);
++    fclose(f);
++    v = from_table(key);
++    if (v)
++        snprintf(out, n, "%s", v);
++    memcpy(g_entries, saved, sizeof saved);
++    g_entry_count = saved_count;
++    return v ? 2 : 1;
++#else
++    (void)path; (void)key; (void)out; (void)n;
++    return 0;
++#endif
++}
++
++void recomp_settings_title_clear(void)
++{
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++    memset(g_title_is_set, 0, sizeof g_title_is_set);
++#endif
++}
++
++int recomp_settings_title_set(const char *key, const char *value)
++{
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++    int i = title_index(key);
++
++    if (i < 0 || !value)
++        return 0;
++    snprintf(g_title_set[i], MAX_VALUE, "%s", value);
++    g_title_is_set[i] = 1;
++    return 1;
++#else
++    (void)key; (void)value;
++    return 0;
++#endif
++}
++
+ int recomp_settings_write(const char *path, const RecompSettings *s)
+ {
+     RecompSettings d;
+-    char hor_plus[48], reg[48], res[16], hdr_peak[16];
++    char hor_plus[48], reg[48], res[16], hdr_peak[16], tmp[1040] = "";
+     FILE *f;
++    int ok;
+ 
+     if (!path)
+         return 0;
+@@ -722,14 +998,20 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+                 if (strcmp(g_entries[k].key, recomp_title_settings[i].key) == 0)
+                     v = g_entries[k].value;
+             snprintf(title_vals[i], MAX_VALUE, "%s", v ? v : recomp_title_settings[i].def);
++            /* A launcher's choice wins over the file; it is forgotten
++             * once the file holds it (below), kept for a retry if not. */
++            if (g_title_is_set[i])
++                snprintf(title_vals[i], MAX_VALUE, "%s", g_title_set[i]);
+         }
+         memcpy(g_entries, saved, sizeof saved);
+         g_entry_count = saved_count;
+     }
+ #endif
+ 
++    /* Written beside the file and moved over it only once every byte got
++     * there: a full disk or a crash leaves the old file whole. */
+     make_parents(path);
+-    f = fopen(path, "wb");
++    f = open_sibling_tmp(path, tmp, sizeof tmp);
+     if (!f)
+         return 0;
+ 
+@@ -927,7 +1209,16 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+     }
+ #endif
+ 
+-    fclose(f);
++    ok = fflush(f) == 0 && !ferror(f);
++    ok = fclose(f) == 0 && ok;
++    ok = ok && replace_with_tmp(tmp, path);
++    if (!ok) {
++        remove(tmp);
++        return 0;
++    }
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++    memset(g_title_is_set, 0, sizeof g_title_is_set);
++#endif
+     return 1;
+ }
+ 
+@@ -1086,22 +1377,16 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+  * (a full disk, say, leaves the old file whole). Returns 1 when replaced. */
+ static int write_replace(const char *path, const char *data, size_t n)
+ {
+-    char tmp[sizeof g_path + 8];
++    char tmp[sizeof g_path + 40];
+     FILE *f;
+     int ok;
+ 
+-    if (snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
+-        return 0;
+-    if (!(f = fopen(tmp, "wb")))
++    if (!(f = open_sibling_tmp(path, tmp, sizeof tmp)))
+         return 0;
+     ok = fwrite(data, 1, n, f) == n;
+     ok = fflush(f) == 0 && ok;
+     ok = fclose(f) == 0 && ok;
+-#if defined(_WIN32)
+-    ok = ok && MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+-#else
+-    ok = ok && rename(tmp, path) == 0;
+-#endif
++    ok = ok && replace_with_tmp(tmp, path);
+     if (!ok)
+         remove(tmp);
+     return ok;
+diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
+index 41a1fae..e1729fa 100644
+--- a/src/config/recomp_config.h
++++ b/src/config/recomp_config.h
+@@ -385,6 +385,16 @@ int  recomp_settings_read(const char *path, RecompSettings *s);
+  * alike. */
+ int  recomp_settings_write(const char *path, const RecompSettings *s);
+ 
++/* The title's own lines (RECOMP_TITLE_SETTINGS_HEADER), for a launcher that
++ * offers some of them. _value: what `key` holds in the file at path (2), else
++ * its default (1); 0 for a key the title does not have. _set: the value
++ * recomp_settings_write gives `key` (otherwise it keeps the file's), until a
++ * write succeeds; 0 for a key the title does not have. */
++int  recomp_settings_title_value(const char *path, const char *key, char *out, size_t n);
++int  recomp_settings_title_set(const char *key, const char *value);
++/* Forgets every _set not yet written, so a retry stages afresh. */
++void recomp_settings_title_clear(void);
++
+ /* The launcher's one widescreen switch, applied to settings read from a
+  * file that may hold more than the switch: a hor_plus someone set by hand,
+  * or the 0 / 0.75 an older launcher wrote from its second switch.
+diff --git a/src/launcher/CMakeLists.txt b/src/launcher/CMakeLists.txt
+index 135ba57..986d1e7 100644
+--- a/src/launcher/CMakeLists.txt
++++ b/src/launcher/CMakeLists.txt
+@@ -9,8 +9,10 @@
+ #
+ #     recomp_add_launcher(gladius_launcher $<TARGET_FILE_NAME:gladius_recomp>)
+ #
+-# (add NO_WIDESCREEN for a title where widescreen must not be offered; see
+-# below. What the one Widescreen switch does for a title that does offer it
++# (add NO_WIDESCREEN for a title where widescreen must not be offered, and
++# LOOK sea / HOME_URL <url> for a title drawn in its own look, and
++# ICON <file.ico> ICON_RGBA <header.h> for its own icon, and ROWS
++# <header.h> for its own settings on the Graphics tab; see below. What the one Widescreen switch does for a title that does offer it
+ # is said with recomp_title_widescreen, src/config/CMakeLists.txt)
+ #
+ # and gets the launcher beside the game, reading the game's own XBE for the
+@@ -26,7 +28,7 @@
+ # title's CMakeLists need not ask which host it is on.
+ 
+ function(recomp_add_launcher TARGET GAME_EXE)
+-    cmake_parse_arguments(_launcher "NO_WIDESCREEN" "" "" ${ARGN})
++    cmake_parse_arguments(_launcher "NO_WIDESCREEN" "LOOK;HOME_URL;ICON;ICON_RGBA;ROWS" "" ${ARGN})
+     set(_dir ${CMAKE_CURRENT_FUNCTION_LIST_DIR})
+ 
+     if(WIN32)
+@@ -37,7 +39,16 @@ function(recomp_add_launcher TARGET GAME_EXE)
+             ${_dir}/launcher_theme_gdi.c
+             ${_dir}/launcher_bindings.c
+         )
+-        if(COMMAND xboxrecomp_icon_rc)
++        if(_launcher_ICON)
++            # The title's own icon, by the same id 1 launcher_win32.c loads.
++            get_filename_component(_ico "${_launcher_ICON}" ABSOLUTE)
++            set(_icon_rc "${CMAKE_CURRENT_BINARY_DIR}/${TARGET}_icon.rc")
++            file(CONFIGURE OUTPUT "${_icon_rc}" CONTENT "1 ICON \"${_ico}\"\n")
++            # The .rc names the .ico but does not hold it: a new icon at the
++            # same path must still rebuild the resource (Ninja, zig rc).
++            set_source_files_properties("${_icon_rc}" PROPERTIES OBJECT_DEPENDS "${_ico}")
++            target_sources(${TARGET} PRIVATE "${_icon_rc}")
++        elseif(COMMAND xboxrecomp_icon_rc)
+             xboxrecomp_icon_rc(_icon_rc)        # cmake/title_icon.cmake
+             target_sources(${TARGET} PRIVATE "${_icon_rc}")
+         endif()
+@@ -144,6 +155,32 @@ function(recomp_add_launcher TARGET GAME_EXE)
+     if(_launcher_NO_WIDESCREEN)
+         target_compile_definitions(${TARGET} PRIVATE LAUNCHER_NO_WIDESCREEN=1)
+     endif()
++    # recomp_add_launcher(<target> <exe> LOOK sea HOME_URL <url>): the
++    # title's own look, and its project page, in every build of it -- the
++    # launcher a developer builds as well as a release's, whose release.json
++    # says the same. Without them a build is drawn in the toolkit's look.
++    if(_launcher_LOOK STREQUAL "sea")
++        target_compile_definitions(${TARGET} PRIVATE LAUNCHER_LOOK_SEA=1)
++    elseif(_launcher_LOOK)
++        message(FATAL_ERROR "recomp_add_launcher(${TARGET}): unknown LOOK ${_launcher_LOOK}")
++    endif()
++    # ICON_RGBA: the same icon as 64x64 RGBA bytes (recomp_icon_rgba, as
++    # src/config/recomp_icon.h has them), for an SDL window's icon.
++    if(_launcher_ICON_RGBA AND NOT WIN32)
++        get_filename_component(_rgba "${_launcher_ICON_RGBA}" ABSOLUTE)
++        target_compile_definitions(${TARGET} PRIVATE LAUNCHER_ICON_HEADER="${_rgba}")
++    endif()
++    # ROWS: a header defining launcher_title_rows[] (LauncherTitleRow,
++    # launcher.h): lines of the title's settings file (its
++    # RECOMP_TITLE_SETTINGS_HEADER) offered on the Graphics tab.
++    if(_launcher_ROWS)
++        get_filename_component(_rows "${_launcher_ROWS}" ABSOLUTE)
++        target_compile_definitions(${TARGET} PRIVATE LAUNCHER_TITLE_ROWS="${_rows}")
++    endif()
++    if(_launcher_HOME_URL)
++        target_compile_definitions(${TARGET} PRIVATE
++            LAUNCHER_HOME_URL="${_launcher_HOME_URL}")
++    endif()
+     if(MSVC)
+         target_compile_options(${TARGET} PRIVATE
+             /W4 $<$<NOT:$<CONFIG:Debug>>:/O2>)
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index 8c948c0..fb2e99b 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -131,6 +131,40 @@ static int            g_res_loaded = -1;   /* the index shown for a height set b
+ static Row  g_video_rows[12];
+ static int  g_video_count;
+ 
++/* ---- Graphics: how the picture is made, and the game's frame rate ---- */
++
++/* HDR (rhi_swapchain_set_hdr): brightness is the game's white, highlights
++ * how far above it the brightest parts go. As the F2 menu offers them. */
++static const int         k_hdr_nits[] = { 80, 100, 120, 150, 200, 250, 300, 400, 500, 600 };
++static const char *const k_hdr_nit_names[] = {
++    "80 nits", "100 nits", "120 nits", "150 nits", "200 nits", "250 nits", "300 nits",
++    "400 nits", "500 nits", "600 nits", NULL
++};
++static const int         k_hdr_peaks[] = { RECOMP_HDR_PEAK_AUTO, 0, 400, 600, 800, 1000, 1500, 2000, 4000 };
++static const char *const k_hdr_peak_names[] = {
++    "Display's peak", "Off", "400 nits", "600 nits", "800 nits", "1000 nits", "1500 nits",
++    "2000 nits", "4000 nits", NULL
++};
++/* _edited: moved by the player, so written; a row never touched leaves the
++ * file's value as it is (set by hand, or by F2 while the launcher is open). */
++static int g_hdr_nits_index, g_hdr_nits_edited;
++static int g_hdr_peak_index, g_hdr_peak_edited;
++
++/* The title's own rows (recomp_add_launcher ROWS): an index into each
++ * one's values, and whether the player moved it (only then is it written). */
++#ifdef LAUNCHER_TITLE_ROWS
++#include LAUNCHER_TITLE_ROWS
++#define TITLE_ROWS ((int)(sizeof launcher_title_rows / sizeof launcher_title_rows[0]))
++#else
++static const LauncherTitleRow launcher_title_rows[1];
++#define TITLE_ROWS 0
++#endif
++static int g_title_index[TITLE_ROWS + 1], g_title_edited[TITLE_ROWS + 1];
++static char g_save_error[200];          /* settings_save failed: said in place of the help */
++
++static Row  g_gfx_rows[8 + TITLE_ROWS];
++static int  g_gfx_count;
++
+ /* ---- System Link ---- */
+ 
+ /* The rows depend on the mode: a host is not asked for an address, and a
+@@ -231,32 +265,13 @@ static void build_rows(void)
+     r++;
+ #endif
+ 
+-    r->label = "Texture sharpness";
+-    r->help  = "Sharpen textures seen at a glancing angle: floors, walls, roads.";
+-    r->kind  = ROW_CHOICE; r->choices = k_aniso_names; r->ival = &g_aniso_index;
+-    r++;
+-
+-    r->label = "Frame rate";
+-    r->help  = recomp_title_keeps_time()
+-             ? "Adaptive paces the game at 60, as the console did. This game keeps"
+-               " time, so it plays right faster too. F10 changes it while playing."
+-             : "Adaptive paces the game the way the console did. F10 changes it"
+-               " while playing.";
+-    r->kind  = ROW_CHOICE; r->choices = k_frame_caps; r->ival = &g_frame_cap_index;
+-    r++;
+-
+-    r->label = "Show frame rate";
+-    r->help  = "Start with the counter on screen. F8 toggles it while playing.";
+-    r->kind  = ROW_BOOL; r->ival = &g_settings.fps_overlay;
+-    r++;
+-
+     r->label = "Fullscreen";
+     r->help  = "Fill the screen, without a window frame. Alt+Enter switches in game.";
+     r->kind  = ROW_BOOL; r->ival = &g_settings.fullscreen;
+     r++;
+ 
+     r->label = "Variable refresh rate";
+-    r->help  = "In fullscreen on a G-SYNC or FreeSync display: an even 60, no judder.";
++    r->help  = "In fullscreen on a G-SYNC or FreeSync display: each frame shown when it is ready.";
+     r->kind  = ROW_BOOL; r->ival = &g_settings.vrr;
+     r++;
+ 
+@@ -266,13 +281,66 @@ static void build_rows(void)
+     r->kind  = ROW_BOOL; r->ival = &g_settings.vsync;
+     r++;
+ 
++    r->label = "HDR";
++    r->help  = "Brighter whites and highlights on an HDR display. Needs HDR on in"
++               " Windows (Win+Alt+B).";
++    r->kind  = ROW_BOOL; r->ival = &g_settings.hdr;
++    r++;
++
++    r->label = "HDR brightness";
++    r->help  = "How bright the game's white is in HDR. Match what Windows shows, or"
++               " raise it in a bright room.";
++    r->kind  = ROW_CHOICE; r->choices = k_hdr_nit_names; r->ival = &g_hdr_nits_index;
++    r++;
++
++    r->label = "HDR highlights";
++    r->help  = "How far the sun, sails and sparkles go above that. Display's peak uses"
++               " what the display reports.";
++    r->kind  = ROW_CHOICE; r->choices = k_hdr_peak_names; r->ival = &g_hdr_peak_index;
++    r++;
++
++    r->label = "Show frame rate";
++    r->help  = "Start with the counter on screen. F8 toggles it while playing.";
++    r->kind  = ROW_BOOL; r->ival = &g_settings.fps_overlay;
++    r++;
++
++    g_video_count = (int)(r - g_video_rows);
++
++    r = g_gfx_rows;
++    r->label = "Texture sharpness";
++    r->help  = "Sharpen textures seen at a glancing angle: floors, walls, roads.";
++    r->kind  = ROW_CHOICE; r->choices = k_aniso_names; r->ival = &g_aniso_index;
++    r++;
++
++    {
++        int t;
++
++        for (t = 0; t < TITLE_ROWS; t++) {
++            r->label = launcher_title_rows[t].label;
++            r->help  = launcher_title_rows[t].help;
++            r->kind  = ROW_CHOICE;
++            r->choices = launcher_title_rows[t].names;
++            r->ival  = &g_title_index[t];
++            r++;
++        }
++    }
++
++    r->label = TITLE_ROWS ? "Frame rate cap" : "Frame rate";
++    r->help  = recomp_title_keeps_time()
++             ? "Adaptive paces the game at 60, as the console did. This game keeps"
++               " time, so it plays right faster too. F10 changes it while playing."
++             : "Adaptive paces the game the way the console did. F10 changes it"
++               " while playing.";
++    r->kind  = ROW_CHOICE; r->choices = k_frame_caps; r->ival = &g_frame_cap_index;
++    r++;
++
+     r->label = "Frame interpolation";
+     r->help  = "Draw frames between the game's own: smoother motion while the game"
+                " still runs at 60. Best with Variable refresh rate.";
+     r->kind  = ROW_INT; r->lo = 1; r->hi = 4; r->ival = &g_settings.frame_interp;
+     r++;
+ 
+-    g_video_count = (int)(r - g_video_rows);
++    g_gfx_count = (int)(r - g_gfx_rows);
+ }
+ 
+ static const char *link_mode_label(int i)
+@@ -406,10 +474,10 @@ static void row_value(const Row *r, char *out, size_t n)
+ #endif
+         else if (r->ival == &g_link_mode)
+             snprintf(out, n, "%s", link_mode_label(*r->ival));
+-        else if (r->ival == &g_aniso_index)
+-            snprintf(out, n, "%s", k_aniso_names[*r->ival]);
+-        else
++        else if (r->ival == &g_frame_cap_index)
+             snprintf(out, n, "%s", frame_cap_label(*r->ival));
++        else
++            snprintf(out, n, "%s", r->choices[*r->ival]);
+         break;
+     default:
+         snprintf(out, n, "%s", r->text ? r->text : "");
+@@ -437,6 +505,19 @@ static void row_move(Row *r, int delta)
+     default:
+         break;
+     }
++    /* Rows written only once moved (settings_save). */
++    if (r->ival == &g_hdr_nits_index)
++        g_hdr_nits_edited = 1;
++    else if (r->ival == &g_hdr_peak_index)
++        g_hdr_peak_edited = 1;
++    else {
++        int t;
++
++        for (t = 0; t < TITLE_ROWS; t++)
++            if (r->ival == &g_title_index[t])
++                g_title_edited[t] = 1;
++    }
++    g_save_error[0] = '\0';
+ }
+ 
+ static int row_can(const Row *r, int delta)
+@@ -502,8 +583,16 @@ static char g_release_exe[128];
+ static char g_release_version[96];
+ /* release.json's "look" ("sea": THEME_LOOK_SEA for the first-run screens)
+  * and "home_url" (the project's page, a link on them). */
+-static int  g_release_look = THEME_LOOK_DASHBOARD;
+-static char g_home_url[256];
++#ifdef LAUNCHER_LOOK_SEA
++#define LAUNCHER_LOOK THEME_LOOK_SEA         /* recomp_add_launcher(... LOOK sea) */
++#else
++#define LAUNCHER_LOOK THEME_LOOK_DASHBOARD
++#endif
++#ifndef LAUNCHER_HOME_URL
++#define LAUNCHER_HOME_URL ""
++#endif
++static int  g_release_look = LAUNCHER_LOOK;
++static char g_home_url[256] = LAUNCHER_HOME_URL;
+ static char g_update_repo[128];          /* "update_repo": updates, below */
+ static char g_user_dir[LAUNCHER_PATH];   /* where the builder builds it */
+ 
+@@ -1903,6 +1992,58 @@ static void settings_load(void)
+                 g_aniso_index = i;
+     }
+ 
++    /* HDR: the nearest of the offered values; one set by hand between
++     * two is kept unless the row is moved. */
++    {
++        int i, best = -1;
++
++        g_hdr_nits_index = 0;
++        for (i = 0; i < (int)(sizeof k_hdr_nits / sizeof k_hdr_nits[0]); i++) {
++            int d = abs(k_hdr_nits[i] - g_settings.hdr_brightness);
++            if (best < 0 || d < best) {
++                best = d;
++                g_hdr_nits_index = i;
++            }
++        }
++        g_hdr_nits_edited = 0;
++        g_hdr_peak_index = 0;
++        best = -1;
++        for (i = 0; i < (int)(sizeof k_hdr_peaks / sizeof k_hdr_peaks[0]); i++) {
++            int d = g_settings.hdr_peak == k_hdr_peaks[i] ? 0
++                  : (k_hdr_peaks[i] <= 0 || g_settings.hdr_peak <= 0) ? 1 << 30
++                  : abs(k_hdr_peaks[i] - g_settings.hdr_peak);
++            if (best < 0 || d < best) {
++                best = d;
++                g_hdr_peak_index = i;
++            }
++        }
++        g_hdr_peak_edited = 0;
++    }
++
++    /* The title's rows: its value as one of the row's; anything else (set
++     * by hand) shows as the first and is kept unless the row is moved. */
++    {
++        char ini[1024], v[512];
++        int t, k;
++
++        if (!recomp_settings_path(g_title_id, ini, sizeof ini))
++            ini[0] = '\0';
++        for (t = 0; t < TITLE_ROWS; t++) {
++            int got = recomp_settings_title_value(ini[0] ? ini : NULL,
++                                                  launcher_title_rows[t].key, v, sizeof v);
++
++            g_title_index[t] = 0;
++            g_title_edited[t] = 0;
++            if (!got)
++                continue;
++            for (k = 0; launcher_title_rows[t].vals[k]; k++)
++                if (strcasecmp(v, launcher_title_rows[t].vals[k]) == 0) {
++                    g_title_index[t] = k;
++                    break;
++                }
++        }
++    }
++
+     g_link_mode = LINK_OFF;
+     {
+         int i;
+@@ -1958,6 +2099,46 @@ static int settings_save(void)
+     snprintf(g_settings.frame_cap, sizeof g_settings.frame_cap, "%s",
+              k_frame_caps[g_frame_cap_index]);
+     g_settings.anisotropy = k_aniso_values[g_aniso_index];
++    /* HDR brightness and highlights: the player's choice when moved, else
++     * what the file holds now (the F2 menu may have changed it while the
++     * launcher was open), not what it held when the launcher started. */
++    {
++        char ini[1024];
++        RecompSettings now;
++
++        if (recomp_settings_path(g_title_id, ini, sizeof ini) &&
++            recomp_settings_read(ini, &now)) {
++            g_settings.hdr_brightness = now.hdr_brightness;
++            g_settings.hdr_peak = now.hdr_peak;
++        }
++    }
++    if (g_hdr_nits_edited)
++        g_settings.hdr_brightness = k_hdr_nits[g_hdr_nits_index];
++    if (g_hdr_peak_edited)
++        g_settings.hdr_peak = k_hdr_peaks[g_hdr_peak_index];
++    {
++        char ini[1024], v[512];
++        int t, k;
++
++        if (!recomp_settings_path(g_title_id, ini, sizeof ini))
++            ini[0] = '\0';
++        recomp_settings_title_clear();      /* a retry stages afresh, from the file now */
++        for (t = 0; t < TITLE_ROWS; t++) {
++            const LauncherTitleRow *tr = &launcher_title_rows[t];
++
++            if (g_title_edited[t])
++                recomp_settings_title_set(tr->key, tr->vals[g_title_index[t]]);
++            /* First written to a file from before this line -- moved or not,
++             * since every save writes every line: the lines it replaces,
++             * still at their old defaults, now follow it, as the game's own
++             * upgrade would have made them. Rates the player chose stay. */
++            if (ini[0] && recomp_settings_title_value(ini, tr->key, v, sizeof v) == 1)
++                for (k = 0; tr->upgrade[k] && tr->upgrade[k + 1]; k += 2)
++                    if (recomp_settings_title_value(ini, tr->upgrade[k], v, sizeof v) == 2 &&
++                        strcasecmp(v, tr->upgrade[k + 1]) == 0)
++                        recomp_settings_title_set(tr->upgrade[k], "default");
++        }
++    }
+     if (g_res_index != g_res_loaded)
+         g_settings.resolution = recomp_resolution_choices[g_res_index];
+     if (g_link_mode != LINK_BY_HAND)
+@@ -2073,9 +2254,9 @@ static int pad_poll(int *dx, int *dy, int *accept, int *cancel, int *tab)
+ /* ----------------------------------------------------------------- state */
+ 
+ /* HOME is a self-building release's: Play, the version and its updates. */
+-typedef enum { TAB_HOME, TAB_VIDEO, TAB_INPUT, TAB_LINK, TAB_ABOUT, TAB_COUNT } Tab;
++typedef enum { TAB_HOME, TAB_VIDEO, TAB_GFX, TAB_INPUT, TAB_LINK, TAB_ABOUT, TAB_COUNT } Tab;
+ static const char *const k_tab_names[TAB_COUNT] = {
+-    "HOME", "VIDEO", "INPUT", "SYSTEM LINK", "ABOUT"
++    "HOME", "VIDEO", "GRAPHICS", "INPUT", "SYSTEM LINK", "ABOUT"
+ };
+ 
+ static Tab    g_tab;
+@@ -2092,6 +2273,10 @@ static Row *tab_rows(int *count)
+         *count = g_video_count;
+         return g_video_rows;
+     }
++    if (g_tab == TAB_GFX) {
++        *count = g_gfx_count;
++        return g_gfx_rows;
++    }
+     if (g_tab == TAB_LINK) {
+         *count = g_link_count;
+         return g_link_rows;
+@@ -2159,7 +2344,7 @@ static int first_tab(void)
+ static ThemeRect tab_rect(int i)
+ {
+     ThemeRect r;
+-    r.w = 130;
++    r.w = 116;                          /* six tabs in a release, 780 units */
+     r.h = 40;
+     r.x = 60 + (i - first_tab()) * (r.w + 14);
+     /* Under the sea look's rope, which ends at 89. */
+@@ -2220,6 +2405,7 @@ static void set_tab(Tab t)
+ static void rows_for_tab(void)
+ {
+     g_rows_on_tab = (g_tab == TAB_VIDEO) ? g_video_count
++                  : (g_tab == TAB_GFX)   ? g_gfx_count
+                   : (g_tab == TAB_INPUT) ? BIND_ROWS_VISIBLE
+                   : (g_tab == TAB_LINK)  ? g_link_count
+                   : (g_tab == TAB_ABOUT && upd_available()) ? 2 : 0;
+@@ -2229,7 +2415,16 @@ static void rows_for_tab(void)
+ 
+ static void do_play(void)
+ {
+-    settings_save();
++    /* Not started on settings it could not save: the game would read the
++     * old ones. What was chosen stays, for another try. */
++    if (!settings_save()) {
++        char ini[1024];
++
++        snprintf(g_save_error, sizeof g_save_error,
++                 "Your settings could not be saved to %s, so the game was not started.",
++                 recomp_settings_path(g_title_id, ini, sizeof ini) ? ini : "the settings file");
++        return;
++    }
+     bindings_save();
+     if (launch_game())
+         lhost_close();
+@@ -2436,7 +2631,9 @@ static int draw_rows(const Row *rows, int count, int wrap_help)
+ 
+     r.x = 62; r.y = 168 + count * 62 + 10;
+     r.w = g_cw - 124; r.h = 46;
+-    if (g_sel < count) {
++    if (g_save_error[0]) {
++        theme_text_wrapped(r, g_save_error, 11, THEME_TEXT);
++    } else if (g_sel < count) {
+         if (wrap_help)
+             theme_text_wrapped(r, row_help(&rows[g_sel]), 11, THEME_TEXT_DIM);
+         else
+@@ -3030,20 +3227,30 @@ static const char *const k_step_short[BUILD_STEPS] = {
+ /* The footer's links, left to right after the version. */
+ enum { LINK_LOG, LINK_FOLDER, LINK_HOME, LINK_COUNT };
+ 
++/* The log and its folder are the builder's, so a release's only; a
++ * launcher built beside the game (a developer's build) has neither. */
++static int sea_link_shown(int i)
++{
++    if (i == LINK_HOME)
++        return g_home_url[0] != '\0';
++    return g_release && g_user_dir[0];
++}
++
++/* Left to right after the version, each after the shown ones before it. */
+ static ThemeRect sea_link_rect(int i)
+ {
+-    static const int k_x[LINK_COUNT] = { 150, 236, 372 }, k_w[LINK_COUNT] = { 66, 120, 50 };
++    static const int k_w[LINK_COUNT] = { 66, 120, 50 }, k_gap[LINK_COUNT] = { 20, 16, 0 };
+     ThemeRect r;
++    int j;
+ 
+-    r.x = k_x[i]; r.w = k_w[i]; r.y = g_ch - 64; r.h = 24;
++    r.x = 150;
++    for (j = 0; j < i; j++)
++        if (sea_link_shown(j))
++            r.x += k_w[j] + k_gap[j];
++    r.w = k_w[i]; r.y = g_ch - 64; r.h = 24;
+     return r;
+ }
+ 
+-static int sea_link_shown(int i)
+-{
+-    return i != LINK_HOME || g_home_url[0];
+-}
+-
+ /* SET SAIL on the done screen. */
+ static ThemeRect sea_ok_rect(void)
+ {
+@@ -3119,7 +3326,8 @@ static void sea_footer(void)
+ 
+     theme_hline(48, g_cw - 48, g_ch - 92, RGB(0x2B, 0x42, 0x58), 1.0, 0);
+     r.x = 48; r.y = g_ch - 64; r.w = 100; r.h = 24;
+-    theme_text(r, g_release_version, 11, 400, THEME_SLATE, THEME_LEFT);
++    theme_text(r, g_release ? g_release_version : "Dev build", 11, 400,
++               THEME_SLATE, THEME_LEFT);
+     for (i = 0; i < LINK_COUNT; i++)
+         if (sea_link_shown(i)) {
+             ThemeRect t;
+@@ -3926,14 +4134,27 @@ static void about_toggle(int i)
+     upd_prefs_save();
+ }
+ 
++/* Where a tab without the settings' help line says the save failed. */
++static void draw_save_error(void)
++{
++    ThemeRect r;
++
++    if (!g_save_error[0])
++        return;
++    r.x = 60; r.y = g_ch - 136; r.w = g_cw - 120; r.h = 40;
++    theme_text_wrapped(r, g_save_error, 11, THEME_TEXT);
++}
++
+ static void draw(void)
+ {
+     ThemeRect r;
+     int i;
+ 
+-    /* A release in its own look throughout, the first run (the disc, the
+-     * build, done), Home and the settings alike; otherwise the toolkit's. */
+-    theme_set_look(g_release ? g_release_look : THEME_LOOK_DASHBOARD);
++    /* The title's own look throughout: a release's first run (the disc,
++     * the build, done), Home and the settings alike, and the settings of a
++     * build made beside the game. The toolkit's look unless the title has
++     * one (recomp_add_launcher LOOK, or release.json's "look"). */
++    theme_set_look(g_release_look);
+     theme_background(g_pulse);
+ 
+     if (theme_look() == THEME_LOOK_SEA) {
+@@ -3982,10 +4203,13 @@ static void draw(void)
+ 
+     if (g_tab == TAB_HOME) {
+         draw_home();
++        draw_save_error();
+         sea_footer();
+         return;
+     } else if (g_tab == TAB_VIDEO) {
+         draw_rows(g_video_rows, g_video_count, 0);
++    } else if (g_tab == TAB_GFX) {
++        draw_rows(g_gfx_rows, g_gfx_count, 0);
+     } else if (g_tab == TAB_LINK) {
+         draw_link();
+     } else if (g_tab == TAB_INPUT) {
+@@ -4145,7 +4369,7 @@ static void draw(void)
+         ThemeRect p = row_rect(0);
+         char line[1024];
+ 
+-        p.h = 190;
++        p.h = 208;                      /* room for the note's second line */
+         theme_panel(p, 0.25);
+         p.x += 24; p.y += 18; p.w -= 48; p.h = 26;
+         theme_text(p, g_title_name, 15, 700, THEME_TEXT, THEME_LEFT);
+@@ -4191,6 +4415,8 @@ static void draw(void)
+             draw_about_updates();
+     }
+ 
++    if (g_tab == TAB_INPUT || g_tab == TAB_ABOUT)
++        draw_save_error();
+     if (theme_look() == THEME_LOOK_SEA) {
+         ThemeRect b;
+ 
+@@ -4271,12 +4497,12 @@ void launcher_init(void)
+     bindings_load();
+     build_rows();
+     g_tab = g_tab_from = (Tab)first_tab();
+-    /* RECOMP_LAUNCHER_TAB=video|input|link|about: open on that tab, for a
++    /* RECOMP_LAUNCHER_TAB=video|graphics|input|link|about: open on that tab, for a
+      * script taking each tab's picture (RECOMP_LAUNCHER_SHOT). */
+     {
+         const char *tab = getenv("RECOMP_LAUNCHER_TAB");
+         static const char *const k_tab_keys[TAB_COUNT] = {
+-            "home", "video", "input", "link", "about"
++            "home", "video", "graphics", "input", "link", "about"
+         };
+         int i;
+ 
+diff --git a/src/launcher/launcher.h b/src/launcher/launcher.h
+index 3e2d0a9..d96aa68 100644
+--- a/src/launcher/launcher.h
++++ b/src/launcher/launcher.h
+@@ -17,6 +17,30 @@
+ 
+ #define LAUNCHER_WINDOW_W 900
+ #define LAUNCHER_WINDOW_H 862           /* nine Video rows, their help, the footer */
++/* On Windows the window is these units times the display's scale (100%,
++ * 150%...) times this, text and all: the launcher was drawn at 100%
++ * whatever the display said, and so small on a 4K screen at 150%. Smaller
++ * only where the screen has no room for it (launcher_win32.c). */
++#define LAUNCHER_ZOOM 1.0
++
++/* A title's own setting, offered on the Graphics tab: a line of the
++ * title's settings file (RECOMP_TITLE_SETTINGS_HEADER), its values as
++ * written there and as shown, each list ending in NULL. A title names a
++ * header defining launcher_title_rows[] of these with
++ * recomp_add_launcher(... ROWS <header.h>). */
++typedef struct LauncherTitleRow {
++    const char *key;
++    const char *label;
++    const char *help;
++    const char *vals[13];
++    const char *names[13];
++    /* For a line that replaces older ones: pairs of a key and its old
++     * default, NULL ending them. The first time this row is written to a
++     * file that does not have its line yet, each of those lines still at
++     * its old default becomes "default", as the game's own upgrade of the
++     * file would make it. */
++    const char *upgrade[17];
++} LauncherTitleRow;
+ 
+ /* Keys, as the front end reports them and as launcher.c asks after them. A
+  * letter or a digit is itself, upper case ('A'..'Z', '0'..'9'), as a
+diff --git a/src/launcher/launcher_sdl.c b/src/launcher/launcher_sdl.c
+index a26e9f0..a171808 100644
+--- a/src/launcher/launcher_sdl.c
++++ b/src/launcher/launcher_sdl.c
+@@ -43,7 +43,11 @@
+ extern char **environ;
+ 
+ #include "launcher_theme_buf.h"
++#ifdef LAUNCHER_ICON_HEADER
++#include LAUNCHER_ICON_HEADER            /* recomp_add_launcher(... ICON_RGBA) */
++#else
+ #include "recomp_icon.h"
++#endif
+ 
+ #if defined(__APPLE__)
+ void launcher_cocoa_present(void *nswindow, void *cgimage);   /* launcher_cocoa.m */
+@@ -576,7 +580,7 @@ int main(int argc, char **argv)
+         return 1;
+     }
+     {
+-        /* The toolkit's icon (assets/icon), for the title bar and the dock or
++        /* The title's icon, else the toolkit's (assets/icon), for the title bar and the dock or
+          * task bar. SDL copies it, so the surface goes straight away. */
+         SDL_Surface *icon = SDL_CreateSurfaceFrom(RECOMP_ICON_SIZE, RECOMP_ICON_SIZE,
+                                                   SDL_PIXELFORMAT_RGBA32,
+diff --git a/src/launcher/launcher_theme.c b/src/launcher/launcher_theme.c
+index 4e10408..be56608 100644
+--- a/src/launcher/launcher_theme.c
++++ b/src/launcher/launcher_theme.c
+@@ -40,6 +40,7 @@ uint32_t theme_map_colour(uint32_t c)
+     if (g_look != THEME_LOOK_SEA)
+         return c;
+     if (c == THEME_GREEN)    return THEME_BRASS;
++    if (c == THEME_GREEN_DIM) return THEME_BRASS_DARK;
+     if (c == THEME_TEXT)     return THEME_CREAM;
+     if (c == THEME_TEXT_DIM) return THEME_SLATE;
+     return c;
+@@ -77,6 +78,9 @@ static void blend(int x, int y, int r, int g, int b, double a)
+  * a pixel every frame is most of a frame on a Retina display. */
+ static float *g_bg_dist, *g_bg_vignette;
+ static int    g_bg_w, g_bg_h;
++/* The sea look's water, which does not breathe: drawn once a size and
++ * copied each frame after that (a 4K screen at 150% is 1.7M pixels). */
++static uint32_t *g_bg_sea;
+ 
+ static int background_cache(void)
+ {
+@@ -88,6 +92,8 @@ static int background_cache(void)
+         return 1;
+     free(g_bg_dist);
+     free(g_bg_vignette);
++    free(g_bg_sea);
++    g_bg_sea = NULL;
+     g_bg_dist = malloc(n * sizeof *g_bg_dist);
+     g_bg_vignette = malloc(n * sizeof *g_bg_vignette);
+     if (!g_bg_dist || !g_bg_vignette) {
+@@ -129,6 +135,10 @@ void theme_background(double pulse)
+         const double reach = theme_w * 0.75;
+ 
+         n = (size_t)theme_w * theme_h;
++        if (g_bg_sea) {
++            memcpy(theme_px, g_bg_sea, n * sizeof *theme_px);
++            return;
++        }
+         for (i = 0; i < n; i++) {
+             double t = clamp01(g_bg_dist[i] / reach), k = g_bg_vignette[i];
+             /* #16324A at the centre, #0E2236 halfway, #081624 at the edge. */
+@@ -140,6 +150,9 @@ void theme_background(double pulse)
+             theme_px[i] = ((uint32_t)(r - r * k) << 16) | ((uint32_t)(g - g * k) << 8) |
+                           (uint32_t)(b - b * k);
+         }
++        g_bg_sea = malloc(n * sizeof *g_bg_sea);     /* none: drawn each time */
++        if (g_bg_sea)
++            memcpy(g_bg_sea, theme_px, n * sizeof *g_bg_sea);
+         return;
+     }
+ 
+@@ -379,6 +392,7 @@ void theme_arrows(ThemeRect r, int can_left, int can_right, double lit)
+     const double s = theme_scale;
+     const int size = (int)(7 * s);
+     const double a = 0.25 + 0.65 * lit;
++    const uint32_t c = theme_map_colour(THEME_GREEN);   /* brass at sea */
+     int cy = (int)((r.y + r.h / 2) * s);
+     int left = (int)(r.x * s), right = (int)((r.x + r.w) * s) - 1;
+     int i;
+@@ -389,9 +403,9 @@ void theme_arrows(ThemeRect r, int can_left, int can_right, double lit)
+ 
+         for (j = -run / 2; j <= run / 2; j++) {
+             if (can_left)
+-                blend(left + i, cy + j, 0x9B, 0xCE, 0x1E, a);
++                blend(left + i, cy + j, CR(c), CG(c), CB(c), a);
+             if (can_right)
+-                blend(right - i, cy + j, 0x9B, 0xCE, 0x1E, a);
++                blend(right - i, cy + j, CR(c), CG(c), CB(c), a);
+         }
+     }
+ }
+diff --git a/src/launcher/launcher_theme.h b/src/launcher/launcher_theme.h
+index 57154ee..1ad14e5 100644
+--- a/src/launcher/launcher_theme.h
++++ b/src/launcher/launcher_theme.h
+@@ -39,13 +39,14 @@ typedef struct ThemeRect { int x, y, w, h; } ThemeRect;
+  * and theme_present puts it on screen in one go, so nothing flickers. */
+ int  theme_begin(int width, int height);
+ void theme_shutdown(void);
++/* Pixels per window unit, for a display with more than one (Retina, or
++ * Windows at 150%): the buffer is drawn at the display's own resolution
++ * rather than stretched up to it. Takes effect at the next theme_begin; 1
++ * until then. */
++void theme_set_scale(double scale);
+ #ifdef _WIN32
+ void theme_present(HDC dc);
+ #else
+-/* Pixels per window unit, for a display with more than one (Retina): the
+- * buffer is drawn at the display's own resolution rather than stretched up
+- * to it. Takes effect at the next theme_begin; 1 until then. */
+-void theme_set_scale(double scale);
+ /* The buffer as it is now, for the front end to put on screen, or NULL.
+  * macOS: a CGImageRef the caller releases, a copy, so drawing the next
+  * frame does not reach into the one being shown. Linux: the buffer itself
+diff --git a/src/launcher/launcher_theme_gdi.c b/src/launcher/launcher_theme_gdi.c
+index a47688f..f8d9ab5 100644
+--- a/src/launcher/launcher_theme_gdi.c
++++ b/src/launcher/launcher_theme_gdi.c
+@@ -3,7 +3,9 @@
+  * buffer, a 32-bit DIB, and the text, which goes through GDI. GDI can draw
+  * into the same DIB the shapes are written into (launcher_theme.c) and
+  * already knows how to shape and hint a font. The launcher asks Windows not
+- * to scale it, so a window unit is a pixel here.
++ * to scale it and scales itself: a window unit is theme_scale pixels
++ * (theme_set_scale, from the display's DPI), so the buffer and the text are
++ * drawn at the display's own resolution, not stretched up to it.
+  */
+ #include "launcher_theme.h"
+ #include "launcher_theme_buf.h"
+@@ -14,19 +16,27 @@
+ 
+ static HDC      g_dc;
+ static HBITMAP  g_bmp, g_old;
++static double   g_want_scale = 1.0;
++
++void theme_set_scale(double scale)
++{
++    g_want_scale = scale > 0.0 ? scale : 1.0;     /* the window's, whatever it is */
++}
+ 
+ int theme_begin(int width, int height)
+ {
+     BITMAPINFO bi;
++    int pw = (int)(width * g_want_scale + 0.5);
++    int ph = (int)(height * g_want_scale + 0.5);
+ 
+-    if (g_dc && width == theme_w && height == theme_h)
++    if (g_dc && pw == theme_w && ph == theme_h && theme_scale == (double)pw / width)
+         return 1;
+     theme_shutdown();
+ 
+     memset(&bi, 0, sizeof bi);
+     bi.bmiHeader.biSize        = sizeof bi.bmiHeader;
+-    bi.bmiHeader.biWidth       = width;
+-    bi.bmiHeader.biHeight      = -height;          /* top-down */
++    bi.bmiHeader.biWidth       = pw;
++    bi.bmiHeader.biHeight      = -ph;              /* top-down */
+     bi.bmiHeader.biPlanes      = 1;
+     bi.bmiHeader.biBitCount    = 32;
+     bi.bmiHeader.biCompression = BI_RGB;
+@@ -41,9 +51,9 @@ int theme_begin(int width, int height)
+         return 0;
+     }
+     g_old = (HBITMAP)SelectObject(g_dc, g_bmp);
+-    theme_w = width;
+-    theme_h = height;
+-    theme_scale = 1.0;
++    theme_w = pw;
++    theme_h = ph;
++    theme_scale = (double)pw / width;
+     SetBkMode(g_dc, TRANSPARENT);
+     return 1;
+ }
+@@ -69,6 +79,31 @@ void theme_present(HDC dc)
+ 
+ /* --------------------------------------------------------------- text */
+ 
++/* A face that is on every Windows install, and is not the console's.
++ * Segoe UI where it exists, Arial where it does not; Georgia for the sea
++ * look's serif. `size` is in points at a unit's scale. */
++static HFONT make_font(int size, int weight)
++{
++    return CreateFontA(-(int)(size * 96.0 / 72.0 * theme_scale + 0.5), 0, 0, 0, weight,
++                       FALSE, FALSE, FALSE,
++                       DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
++                       CLEARTYPE_QUALITY,
++                       DEFAULT_PITCH | (theme_serif ? FF_ROMAN : FF_SWISS),
++                       theme_serif ? "Georgia" : "Segoe UI");
++}
++
++/* A rectangle in window units as the buffer's pixels. */
++static RECT px_rect(ThemeRect r)
++{
++    RECT rc;
++
++    rc.left = (int)(r.x * theme_scale + 0.5);
++    rc.top = (int)(r.y * theme_scale + 0.5);
++    rc.right = (int)((r.x + r.w) * theme_scale + 0.5);
++    rc.bottom = (int)((r.y + r.h) * theme_scale + 0.5);
++    return rc;
++}
++
+ void theme_text(ThemeRect r, const char *text, int size, int weight,
+                 COLORREF colour, ThemeAlign align)
+ {
+@@ -79,22 +114,13 @@ void theme_text(ThemeRect r, const char *text, int size, int weight,
+     if (!g_dc || !text)
+         return;
+ 
+-    /* A face that is on every Windows install, and is not the console's.
+-     * Segoe UI where it exists, Arial where it does not. */
+-    font = CreateFontA(-MulDiv(size, 96, 72), 0, 0, 0, weight, FALSE, FALSE, FALSE,
+-                       DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+-                       CLEARTYPE_QUALITY,
+-                       DEFAULT_PITCH | (theme_serif ? FF_ROMAN : FF_SWISS),
+-                       theme_serif ? "Georgia" : "Segoe UI");
++    font = make_font(size, weight);
+     if (!font)
+         return;
+     old = (HFONT)SelectObject(g_dc, font);
+     SetTextColor(g_dc, theme_map_colour(colour));
+ 
+-    rc.left = r.x;
+-    rc.top = r.y;
+-    rc.right = r.x + r.w;
+-    rc.bottom = r.y + r.h;
++    rc = px_rect(r);
+     if (align == THEME_CENTRE) flags |= DT_CENTER;
+     else if (align == THEME_RIGHT) flags |= DT_RIGHT;
+ 
+@@ -111,24 +137,17 @@ int theme_text_wrapped(ThemeRect r, const char *text, int size, COLORREF colour)
+ 
+     if (!g_dc || !text)
+         return 0;
+-    font = CreateFontA(-MulDiv(size, 96, 72), 0, 0, 0, 400, FALSE, FALSE, FALSE,
+-                       DEFAULT_CHARSET, OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS,
+-                       CLEARTYPE_QUALITY,
+-                       DEFAULT_PITCH | (theme_serif ? FF_ROMAN : FF_SWISS),
+-                       theme_serif ? "Georgia" : "Segoe UI");
++    font = make_font(size, 400);
+     if (!font)
+         return 0;
+     old = (HFONT)SelectObject(g_dc, font);
+     SetTextColor(g_dc, theme_map_colour(colour));
+ 
+-    rc.left = r.x;
+-    rc.top = r.y;
+-    rc.right = r.x + r.w;
+-    rc.bottom = r.y + r.h;
++    rc = px_rect(r);
+     /* The whole text's height first: DrawText's own answer stops at r. */
+     calc = rc;
+     DrawTextA(g_dc, text, -1, &calc, DT_WORDBREAK | DT_TOP | DT_NOPREFIX | DT_CALCRECT);
+-    height = calc.bottom - calc.top;
++    height = (int)((calc.bottom - calc.top) / theme_scale + 0.5);   /* in units */
+     DrawTextA(g_dc, text, -1, &rc, DT_WORDBREAK | DT_TOP | DT_NOPREFIX);
+     SelectObject(g_dc, old);
+     DeleteObject(font);
+diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
+index ca1613f..912d1ec 100644
+--- a/src/launcher/launcher_win32.c
++++ b/src/launcher/launcher_win32.c
+@@ -13,12 +13,14 @@
+ #include <shobjidl.h>
+ #include <shellapi.h>
+ 
++#include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+ 
+ #include "launcher.h"
+ #include "launcher_theme.h"
++#include "launcher_theme_buf.h"             /* theme_scale: the one drawing uses */
+ 
+ static HWND g_hwnd;
+ 
+@@ -413,6 +415,130 @@ static int key_of(WPARAM vk)
+     }
+ }
+ 
++/* Pixels per window unit: the scale of the display the window is on (125%,
++ * 150%...) times LAUNCHER_ZOOM, made smaller only when the window would
++ * not fit that display's work area. launcher.c lays out and is told
++ * positions in units. Per monitor: moved to a display at another scale,
++ * the window is resized and redrawn at that scale (WM_DPICHANGED) rather
++ * than stretched by Windows. */
++static double   g_scale = 1.0;
++static UINT     g_dpi = 96;
++
++#define LAUNCHER_STYLE (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)
++#ifndef WM_DPICHANGED
++#define WM_DPICHANGED 0x02E0
++#endif
++
++/* The per-monitor calls are Windows 10's: looked up, so the launcher still
++ * starts (system DPI only) where they are missing. */
++typedef BOOL (WINAPI *SetDpiCtxFn)(HANDLE);
++typedef UINT (WINAPI *GetDpiWndFn)(HWND);
++typedef BOOL (WINAPI *AdjustForDpiFn)(LPRECT, DWORD, BOOL, DWORD, UINT);
++static GetDpiWndFn    p_GetDpiForWindow;
++static AdjustForDpiFn p_AdjustWindowRectExForDpi;
++
++static void dpi_aware(void)
++{
++    HMODULE user = GetModuleHandleA("user32.dll");
++    SetDpiCtxFn set_ctx = user ? (SetDpiCtxFn)(void (*)(void))
++        GetProcAddress(user, "SetProcessDpiAwarenessContext") : NULL;
++
++    if (user) {
++        p_GetDpiForWindow = (GetDpiWndFn)(void (*)(void))
++            GetProcAddress(user, "GetDpiForWindow");
++        p_AdjustWindowRectExForDpi = (AdjustForDpiFn)(void (*)(void))
++            GetProcAddress(user, "AdjustWindowRectExForDpi");
++    }
++    /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 is (HANDLE)-4. */
++    if (!set_ctx || !set_ctx((HANDLE)(INT_PTR)-4)) {
++        SetProcessDPIAware();
++        p_GetDpiForWindow = NULL;       /* system DPI it is */
++    }
++}
++
++/* A position in pixels as a unit: the unit whose pixels, as the theme
++ * rounds a unit to the nearest pixel, hold this one -- so a click on a
++ * control's first or last painted pixel is on it at any scale. By the
++ * scale the buffer was actually drawn at (the window's pixels over its
++ * whole units), not the one asked for. */
++static int unit(int px)
++{
++    double s = theme_scale > 0.0 ? theme_scale : g_scale;
++
++    return (int)floor((px + 0.5) / s);
++}
++
++/* The window's outer size for a client area of w x h pixels at dpi. */
++static void outer_size(int w, int h, UINT dpi, int *ow, int *oh)
++{
++    RECT r = { 0, 0, w, h };
++
++    if (p_AdjustWindowRectExForDpi)
++        p_AdjustWindowRectExForDpi(&r, LAUNCHER_STYLE, FALSE, 0, dpi);
++    else
++        AdjustWindowRect(&r, LAUNCHER_STYLE, FALSE);
++    *ow = r.right - r.left;
++    *oh = r.bottom - r.top;
++}
++
++/* The scale for a display at dpi whose work area is `work`. */
++static double scale_for(UINT dpi, const RECT *work)
++{
++    double s = (dpi ? dpi / 96.0 : 1.0) * LAUNCHER_ZOOM, fit;
++    int fw, fh;
++
++    outer_size(0, 0, dpi, &fw, &fh);    /* the frame and caption alone */
++    fit = (double)(work->bottom - work->top - fh) / LAUNCHER_WINDOW_H;
++    if (fit < s)
++        s = fit;
++    fit = (double)(work->right - work->left - fw) / LAUNCHER_WINDOW_W;
++    if (fit < s)
++        s = fit;
++    if (s < 0.25)                       /* a work area too small to mean anything */
++        s = 0.25;
++    return s;
++}
++
++static RECT monitor_work(HMONITOR mon)
++{
++    MONITORINFO mi;
++
++    memset(&mi, 0, sizeof mi);
++    mi.cbSize = sizeof mi;
++    if (!mon || !GetMonitorInfoA(mon, &mi))
++        SystemParametersInfoA(SPI_GETWORKAREA, 0, &mi.rcWork, 0);
++    return mi.rcWork;
++}
++
++/* Size the window for dpi on monitor `mon`, its top left at (x, y), or
++ * where it is when x is CW_USEDEFAULT, moved as far as it takes to lie
++ * inside that monitor's work area. */
++static void apply_scale(HWND h, UINT dpi, HMONITOR mon, int x, int y)
++{
++    RECT work = monitor_work(mon);
++    int ow, oh;
++
++    g_dpi = dpi;
++    g_scale = scale_for(dpi, &work);
++    theme_set_scale(g_scale);
++    outer_size((int)(LAUNCHER_WINDOW_W * g_scale + 0.5),
++               (int)(LAUNCHER_WINDOW_H * g_scale + 0.5), dpi, &ow, &oh);
++    if (!h)
++        return;
++    if (x == CW_USEDEFAULT) {
++        RECT at;
++
++        GetWindowRect(h, &at);
++        x = at.left;
++        y = at.top;
++    }
++    if (x + ow > work.right)  x = work.right - ow;
++    if (y + oh > work.bottom) y = work.bottom - oh;
++    if (x < work.left)        x = work.left;
++    if (y < work.top)         y = work.top;
++    SetWindowPos(h, NULL, x, y, ow, oh, SWP_NOZORDER | SWP_NOACTIVATE);
++}
++
+ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+ {
+     switch (msg) {
+@@ -437,7 +563,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+         return 0;
+     case WM_LBUTTONDOWN:
+         if (!launcher_mouse_button(LMOUSE_LEFT))
+-            launcher_click(LOWORD(lp), HIWORD(lp));
++            launcher_click(unit(LOWORD(lp)), unit(HIWORD(lp)));
+         InvalidateRect(h, NULL, FALSE);
+         return 0;
+     case WM_RBUTTONDOWN:
+@@ -451,7 +577,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+         InvalidateRect(h, NULL, FALSE);
+         return msg == WM_XBUTTONDOWN ? TRUE : 0;
+     case WM_MOUSEMOVE:
+-        launcher_hover(LOWORD(lp), HIWORD(lp));
++        launcher_hover(unit(LOWORD(lp)), unit(HIWORD(lp)));
+         InvalidateRect(h, NULL, FALSE);
+         return 0;
+     case WM_MOUSEWHEEL: {
+@@ -470,7 +596,7 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+         pt.y = (short)HIWORD(lp);
+         ScreenToClient(h, &pt);
+         if (rows) {
+-            launcher_wheel(-rows, pt.x, pt.y);
++            launcher_wheel(-rows, unit(pt.x), unit(pt.y));
+             InvalidateRect(h, NULL, FALSE);
+         }
+         return 0;
+@@ -479,8 +605,28 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+         launcher_tick();
+         InvalidateRect(h, NULL, FALSE);
+         return 0;
++    case WM_DPICHANGED: {
++        /* Moved to a display at another scale: Windows suggests where the
++         * window goes; its size is ours, from the same units. */
++        const RECT *at = (const RECT *)lp;
++
++        apply_scale(h, HIWORD(wp), MonitorFromRect(at, MONITOR_DEFAULTTONEAREST),
++                    at->left, at->top);
++        InvalidateRect(h, NULL, FALSE);
++        return 0;
++    }
++    case WM_EXITSIZEMOVE: {
++        /* Dragged to another display at the same scale (whose work area may
++         * be smaller), or partly off this one: fit it and put it back inside
++         * the work area, so Play and the footer are never out of reach. A
++         * change of scale came as WM_DPICHANGED. */
++        apply_scale(h, g_dpi, MonitorFromWindow(h, MONITOR_DEFAULTTONEAREST),
++                    CW_USEDEFAULT, 0);
++        return 0;
++    }
+     case WM_SIZE:
+-        launcher_resize(LOWORD(lp), HIWORD(lp));
++        launcher_resize((int)(LOWORD(lp) / g_scale + 0.5),
++                        (int)(HIWORD(lp) / g_scale + 0.5));
+         InvalidateRect(h, NULL, FALSE);
+         return 0;
+     case WM_PICKED:
+@@ -503,16 +649,27 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+ {
+     WNDCLASSA wc;
+     MSG msg;
+-    RECT r;
++    int ow, oh;
+ 
+     (void)prev; (void)cmd;
+ 
+     /* Before any window exists: otherwise Windows draws us smaller and
+      * scales the result up, which on a look made of soft edges and
+      * glows shows as a blur over all of it. */
+-    SetProcessDPIAware();
++    dpi_aware();
+ 
+     launcher_init();
++    {
++        /* A first guess, the primary display's, for the window's size;
++         * once it exists, the display it actually opened on decides. */
++        HDC screen = GetDC(NULL);
++        UINT dpi = screen ? (UINT)GetDeviceCaps(screen, LOGPIXELSY) : 96;
++        POINT origin = { 0, 0 };
++
++        if (screen)
++            ReleaseDC(NULL, screen);
++        apply_scale(NULL, dpi, MonitorFromPoint(origin, MONITOR_DEFAULTTOPRIMARY), 0, 0);
++    }
+ 
+     memset(&wc, 0, sizeof wc);
+     wc.lpfnWndProc   = wndproc;
+@@ -523,23 +680,31 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+     if (!RegisterClassA(&wc))
+         return 1;
+ 
+-    r.left = r.top = 0;
+-    r.right = LAUNCHER_WINDOW_W;
+-    r.bottom = LAUNCHER_WINDOW_H;
+-    AdjustWindowRect(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX, FALSE);
++    outer_size((int)(LAUNCHER_WINDOW_W * g_scale + 0.5),
++               (int)(LAUNCHER_WINDOW_H * g_scale + 0.5), g_dpi, &ow, &oh);
+ 
+     {
+         char caption[160];
+ 
+         snprintf(caption, sizeof caption, "%s", launcher_title());
+         g_hwnd = CreateWindowA(wc.lpszClassName, caption,
+-                               WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
++                               LAUNCHER_STYLE,
+                                CW_USEDEFAULT, CW_USEDEFAULT,
+-                               r.right - r.left, r.bottom - r.top,
++                               ow, oh,
+                                NULL, NULL, inst, NULL);
+     }
+     if (!g_hwnd)
+         return 1;
++    if (p_GetDpiForWindow) {
++        UINT dpi = p_GetDpiForWindow(g_hwnd);
++        /* The display it actually opened on decides its size and place. */
++        apply_scale(g_hwnd, dpi, MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST),
++                    CW_USEDEFAULT, 0);
++    } else {
++        /* System DPI only: the size is right, the place may not be. */
++        apply_scale(g_hwnd, g_dpi, MonitorFromWindow(g_hwnd, MONITOR_DEFAULTTONEAREST),
++                    CW_USEDEFAULT, 0);
++    }
+     if (!theme_begin(LAUNCHER_WINDOW_W, LAUNCHER_WINDOW_H))
+         return 1;
+ 
+diff --git a/tools/release/make_release.py b/tools/release/make_release.py
+index 6371567..f65a05a 100644
+--- a/tools/release/make_release.py
++++ b/tools/release/make_release.py
+@@ -278,15 +278,91 @@ def macos_runtime(rel, sdk, sdl, cache):
+         shutil.copy2(f, rel / folder / f.name)
+ 
+ 
+-def macos_icon(dst):
+-    """The toolkit's icon as an .icns, from its PNGs."""
++def png_square_problem(path):
++    """Why `path` cannot be the release's icon, or None. It is read through
++    as a PNG decoder reads it: the signature, every chunk's CRC, IHDR first
++    and IEND last, and the IDAT data inflated to exactly the bytes its
++    width, height and pixel format need. Square, 16 pixels or more, not
++    interlaced. Checked before anything is replaced."""
++    import zlib
++    try:
++        data = path.read_bytes()
++    except OSError as e:
++        return f"cannot be read ({e.strerror})"
++    if data[:8] != b"\x89PNG\r\n\x1a\n":
++        return "is not a PNG"
++    pos, ihdr, idat, ended, plte = 8, None, [], False, None
++    while pos + 12 <= len(data):
++        n = int.from_bytes(data[pos:pos + 4], "big")
++        kind, body = data[pos + 4:pos + 8], data[pos + 8:pos + 8 + n]
++        if len(body) != n or pos + 12 + n > len(data):
++            return "is cut short"
++        if int.from_bytes(data[pos + 8 + n:pos + 12 + n], "big") != zlib.crc32(kind + body):
++            return f"is damaged (its {kind.decode('latin-1')} chunk fails its checksum)"
++        if ihdr is None and kind != b"IHDR":
++            return "is not a PNG (no IHDR first)"
++        if kind == b"IHDR":
++            if ihdr is not None:
++                return "is damaged (it has two IHDR chunks)"
++            ihdr = body
++        elif kind == b"PLTE":
++            if idat or plte is not None:
++                return "is damaged (its palette is out of place)"
++            plte = body
++        elif kind == b"IDAT":
++            idat.append(body)
++        elif kind == b"IEND":
++            ended = True
++            break
++        pos += 12 + n
++    if ihdr is None or len(ihdr) != 13 or not ended or not idat:
++        return "is cut short (no image data, or no end)"
++    w, h = int.from_bytes(ihdr[0:4], "big"), int.from_bytes(ihdr[4:8], "big")
++    depth, colour, interlace = ihdr[8], ihdr[9], ihdr[12]
++    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(colour)
++    depths = {0: (1, 2, 4, 8, 16), 2: (8, 16), 3: (1, 2, 4, 8), 4: (8, 16), 6: (8, 16)}
++    if channels is None or depth not in depths[colour] or interlace not in (0, 1) \
++            or ihdr[10] != 0 or ihdr[11] != 0:
++        return "is not a PNG this release can use"
++    if colour == 3 and (plte is None or not plte or len(plte) % 3 or len(plte) > 3 * (1 << depth)):
++        return "is damaged (an indexed PNG without a usable palette)"
++    if w > 4096:
++        return f"is {w}x{h}; 4096 pixels is the most an icon needs"
++    if w != h or w < 16:
++        return f"is {w}x{h}; it must be square, 16 pixels or more"
++    if colour not in (2, 6) or depth != 8:
++        return "must be 8-bit RGB or RGBA (save it without a palette or grey)"
++    if interlace:
++        return "is interlaced; save it without interlacing"
++    # Inflated no further than the image needs, so a small file cannot
++    # unpack into gigabytes; then every byte must be there, and no more.
++    need = h * (1 + (w * channels * depth + 7) // 8)
++    inflate = zlib.decompressobj()
++    try:
++        pixels = inflate.decompress(b"".join(idat), need + 1)
++    except zlib.error as e:
++        return f"is damaged (its image data does not inflate: {e})"
++    if len(pixels) != need or not inflate.eof or inflate.unconsumed_tail:
++        return "is damaged (its image data is the wrong size)"
++    filters = pixels[::need // h]
++    if any(b > 4 for b in filters):
++        return "is damaged (a row has an unknown filter)"
++    return None
++
++
++def macos_icon(dst, title_png=None):
++    """The toolkit's icon as an .icns, from its PNGs; or the title's, one
++    PNG (the recipe's icon_png) scaled to each size with sips."""
+     iconset = dst.parent / "icon.iconset"
+     iconset.mkdir()
+     png = ROOT / "assets/icon/png"
+     for size in (16, 32, 128, 256, 512):
+-        shutil.copy2(png / f"{size}.png", iconset / f"icon_{size}x{size}.png")
+-        if (png / f"{size * 2}.png").is_file():
+-            shutil.copy2(png / f"{size * 2}.png", iconset / f"icon_{size}x{size}@2x.png")
++        for px, name in ((size, f"icon_{size}x{size}.png"),
++                         (size * 2, f"icon_{size}x{size}@2x.png")):
++            if title_png:
++                run(["sips", "-z", str(px), str(px), title_png, "--out", iconset / name])
++            elif (png / f"{px}.png").is_file():
++                shutil.copy2(png / f"{px}.png", iconset / name)
+     run(["iconutil", "-c", "icns", iconset, "-o", dst])
+     shutil.rmtree(iconset)
+ 
+@@ -317,6 +393,13 @@ def main():
+     for img in images:
+         if img.get("config") and not (project / img["config"]).is_dir():
+             sys.exit(f"make_release: {img['config']} (for {img['sha1']}) is not in {project}")
++    # The title's own icon (a square PNG in its project), checked before
++    # anything is replaced; the toolkit's when the recipe names none.
++    icon_png = project / recipe["icon_png"] if recipe.get("icon_png") else None
++    if icon_png:
++        why = png_square_problem(icon_png)
++        if why:
++            sys.exit(f"make_release: the recipe's icon_png {icon_png} {why}")
+     sdk = vulkan_sdk(args.vulkan_sdk) if MACOS else None
+     out = Path(args.out).resolve()
+     work = Path(args.work).resolve() if args.work else out.parent / "release-work"
+@@ -531,11 +614,12 @@ def main():
+         start=start, shortcut=shortcut, userdir=userdir,
+         hashes="".join(f"  {i['sha1']}  {i.get('name', '')}\n" for i in images))
+     (rel / "README.txt").write_text(readme)
+-    # The toolkit's icon, for a desktop entry or a Steam shortcut; on a Mac,
+-    # the application's.
+-    shutil.copy2(ROOT / "assets/icon/png/256.png", rel / "icon.png")
++    # The title's icon (the recipe's "icon_png", in its project), else the
++    # toolkit's, for a desktop entry or a Steam shortcut; on a Mac, the
++    # application's.
++    shutil.copy2(icon_png or ROOT / "assets/icon/png/256.png", rel / "icon.png")
+     if MACOS:
+-        macos_icon(rel / "icon.icns")
++        macos_icon(rel / "icon.icns", icon_png)
+         with open(app / "Contents/Info.plist", "wb") as f:
+             plistlib.dump({
+                 "CFBundleDevelopmentRegion": "en",
