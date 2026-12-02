@@ -1,0 +1,138 @@
+diff --git a/src/input/input_bindings.c b/src/input/input_bindings.c
+index d259ed9..14b9529 100644
+--- a/src/input/input_bindings.c
++++ b/src/input/input_bindings.c
+@@ -157,7 +157,8 @@ typedef struct {
+ /* A bumper in the bumpers-as-triggers defaults is bound twice: to the
+  * trigger and to Black or White. Which one it drives at a moment is the
+  * title's call (recomp_bindings_set_bumper_test): the triggers unless the
+- * test says Black and White now. Sources from a bindings file are always
++ * test says Black and White now. A bindings file's bumper on Black or White
++ * is given the same two jobs (bumper_roles); its other sources are always
+  * SRC_ROLE_ALWAYS. */
+ enum { SRC_ROLE_ALWAYS, SRC_ROLE_AS_TRIGGER, SRC_ROLE_AS_BLACK_WHITE };
+ static RecompBumperTest g_bumper_test;
+@@ -176,6 +177,7 @@ typedef struct {
+     int has_key;            /* any key: or mouse: source, so the port works
+                              * with no pad */
+     Binding bind[CONTROL_COUNT];
++    unsigned char named[CONTROL_COUNT];  /* the bindings file wrote this control */
+     char label[40];
+ } Controller;
+ 
+@@ -360,6 +362,94 @@ static void defaults_for(Controller *c, int port)
+     c->has_key = (port == 0);
+ }
+ 
++/* A bindings file with a bumper on Black or White (the launcher's Input tab
++ * saves its defaults that way: LB on Black, RB on White, LT and RT only on
++ * the triggers) would make LB and RB Black and White everywhere in a
++ * bumpers-as-triggers title, and the screens that read the triggers (a
++ * pause menu's tabs) would get nothing from them. So where the file names
++ * Black (White) and binds the left (right) bumper to it, that bumper gets
++ * both jobs, as in the defaults: the trigger unless the title's bumper test
++ * says Black and White now. The trigger keeps whatever else it has. Left as
++ * the file says when the file binds that bumper to either trigger itself
++ * (the player's own choice), when the file unbinds the trigger ("none" or []),
++ * and when the trigger has no room for one more source. */
++static int bind_find_pad_button(const Binding *b, int button)
++{
++    int s;
++
++    for (s = 0; s < b->count; s++)
++        if (b->src[s].kind == SRC_PAD_BUTTON && b->src[s].arg == button)
++            return s;
++    return -1;
++}
++
++static void bind_remove(Binding *b, int s)
++{
++    memmove(&b->src[s], &b->src[s + 1], (size_t)(b->count - s - 1) * sizeof b->src[0]);
++    b->count--;
++}
++
++static void bumper_roles(Controller *c, int port)
++{
++    static const struct { const char *control, *trigger, *pad, *name, *side; int button; } BUMPERS[] = {
++        { "black", "ltrigger", "pad:lshoulder", "LB", "left",  PB_LSHOULDER },
++        { "white", "rtrigger", "pad:rshoulder", "RB", "right", PB_RSHOULDER },
++    };
++    int i, bad = 0;
++
++    if (!recomp_title_bumpers_as_triggers())
++        return;
++    for (i = 0; i < 2; i++) {
++        int k = control_index(BUMPERS[i].control);
++        int t = control_index(BUMPERS[i].trigger);
++        int o = control_index(BUMPERS[!i].trigger);
++        const char *why = NULL;
++        int s, ts;
++
++        if (k < 0 || t < 0 || o < 0)
++            continue;
++        ts = bind_find_pad_button(&c->bind[t], BUMPERS[i].button);
++        /* The file puts the bumper on the other trigger (the defaults never
++         * do): it does that, whatever Black and White say, and the defaults'
++         * own copy on this side's trigger, if the file leaves that trigger
++         * as it was, comes off, so the defaults never add a second trigger
++         * to a press. */
++        if (bind_find_pad_button(&c->bind[o], BUMPERS[i].button) >= 0) {
++            if (!c->named[t] && ts >= 0 && c->bind[t].src[ts].role == SRC_ROLE_AS_TRIGGER)
++                bind_remove(&c->bind[t], ts);
++            fprintf(stderr, "[INPUT] controller %d: %s does as the file says: "
++                            "the file binds it to the %s trigger\n",
++                    port + 1, BUMPERS[i].name, BUMPERS[!i].side);
++            continue;
++        }
++        if (!c->named[k] || bind_find_pad_button(&c->bind[k], BUMPERS[i].button) < 0)
++            continue;                   /* the defaults' own roles, or not on Black/White */
++        if (c->named[t] && ts >= 0)
++            why = "the file binds it to the trigger too";
++        else if (c->named[t] && c->bind[t].count == 0)
++            why = "the file unbinds the trigger";
++        else if (ts < 0) {
++            int n = c->bind[t].count;
++            bind_add_role(&c->bind[t], BUMPERS[i].pad, SRC_ROLE_AS_TRIGGER, &bad);
++            if (c->bind[t].count == n)
++                why = "the trigger has no room for another source";
++        }
++        /* else: the trigger is the defaults', which already have the bumper
++         * as SRC_ROLE_AS_TRIGGER. */
++        if (why) {
++            fprintf(stderr, "[INPUT] controller %d: %s does as the file says (%s): %s\n", port + 1,
++                    BUMPERS[i].name, i ? "White" : "Black", why);
++            continue;
++        }
++        for (s = 0; s < c->bind[k].count; s++)   /* every copy of it */
++            if (c->bind[k].src[s].kind == SRC_PAD_BUTTON &&
++                c->bind[k].src[s].arg == BUMPERS[i].button)
++                c->bind[k].src[s].role = SRC_ROLE_AS_BLACK_WHITE;
++        fprintf(stderr, "[INPUT] controller %d: %s, bound to %s by the file, also pulls the %s trigger\n",
++                port + 1, BUMPERS[i].name, i ? "White" : "Black", BUMPERS[i].side);
++    }
++}
++
+ /* ---- a small JSON reader ----------------------------------------------- */
+ 
+ static const char *ws(const char *p)
+@@ -454,8 +544,10 @@ static const char *parse_bindings(const char *p, Controller *c, int *bad)
+             return NULL;
+         p = ws(p + 1);
+         k = control_index(key);
+-        if (k >= 0)
++        if (k >= 0) {
+             c->bind[k].count = 0;      /* a named control replaces its default */
++            c->named[k] = 1;
++        }
+         if (*p == '[') {
+             p = ws(p + 1);
+             while (*p && *p != ']') {
+@@ -749,6 +841,8 @@ void recomp_bindings_init(void)
+     if (find_config(g_path, sizeof g_path) && (text = read_file(g_path)) != NULL) {
+         if (parse_config(text)) {
+             g_have_path = 1;
++            for (i = 0; i < PORTS; i++)
++                bumper_roles(&g_ctl[i], i);
+         } else {
+             fprintf(stderr, "[INPUT] %s is not a binding config this build "
+                             "can read; using the built-in bindings\n", g_path);
