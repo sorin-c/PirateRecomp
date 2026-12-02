@@ -970,3 +970,23 @@ Each one, with the reason it exists:
   "Anisotropic filtering" in the launcher and F2 (was "Texture sharpness"),
   as Sorin asked: it is exactly that, the renderer switches linear-filtered
   samplers to anisotropic at the chosen level (`d3d8_states.c`).
+
+- **0089-bumpers-as-triggers-from-file** (`src/input/input_bindings.c`).
+  The bumpers-as-triggers defaults (0040, 0041) lived only in the built-in
+  bindings, and a bindings file replaces every control it names. The
+  launcher's Input tab saves its own defaults as the Xbox's layout (LB on
+  Black, RB on White, LT and RT only on the triggers), so after a save LB and
+  RB were Black and White everywhere and the pause menu's tabs, which turn
+  with the triggers, did not turn with them. Now, where a file names Black
+  (White) and binds the left (right) bumper to it, every such source gets the
+  same two jobs as in the defaults: the trigger unless the title's bumper
+  test says Black and White now (sailing); the trigger keeps its other
+  sources. Left as the file says when the file binds that bumper to either
+  trigger itself, when it unbinds the trigger (`"none"` or `[]`), and when
+  the trigger has no room for another source. A file that puts a bumper on
+  the other trigger (with or without Black and White in it) also takes it
+  off this side's trigger when that one is the defaults', so the automatic
+  bindings never add a second trigger to a press; a file that binds one
+  bumper to both triggers itself keeps that. An `[INPUT] controller N: LB
+  ...` line says which happened. Sorin asked for LB and RB in the start menu
+  (2026-12-01).
