@@ -1,0 +1,83 @@
+diff --git a/src/input/input_bindings.c b/src/input/input_bindings.c
+index d259ed9..563c124 100644
+--- a/src/input/input_bindings.c
++++ b/src/input/input_bindings.c
+@@ -157,7 +157,8 @@ typedef struct {
+ /* A bumper in the bumpers-as-triggers defaults is bound twice: to the
+  * trigger and to Black or White. Which one it drives at a moment is the
+  * title's call (recomp_bindings_set_bumper_test): the triggers unless the
+- * test says Black and White now. Sources from a bindings file are always
++ * test says Black and White now. A bindings file's bumper on Black or White
++ * is given the same two jobs (bumper_roles); its other sources are always
+  * SRC_ROLE_ALWAYS. */
+ enum { SRC_ROLE_ALWAYS, SRC_ROLE_AS_TRIGGER, SRC_ROLE_AS_BLACK_WHITE };
+ static RecompBumperTest g_bumper_test;
+@@ -360,6 +361,59 @@ static void defaults_for(Controller *c, int port)
+     c->has_key = (port == 0);
+ }
+ 
++/* A bindings file with the bumpers on Black and White, as every file the
++ * launcher's Input tab saves has them (its defaults are the Xbox's: LB is
++ * Black, RB is White, LT and RT only the triggers), would make LB and RB
++ * Black and White everywhere in a bumpers-as-triggers title, and the screens
++ * that read the triggers (a pause menu's tabs) would get nothing from them.
++ * So a bumper bound to Black or White is given both jobs, as in the
++ * defaults: the trigger unless the title's bumper test says Black and White
++ * now. Not where the file binds that bumper to the trigger itself (the
++ * player's own choice, kept as it is), and not where the trigger has no
++ * room for another source (the bumper then stays Black or White always). */
++static int bind_find_pad_button(const Binding *b, int button)
++{
++    int s;
++
++    for (s = 0; s < b->count; s++)
++        if (b->src[s].kind == SRC_PAD_BUTTON && b->src[s].arg == button)
++            return s;
++    return -1;
++}
++
++static void bumper_roles(Controller *c, int port)
++{
++    static const struct { const char *control, *trigger, *pad; int button; } BUMPERS[] = {
++        { "black", "ltrigger", "pad:lshoulder", PB_LSHOULDER },
++        { "white", "rtrigger", "pad:rshoulder", PB_RSHOULDER },
++    };
++    int i, bad = 0;
++
++    if (!recomp_title_bumpers_as_triggers())
++        return;
++    for (i = 0; i < 2; i++) {
++        int k = control_index(BUMPERS[i].control);
++        int t = control_index(BUMPERS[i].trigger);
++        int s, n;
++
++        if (k < 0 || t < 0)
++            continue;
++        s = bind_find_pad_button(&c->bind[k], BUMPERS[i].button);
++        if (s < 0 || c->bind[k].src[s].role != SRC_ROLE_ALWAYS)
++            continue;                   /* not on Black/White, or done already */
++        if (bind_find_pad_button(&c->bind[t], BUMPERS[i].button) >= 0)
++            continue;                   /* the file put it on the trigger itself */
++        n = c->bind[t].count;
++        bind_add_role(&c->bind[t], BUMPERS[i].pad, SRC_ROLE_AS_TRIGGER, &bad);
++        if (c->bind[t].count > n) {
++            c->bind[k].src[s].role = SRC_ROLE_AS_BLACK_WHITE;
++            fprintf(stderr, "[INPUT] controller %d: %s, bound to %s by the file, also pulls the %s\n",
++                    port + 1, i ? "RB" : "LB", i ? "White" : "Black",
++                    i ? "right trigger" : "left trigger");
++        }
++    }
++}
++
+ /* ---- a small JSON reader ----------------------------------------------- */
+ 
+ static const char *ws(const char *p)
+@@ -749,6 +803,8 @@ void recomp_bindings_init(void)
+     if (find_config(g_path, sizeof g_path) && (text = read_file(g_path)) != NULL) {
+         if (parse_config(text)) {
+             g_have_path = 1;
++            for (i = 0; i < PORTS; i++)
++                bumper_roles(&g_ctl[i], i);
+         } else {
+             fprintf(stderr, "[INPUT] %s is not a binding config this build "
+                             "can read; using the built-in bindings\n", g_path);

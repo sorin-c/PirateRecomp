@@ -520,15 +520,22 @@ static int pirates_hud_edge(uint32_t handle, unsigned w, unsigned h, unsigned fm
  * overlay) and White (the sails), and has no use for the triggers. So while
  * the sea's frame wait runs (sub_001A958A, the last 150 ms) LB and RB are
  * Black and White again, as on a pad with no triggers to spare (toolkit
- * patch 0041); LT and RT, and the W and Q keys, work everywhere. */
+ * patch 0041); LT and RT, and the W and Q keys, work everywhere. Not once
+ * Start has opened the pause menu at sea (g_sea_menu_depth, below): its
+ * tabs turn with the triggers, so LB and RB are the triggers there from its
+ * first frame, not 150 ms later. A bindings file that puts the bumpers on
+ * Black and White, as the launcher's Input tab saves them, gets the same
+ * two jobs (toolkit patch 0089). */
 typedef int (*pirates_bumper_test_t)(void);
 extern void recomp_bindings_set_bumper_test(pirates_bumper_test_t test);
 static volatile uint32_t g_pirates_sea_ms;
 static volatile int      g_pirates_sea_seen;
+static int g_sea_menu_depth;     /* (defined below, with the sea's menu) */
 
 static int pirates_bumpers_black_white(void)
 {
-    int on = g_pirates_sea_seen && pirates_host_ms() - g_pirates_sea_ms <= PIRATES_WORLD_RECENT_MS;
+    int on = g_sea_menu_depth == 0 && g_pirates_sea_seen &&
+             pirates_host_ms() - g_pirates_sea_ms <= PIRATES_WORLD_RECENT_MS;
     static int said = -1;
     if (on != said) {
         said = on;
