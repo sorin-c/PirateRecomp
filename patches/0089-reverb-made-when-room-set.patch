@@ -1,0 +1,221 @@
+diff --git a/src/hle/audio_output_xaudio2.cpp b/src/hle/audio_output_xaudio2.cpp
+index 48c6af2..4853098 100644
+--- a/src/hle/audio_output_xaudio2.cpp
++++ b/src/hle/audio_output_xaudio2.cpp
+@@ -76,6 +76,8 @@ struct Submix {
+     uint32_t key;
+     IXAudio2SubmixVoice *voice;
+     uint32_t channels;
++    bool has_mix;                   /* the levels last applied (rewireForReverb) */
++    RecompAudioMix mix;
+ };
+ constexpr uint32_t kSubmixCount = 32;
+ 
+@@ -113,9 +115,16 @@ bool meter_on;
+ IXAudio2SubmixVoice *meter_mix;
+ /* The I3DL2 room (recomp_audio_output_set_reverb): one mono-in submix with
+    XAudio2's reverb, which takes I3DL2 parameters as the console's does.
+-   Silent (volume 0) until a title describes a room. */
++   Made only when a title first describes a room (makeReverb), never before:
++   made at start-up and left idle at volume 0, it sometimes came up broken --
++   about one start in three of Pirates!, a title that never describes a room,
++   had the whole mix stuck far past full scale from the first pass (a burst of
++   noise, then silence behind the limiter) until the game was restarted, and
++   none with RECOMP_AUDIO_REVERB=0. */
+ IXAudio2SubmixVoice *reverb_voice;
+ uint32_t reverb_inputs;             /* 1, or 2 where the reverb would not take mono */
++bool reverb_wanted;                 /* not turned off (RECOMP_AUDIO_REVERB=0) */
++bool reverb_tried;                  /* makeReverb ran, whether or not it made one */
+ Submix submixes[kSubmixCount];
+ /* The APU path's stream (recomp_audio_output_mix_*): one float source voice
+    of RECOMP_MIX_CHANNELS, the six speakers folded onto the mix by
+@@ -198,6 +207,7 @@ void releaseOutput()
+     }
+     if (reverb_voice) reverb_voice->DestroyVoice();
+     reverb_voice = nullptr;
++    reverb_wanted = reverb_tried = false;
+     if (meter_mix) meter_mix->DestroyVoice();
+     meter_mix = nullptr;
+     meter_on = false;
+@@ -382,6 +392,84 @@ void applyMix(uint32_t slot, OutputVoice &voice)
+     voice.mix_applied = sm.generation;
+ }
+ 
++/* The APU path's stream: its sends and levels. The speakers, folded as every
++   other voice is; the reverb send (the last channel) off the dry mix. Under
++   mix_lock. */
++void wireMixVoice()
++{
++    constexpr uint32_t ch = RECOMP_MIX_CHANNELS;
++    XAUDIO2_SEND_DESCRIPTOR d[2] = {};
++    uint32_t n = 0;
++    d[n++] = {0, dryTarget()};
++    if (reverb_voice) d[n++] = {0, reverb_voice};
++    XAUDIO2_VOICE_SENDS sends{n, d};
++    mix_voice->SetOutputVoices(&sends);
++    float dry[XAUDIO2_MAX_AUDIO_CHANNELS * ch] = {};
++    for (int sp = 0; sp < RECOMP_SPEAKERS; ++sp)
++        foldSpeaker(dry, ch, static_cast<uint32_t>(sp), sp, 1.0f);
++    mix_voice->SetOutputMatrix(dryTarget(), ch, master_channels, dry);
++    if (reverb_voice) {
++        float wet[2 * ch] = {};
++        for (uint32_t i = 0; i < reverb_inputs; ++i)
++            wet[i * ch + RECOMP_SPEAKERS] = 1.0f;
++        mix_voice->SetOutputMatrix(reverb_voice, ch, reverb_inputs, wet);
++    }
++}
++
++/* The reverb submix, silent (volume 0) until its room is set. Once: a reverb
++   that could not be made is not tried again. */
++bool makeReverb()
++{
++    if (reverb_voice) return true;
++    if (!reverb_wanted || reverb_tried || !engine || !master) return false;
++    reverb_tried = true;
++    XAUDIO2_VOICE_DETAILS details{};
++    master->GetVoiceDetails(&details);
++    const uint32_t outs = master_channels == 6 ? 6u : 2u;
++    for (uint32_t ins = 1; ins <= 2 && !reverb_voice; ++ins) {
++        IUnknown *apo = nullptr;
++        if (FAILED(XAudio2CreateReverb(&apo, 0))) break;
++        XAUDIO2_EFFECT_DESCRIPTOR effect{apo, TRUE, outs};
++        XAUDIO2_EFFECT_CHAIN chain{1, &effect};
++        XAUDIO2_SEND_DESCRIPTOR d{0, dryTarget()};
++        XAUDIO2_VOICE_SENDS sends{1, &d};
++        if (SUCCEEDED(engine->CreateSubmixVoice(&reverb_voice, ins,
++                details.InputSampleRate, 0, 1, &sends, &chain)))
++            reverb_inputs = ins;
++        else
++            reverb_voice = nullptr;
++        apo->Release();
++    }
++    if (reverb_voice) reverb_voice->SetVolume(0.0f);
++    std::fprintf(stderr, "[audio-output] reverb: %s\n",
++                 reverb_voice ? (reverb_inputs == 1 ? "ready (mono send)" : "ready (stereo send)")
++                              : "could not be made; voices play dry");
++    return reverb_voice != nullptr;
++}
++
++/* The reverb was made after voices, mix-in buffers and the APU stream were
++   wired without it: give each its send. A voice's sends and matrices are
++   made again (applyMix), a mix-in buffer's levels are put back (new sends
++   reset them), and the APU stream is wired anew. */
++void rewireForReverb()
++{
++    for (uint32_t slot = 0; slot < kVoiceCount; ++slot) {
++        OutputVoice &voice = voices[slot];
++        if (!voice.source) continue;
++        voice.route_applied = ~0u;
++        applyMix(slot, voice);
++    }
++    for (auto &sub : submixes) {
++        if (!sub.voice) continue;
++        XAUDIO2_SEND_DESCRIPTOR d[2] = {{0, dryTarget()}, {0, reverb_voice}};
++        XAUDIO2_VOICE_SENDS sends{2u, d};
++        sub.voice->SetOutputVoices(&sends);
++        if (sub.has_mix) applyLevels(sub.voice, sub.channels, sub.mix);
++    }
++    std::lock_guard<std::mutex> hold(mix_lock);
++    if (mix_voice) wireMixVoice();
++}
++
+ float gainOf(int32_t hundredth_db)
+ {
+     if (hundredth_db <= -10000) return 0.0f;
+@@ -538,32 +626,13 @@ extern "C" void recomp_audio_output_initialize(void)
+     }
+     /* The I3DL2 room. XAudio2's reverb takes I3DL2 parameters through
+        ReverbConvertI3DL2ToNative, as the console's DSP reverb takes them from
+-       IDirectSound_SetI3DL2Listener. RECOMP_AUDIO_REVERB=0 for none. */
++       IDirectSound_SetI3DL2Listener. RECOMP_AUDIO_REVERB=0 for none. Made when
++       the title first describes a room (reverb_voice, makeReverb). */
+     {
+         const char *rev = std::getenv("RECOMP_AUDIO_REVERB");
+-        if (!(rev && std::strcmp(rev, "0") == 0) && master_channels) {
+-            XAUDIO2_VOICE_DETAILS details{};
+-            master->GetVoiceDetails(&details);
+-            const uint32_t outs = master_channels == 6 ? 6u : 2u;
+-            for (uint32_t ins = 1; ins <= 2 && !reverb_voice; ++ins) {
+-                IUnknown *apo = nullptr;
+-                if (FAILED(XAudio2CreateReverb(&apo, 0))) break;
+-                XAUDIO2_EFFECT_DESCRIPTOR effect{apo, TRUE, outs};
+-                XAUDIO2_EFFECT_CHAIN chain{1, &effect};
+-                XAUDIO2_SEND_DESCRIPTOR d{0, dryTarget()};
+-                XAUDIO2_VOICE_SENDS sends{1, &d};
+-                if (SUCCEEDED(engine->CreateSubmixVoice(&reverb_voice, ins,
+-                        details.InputSampleRate, 0, 1, &sends, &chain)))
+-                    reverb_inputs = ins;
+-                else
+-                    reverb_voice = nullptr;
+-                apo->Release();
+-            }
+-            if (reverb_voice) reverb_voice->SetVolume(0.0f);
+-            std::fprintf(stderr, "[audio-output] reverb: %s\n",
+-                         reverb_voice ? (reverb_inputs == 1 ? "ready (mono send)" : "ready (stereo send)")
+-                                      : "could not be made; voices play dry");
+-        }
++        reverb_wanted = !(rev && std::strcmp(rev, "0") == 0) && master_channels;
++        if (reverb_wanted)
++            std::fprintf(stderr, "[audio-output] reverb: made when the title describes a room\n");
+     }
+     /* RECOMP_MUTE: silent, but everything else as usual. RECOMP_AUDIO_GAIN=0
+      * opens no device at all, and then nothing reports a play position: the
+@@ -674,17 +743,21 @@ extern "C" void recomp_audio_output_set_submix(uint32_t key, uint32_t channels,
+                      key, channels);
+     }
+     applyLevels(sub->voice, channels, *mix);
++    sub->mix = *mix;
++    sub->has_mix = true;
+     sub->voice->SetVolume(gainOf(volume_hundredth_db));
+ }
+ 
+ extern "C" void recomp_audio_output_set_reverb(const RecompI3dl2 *room)
+ {
+     recomp_audio_output_initialize();
+-    if (!engine || !reverb_voice) return;
++    if (!engine) return;
+     if (!room || room->room <= -10000) {
+-        reverb_voice->SetVolume(0.0f);
++        if (reverb_voice) reverb_voice->SetVolume(0.0f);
+         return;
+     }
++    const bool made = !reverb_voice;
++    if (made && !makeReverb()) return;
+     XAUDIO2FX_REVERB_I3DL2_PARAMETERS i3{};
+     i3.WetDryMix = 100.0f;                 /* a send: all of what reaches it is the room */
+     i3.Room = room->room;
+@@ -702,6 +775,8 @@ extern "C" void recomp_audio_output_set_reverb(const RecompI3dl2 *room)
+     XAUDIO2FX_REVERB_PARAMETERS native{};
+     ReverbConvertI3DL2ToNative(&i3, &native);
+     reverb_voice->SetEffectParameters(0, &native, sizeof native);
++    /* The room's settings first, then the sends that reach it. */
++    if (made) rewireForReverb();
+     reverb_voice->SetVolume(1.0f);
+ }
+ 
+@@ -906,24 +981,7 @@ extern "C" int recomp_audio_output_mix_submit(const float *frames, uint32_t coun
+             recomp_audio_health_refused();
+             return 0;
+         }
+-        XAUDIO2_SEND_DESCRIPTOR d[2] = {};
+-        uint32_t n = 0;
+-        d[n++] = {0, dryTarget()};
+-        if (reverb_voice) d[n++] = {0, reverb_voice};
+-        XAUDIO2_VOICE_SENDS sends{n, d};
+-        mix_voice->SetOutputVoices(&sends);
+-        /* The speakers, folded as every other voice is; the reverb send off
+-           the dry mix. */
+-        float dry[XAUDIO2_MAX_AUDIO_CHANNELS * ch] = {};
+-        for (int sp = 0; sp < RECOMP_SPEAKERS; ++sp)
+-            foldSpeaker(dry, ch, static_cast<uint32_t>(sp), sp, 1.0f);
+-        mix_voice->SetOutputMatrix(dryTarget(), ch, master_channels, dry);
+-        if (reverb_voice) {
+-            float wet[2 * ch] = {};
+-            for (uint32_t i = 0; i < reverb_inputs; ++i)
+-                wet[i * ch + RECOMP_SPEAKERS] = 1.0f;
+-            mix_voice->SetOutputMatrix(reverb_voice, ch, reverb_inputs, wet);
+-        }
++        wireMixVoice();
+         mix_voice->Start();
+         mix_rate = rate;
+         mix_submitted_frames = 0;

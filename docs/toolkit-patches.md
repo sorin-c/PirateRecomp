@@ -970,3 +970,17 @@ Each one, with the reason it exists:
   "Anisotropic filtering" in the launcher and F2 (was "Texture sharpness"),
   as Sorin asked: it is exactly that, the renderer switches linear-filtered
   samplers to anisotropic at the chosen level (`d3d8_states.c`).
+
+- **0089-reverb-made-when-room-set** (`src/hle/audio_output_xaudio2.cpp`).
+  The I3DL2 reverb submix is made when the title first describes a room
+  (`IDirectSound_SetI3DL2Listener`), not at start-up. Made at start-up and
+  left idle at volume 0, it sometimes came up broken: in about one start in
+  three (6 of 20 headless starts with `RECOMP_AUDIO_METER=1`) the whole mix
+  sat far past full scale (+10 to +233 dBFS, once inf) from the first
+  reading to the end of the run, which players hear as a burst of noise and
+  then silence until a restart (Sorin, 2026-12-01). The captured PCM of every
+  voice was identical in good and bad runs, and with
+  `RECOMP_AUDIO_REVERB=0` none of 20 starts went bad. Pirates never
+  describes a room, so it now never has the submix. When a title does, the
+  voices, mix-in buffers and the APU stream made before it are given their
+  send to it then (`rewireForReverb`), after the room's settings.
