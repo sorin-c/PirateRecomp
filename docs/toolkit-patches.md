@@ -983,8 +983,10 @@ Each one, with the reason it exists:
   test says Black and White now (sailing); the trigger keeps its other
   sources. Left as the file says when the file binds that bumper to either
   trigger itself, when it unbinds the trigger (`"none"` or `[]`), and when
-  the trigger has no room for another source; a file that puts a bumper on
-  the other trigger also takes it off the defaults' trigger, so one press
-  never pulls both. An `[INPUT] controller N: LB
+  the trigger has no room for another source. A file that puts a bumper on
+  the other trigger (with or without Black and White in it) also takes it
+  off this side's trigger when that one is the defaults', so the automatic
+  bindings never add a second trigger to a press; a file that binds one
+  bumper to both triggers itself keeps that. An `[INPUT] controller N: LB
   ...` line says which happened. Sorin asked for LB and RB in the start menu
   (2026-12-01).

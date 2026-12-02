@@ -1,5 +1,5 @@
 diff --git a/src/input/input_bindings.c b/src/input/input_bindings.c
-index d259ed9..c1a2fce 100644
+index d259ed9..14b9529 100644
 --- a/src/input/input_bindings.c
 +++ b/src/input/input_bindings.c
 @@ -157,7 +157,8 @@ typedef struct {
@@ -20,7 +20,7 @@ index d259ed9..c1a2fce 100644
      char label[40];
  } Controller;
  
-@@ -360,6 +362,85 @@ static void defaults_for(Controller *c, int port)
+@@ -360,6 +362,94 @@ static void defaults_for(Controller *c, int port)
      c->has_key = (port == 0);
  }
  
@@ -45,6 +45,12 @@ index d259ed9..c1a2fce 100644
 +    return -1;
 +}
 +
++static void bind_remove(Binding *b, int s)
++{
++    memmove(&b->src[s], &b->src[s + 1], (size_t)(b->count - s - 1) * sizeof b->src[0]);
++    b->count--;
++}
++
 +static void bumper_roles(Controller *c, int port)
 +{
 +    static const struct { const char *control, *trigger, *pad, *name, *side; int button; } BUMPERS[] = {
@@ -62,15 +68,26 @@ index d259ed9..c1a2fce 100644
 +        const char *why = NULL;
 +        int s, ts;
 +
-+        if (k < 0 || t < 0 || bind_find_pad_button(&c->bind[k], BUMPERS[i].button) < 0)
-+            continue;                   /* not on Black/White */
++        if (k < 0 || t < 0 || o < 0)
++            continue;
 +        ts = bind_find_pad_button(&c->bind[t], BUMPERS[i].button);
-+        if (!c->named[k] && !(o >= 0 && bind_find_pad_button(&c->bind[o], BUMPERS[i].button) >= 0))
-+            continue;                   /* the defaults' own roles */
++        /* The file puts the bumper on the other trigger (the defaults never
++         * do): it does that, whatever Black and White say, and the defaults'
++         * own copy on this side's trigger, if the file leaves that trigger
++         * as it was, comes off, so the defaults never add a second trigger
++         * to a press. */
++        if (bind_find_pad_button(&c->bind[o], BUMPERS[i].button) >= 0) {
++            if (!c->named[t] && ts >= 0 && c->bind[t].src[ts].role == SRC_ROLE_AS_TRIGGER)
++                bind_remove(&c->bind[t], ts);
++            fprintf(stderr, "[INPUT] controller %d: %s does as the file says: "
++                            "the file binds it to the %s trigger\n",
++                    port + 1, BUMPERS[i].name, BUMPERS[!i].side);
++            continue;
++        }
++        if (!c->named[k] || bind_find_pad_button(&c->bind[k], BUMPERS[i].button) < 0)
++            continue;                   /* the defaults' own roles, or not on Black/White */
 +        if (c->named[t] && ts >= 0)
 +            why = "the file binds it to the trigger too";
-+        else if (o >= 0 && bind_find_pad_button(&c->bind[o], BUMPERS[i].button) >= 0)
-+            why = "the file binds it to the other trigger";
 +        else if (c->named[t] && c->bind[t].count == 0)
 +            why = "the file unbinds the trigger";
 +        else if (ts < 0) {
@@ -82,14 +99,6 @@ index d259ed9..c1a2fce 100644
 +        /* else: the trigger is the defaults', which already have the bumper
 +         * as SRC_ROLE_AS_TRIGGER. */
 +        if (why) {
-+            /* The defaults' trigger (not in the file) holds the bumper too,
-+             * as SRC_ROLE_AS_TRIGGER: off it, so the bumper does only what
-+             * the file says. */
-+            if (!c->named[t] && ts >= 0 && c->bind[t].src[ts].role == SRC_ROLE_AS_TRIGGER) {
-+                memmove(&c->bind[t].src[ts], &c->bind[t].src[ts + 1],
-+                        (size_t)(c->bind[t].count - ts - 1) * sizeof c->bind[t].src[0]);
-+                c->bind[t].count--;
-+            }
 +            fprintf(stderr, "[INPUT] controller %d: %s does as the file says (%s): %s\n", port + 1,
 +                    BUMPERS[i].name, i ? "White" : "Black", why);
 +            continue;
@@ -106,7 +115,7 @@ index d259ed9..c1a2fce 100644
  /* ---- a small JSON reader ----------------------------------------------- */
  
  static const char *ws(const char *p)
-@@ -454,8 +535,10 @@ static const char *parse_bindings(const char *p, Controller *c, int *bad)
+@@ -454,8 +544,10 @@ static const char *parse_bindings(const char *p, Controller *c, int *bad)
              return NULL;
          p = ws(p + 1);
          k = control_index(key);
@@ -118,7 +127,7 @@ index d259ed9..c1a2fce 100644
          if (*p == '[') {
              p = ws(p + 1);
              while (*p && *p != ']') {
-@@ -749,6 +832,8 @@ void recomp_bindings_init(void)
+@@ -749,6 +841,8 @@ void recomp_bindings_init(void)
      if (find_config(g_path, sizeof g_path) && (text = read_file(g_path)) != NULL) {
          if (parse_config(text)) {
              g_have_path = 1;
