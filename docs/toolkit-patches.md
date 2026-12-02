@@ -990,28 +990,3 @@ Each one, with the reason it exists:
   bumper to both triggers itself keeps that. An `[INPUT] controller N: LB
   ...` line says which happened. Sorin asked for LB and RB in the start menu
   (2026-12-01).
-
-- **0090-reverb-made-when-room-set** (`src/hle/audio_output_xaudio2.cpp`).
-  The I3DL2 reverb submix is made when the title first describes a room
-  (`IDirectSound_SetI3DL2Listener`), not at start-up. Made at start-up and
-  left idle at volume 0, it sometimes came up broken: in about one start in
-  three (6 of 20 headless starts with `RECOMP_AUDIO_METER=1`) the whole mix
-  sat far past full scale (+10 to +233 dBFS, once inf) from the first
-  reading to the end of the run, which players hear as a burst of noise and
-  then silence until a restart (Sorin, 2026-12-01). The captured PCM of every
-  voice was identical in good and bad runs, and with
-  `RECOMP_AUDIO_REVERB=0` none of 20 starts went bad. Pirates never
-  describes a room, so it now never has the submix. When a title does, the
-  submix is made with the room's settings already in place, and the voices,
-  mix-in buffers and the APU stream made before it are given their send to it
-  (`rewireForReverb`, each voice's levels put back) with the engine stopped,
-  so no pass plays a half-made graph. That first activation is all or
-  nothing: if any step fails, everything goes back to dry and the reverb is
-  destroyed (`rollbackReverb`), and a later room tries again, three times
-  in all. Every backend entry point now takes one lock (`graph_lock`, then
-  `mix_lock` for the APU stream), since the room comes from the service
-  thread outside DirectSound's lock while guest threads stop and release
-  voices. Failed sends and levels are no longer recorded as applied and are
-  tried again; an APU stream whose reverb send fails plays dry; a room
-  turned off also cuts the effect's tail (wet/dry 0); COM is only
-  uninitialized on the thread that initialized it.

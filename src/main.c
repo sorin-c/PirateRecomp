@@ -484,6 +484,16 @@ static int title_main(int argc, char **argv)
         static const struct { const char *env, *key, *def; } from_file[] = {
             { "RECOMP_GUEST_LOCK", "guest_lock", "1" },
             { "RECOMP_MUTE",       "mute",       "0" },
+            /* No reverb. XAudio2's reverb submix, made at start-up for the
+             * I3DL2 room and left idle, sometimes comes up broken: in about
+             * one start in three (6 of 20 headless starts) the whole mix sat
+             * far past full scale from the first moment, which players heard
+             * as a loud noise and then silence until a restart (Sorin,
+             * 2026-12-01). With RECOMP_AUDIO_REVERB=0, 0 of 20. Pirates!
+             * never describes a room (no IDirectSound_SetI3DL2Listener in
+             * any run), so nothing is lost. audio_reverb = 1 in pirates.ini
+             * brings it back. */
+            { "RECOMP_AUDIO_REVERB", "audio_reverb", "0" },
         };
         size_t i;
 
