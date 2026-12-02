@@ -1002,5 +1002,11 @@ Each one, with the reason it exists:
   voice was identical in good and bad runs, and with
   `RECOMP_AUDIO_REVERB=0` none of 20 starts went bad. Pirates never
   describes a room, so it now never has the submix. When a title does, the
-  voices, mix-in buffers and the APU stream made before it are given their
-  send to it then (`rewireForReverb`), after the room's settings.
+  submix is made with the room's settings already in place, and the voices,
+  mix-in buffers and the APU stream made before it are given their send to it
+  (`rewireForReverb`, each voice's levels put back) with the engine stopped,
+  so no pass plays a half-made graph. The backend's entry points now share
+  one lock (`graph_lock`; the APU stream keeps `mix_lock`, taken after it),
+  since the room comes from the service thread outside DirectSound's lock
+  while guest threads stop and release voices. Failed sends and levels are
+  no longer recorded as applied, and are tried again.
