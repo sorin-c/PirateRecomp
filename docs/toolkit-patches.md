@@ -1005,8 +1005,13 @@ Each one, with the reason it exists:
   submix is made with the room's settings already in place, and the voices,
   mix-in buffers and the APU stream made before it are given their send to it
   (`rewireForReverb`, each voice's levels put back) with the engine stopped,
-  so no pass plays a half-made graph. The backend's entry points now share
-  one lock (`graph_lock`; the APU stream keeps `mix_lock`, taken after it),
-  since the room comes from the service thread outside DirectSound's lock
-  while guest threads stop and release voices. Failed sends and levels are
-  no longer recorded as applied, and are tried again.
+  so no pass plays a half-made graph. That first activation is all or
+  nothing: if any step fails, everything goes back to dry and the reverb is
+  destroyed (`rollbackReverb`), and a later room tries again, three times
+  in all. Every backend entry point now takes one lock (`graph_lock`, then
+  `mix_lock` for the APU stream), since the room comes from the service
+  thread outside DirectSound's lock while guest threads stop and release
+  voices. Failed sends and levels are no longer recorded as applied and are
+  tried again; an APU stream whose reverb send fails plays dry; a room
+  turned off also cuts the effect's tail (wet/dry 0); COM is only
+  uninitialized on the thread that initialized it.

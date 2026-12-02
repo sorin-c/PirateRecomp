@@ -1,5 +1,5 @@
 diff --git a/src/hle/audio_output_xaudio2.cpp b/src/hle/audio_output_xaudio2.cpp
-index 48c6af2..434c1ff 100644
+index 48c6af2..31652d6 100644
 --- a/src/hle/audio_output_xaudio2.cpp
 +++ b/src/hle/audio_output_xaudio2.cpp
 @@ -60,6 +60,11 @@ struct OutputVoice {
@@ -23,7 +23,7 @@ index 48c6af2..434c1ff 100644
  };
  constexpr uint32_t kSubmixCount = 32;
  
-@@ -113,15 +120,30 @@ bool meter_on;
+@@ -113,15 +120,33 @@ bool meter_on;
  IXAudio2SubmixVoice *meter_mix;
  /* The I3DL2 room (recomp_audio_output_set_reverb): one mono-in submix with
     XAudio2's reverb, which takes I3DL2 parameters as the console's does.
@@ -39,6 +39,7 @@ index 48c6af2..434c1ff 100644
 +bool reverb_wanted;                 /* not turned off (RECOMP_AUDIO_REVERB=0) */
 +uint32_t reverb_failures;           /* makeReverb gives up after kReverbTries */
 +constexpr uint32_t kReverbTries = 3;
++XAUDIO2FX_REVERB_PARAMETERS reverb_room;   /* the room last set, for the room-off path */
  Submix submixes[kSubmixCount];
  /* The APU path's stream (recomp_audio_output_mix_*): one float source voice
     of RECOMP_MIX_CHANNELS, the six speakers folded onto the mix by
@@ -46,16 +47,28 @@ index 48c6af2..434c1ff 100644
     is fed from the APU's frame thread, not under DirectSound's. */
  std::mutex mix_lock;
 +/* Everything else in the graph: the engine, the voices, the mix-in buffers,
-+   the reverb. Every entry point but the APU stream's two takes it; the
-+   DirectSound service thread (submissions, the room) and guest threads
-+   (Stop, Release: reset_voice) both call in. Recursive, since entry points
-+   call recomp_audio_output_initialize. Taken before mix_lock, never after. */
++   the reverb. Every entry point takes it, the APU stream's two included
++   (they read the engine): the DirectSound service thread (submissions, the
++   room), guest threads (Stop, Release: reset_voice; the room on the APU
++   path) and the APU's frame thread all call in. Recursive, since entry
++   points call recomp_audio_output_initialize. Taken before mix_lock, never
++   after. */
 +std::recursive_mutex graph_lock;
 +#define GRAPH_LOCKED std::lock_guard<std::recursive_mutex> graph_hold(graph_lock)
  IXAudio2SourceVoice *mix_voice;
  uint32_t mix_rate;
  constexpr uint32_t kMixQueue = 64;
-@@ -187,6 +209,9 @@ void destroyVoice(OutputVoice &voice)
+@@ -132,6 +157,9 @@ unsigned long long meter_last_poll, meter_last_report;
+ float meter_peak_max;
+ unsigned long meter_readings, meter_over;
+ bool attempted, com_initialized, callback_registered, summary_printed;
++/* The thread whose CoInitializeEx com_initialized balances: teardown on any
++   other thread (a guest thread's failed StartEngine) leaves it alone. */
++DWORD com_thread;
+ unsigned long long submitted_buffers, submitted_bytes, nonzero_buffers;
+ unsigned long long dropped_buffers;
+ /* Gaps since the last report, by slot, and in all. */
+@@ -187,6 +215,9 @@ void destroyVoice(OutputVoice &voice)
  
  void releaseOutput()
  {
@@ -65,7 +78,7 @@ index 48c6af2..434c1ff 100644
      if (mix_voice) mix_voice->DestroyVoice();
      mix_voice = nullptr;
      mix_rate = 0;
-@@ -198,6 +223,8 @@ void releaseOutput()
+@@ -198,6 +229,8 @@ void releaseOutput()
      }
      if (reverb_voice) reverb_voice->DestroyVoice();
      reverb_voice = nullptr;
@@ -74,7 +87,16 @@ index 48c6af2..434c1ff 100644
      if (meter_mix) meter_mix->DestroyVoice();
      meter_mix = nullptr;
      meter_on = false;
-@@ -298,7 +325,7 @@ Submix *findSubmix(uint32_t key)
+@@ -209,7 +242,7 @@ void releaseOutput()
+     }
+     engine = nullptr;
+     callback_registered = false;
+-    if (com_initialized) CoUninitialize();
++    if (com_initialized && GetCurrentThreadId() == com_thread) CoUninitialize();
+     com_initialized = false;
+ }
+ 
+@@ -298,7 +331,7 @@ Submix *findSubmix(uint32_t key)
  /* A voice's sends: the submix it is routed to, or the speakers and the
     reverb. A new send gets XAudio2's default levels, so the reverb's is set to
     nothing straight away; the mix, if any, sets it properly. */
@@ -83,7 +105,7 @@ index 48c6af2..434c1ff 100644
  {
      XAUDIO2_SEND_DESCRIPTOR d[2] = {};
      uint32_t n = 0;
-@@ -310,30 +337,35 @@ void applySends(IXAudio2Voice *v, uint32_t channels, uint32_t route)
+@@ -310,30 +343,35 @@ void applySends(IXAudio2Voice *v, uint32_t channels, uint32_t route)
          if (reverb_voice) d[n++] = {0, reverb_voice};
      }
      XAUDIO2_VOICE_SENDS sends{n, d};
@@ -124,21 +146,32 @@ index 48c6af2..434c1ff 100644
  }
  
  /* Put the slot's mix and route (if it has them) on its voice. */
-@@ -344,9 +376,12 @@ void applyMix(uint32_t slot, OutputVoice &voice)
+@@ -344,9 +382,22 @@ void applyMix(uint32_t slot, OutputVoice &voice)
          return;
      const uint32_t route = sm.route && findSubmix(sm.route) ? sm.route : 0;
      if (voice.route_applied != route) {
 -        applySends(voice.source, voice.channels, route);
-+        /* Tried again at the next submission if it fails. */
-+        if (!applySends(voice.source, voice.channels, route))
++        /* New sends reset the matrices: the slot's mix is put on again below,
++           or, with none set, the levels the voice kept from its last one.
++           Tried again at the next submission if any of it fails. */
++        if (!applySends(voice.source, voice.channels, route)) {
++            voice.route_applied = ~0u;
 +            return;
++        }
++        voice.mix_applied = 0;
++        if (route) {
++            voice.levels_kept = false;
++        } else if (!sm.set && voice.levels_kept &&
++                   !applyLevels(voice.source, voice.channels, voice.levels)) {
++            voice.route_applied = ~0u;
++            return;
++        }
          voice.route_applied = route;
-         voice.mix_applied = 0;          /* the matrices go with the sends */
-+        voice.levels_kept = false;
+-        voice.mix_applied = 0;          /* the matrices go with the sends */
      }
      if (!sm.set || voice.mix_applied == sm.generation)
          return;
-@@ -361,9 +396,14 @@ void applyMix(uint32_t slot, OutputVoice &voice)
+@@ -361,9 +412,14 @@ void applyMix(uint32_t slot, OutputVoice &voice)
                  if (voice.channels == 1 || sub->channels == 1 || o == c)
                      matrix[o * voice.channels + c] =
                          (sub->channels == 1 && voice.channels == 2) ? 0.5f : 1.0f;
@@ -155,20 +188,21 @@ index 48c6af2..434c1ff 100644
      }
      XAUDIO2_FILTER_PARAMETERS filter{LowPassFilter, XAUDIO2_MAX_FILTER_FREQUENCY, 1.0f};
      if (mix.filter.low_pass) {
-@@ -382,6 +422,134 @@ void applyMix(uint32_t slot, OutputVoice &voice)
+@@ -382,6 +438,184 @@ void applyMix(uint32_t slot, OutputVoice &voice)
      voice.mix_applied = sm.generation;
  }
  
 +/* The APU path's stream: its sends and levels. The speakers, folded as every
-+   other voice is; the reverb send (the last channel) off the dry mix. Under
-+   mix_lock. */
-+bool wireMixVoice()
++   other voice is; with `wet` and a reverb, the reverb send (the last channel)
++   off the dry mix. Under mix_lock. */
++bool wireMixVoice(bool wet)
 +{
 +    constexpr uint32_t ch = RECOMP_MIX_CHANNELS;
 +    XAUDIO2_SEND_DESCRIPTOR d[2] = {};
 +    uint32_t n = 0;
++    IXAudio2SubmixVoice *const reverb = wet ? reverb_voice : nullptr;
 +    d[n++] = {0, dryTarget()};
-+    if (reverb_voice) d[n++] = {0, reverb_voice};
++    if (reverb) d[n++] = {0, reverb};
 +    XAUDIO2_VOICE_SENDS sends{n, d};
 +    if (FAILED(mix_voice->SetOutputVoices(&sends))) return false;
 +    float dry[XAUDIO2_MAX_AUDIO_CHANNELS * ch] = {};
@@ -176,11 +210,11 @@ index 48c6af2..434c1ff 100644
 +        foldSpeaker(dry, ch, static_cast<uint32_t>(sp), sp, 1.0f);
 +    if (FAILED(mix_voice->SetOutputMatrix(dryTarget(), ch, master_channels, dry)))
 +        return false;
-+    if (reverb_voice) {
-+        float wet[2 * ch] = {};
++    if (reverb) {
++        float send[2 * ch] = {};
 +        for (uint32_t i = 0; i < reverb_inputs; ++i)
-+            wet[i * ch + RECOMP_SPEAKERS] = 1.0f;
-+        if (FAILED(mix_voice->SetOutputMatrix(reverb_voice, ch, reverb_inputs, wet)))
++            send[i * ch + RECOMP_SPEAKERS] = 1.0f;
++        if (FAILED(mix_voice->SetOutputMatrix(reverb, ch, reverb_inputs, send)))
 +            return false;
 +    }
 +    return true;
@@ -248,49 +282,98 @@ index 48c6af2..434c1ff 100644
 +}
 +
 +/* The reverb was made after voices, mix-in buffers and the APU stream were
-+   wired without it: give each its send, with the engine stopped
-+   (set_reverb) so no pass plays a half-made graph. New sends reset a voice's
-+   matrices, so each voice's levels are put back -- its slot's mix (applyMix),
-+   or the levels it kept after the mix was cleared -- and so are a mix-in
-+   buffer's. A voice routed to a mix-in buffer has no send of its own to the
-+   reverb (its buffer has) and is left as it is. A step that fails leaves that
-+   voice as it was, dry, and it is tried again at its next submission. */
-+void rewireForReverb()
++   wired without it: give each its send. Run with the engine stopped
++   (set_reverb), so no pass plays a half-made graph. A voice's new sends reset
++   its matrices; applyMix puts its levels back (its slot's mix, or the levels
++   it kept after the mix was cleared), and a mix-in buffer's are put back
++   here. A voice routed to a mix-in buffer has no send of its own to the
++   reverb (its buffer has) and is left as it is. False at the first step that
++   fails, for activateReverb to undo the lot. */
++bool rewireForReverb()
 +{
 +    for (uint32_t slot = 0; slot < kVoiceCount; ++slot) {
 +        OutputVoice &voice = voices[slot];
 +        if (!voice.source || voice.route_applied != 0) continue;
-+        const bool kept = voice.levels_kept;
-+        const RecompAudioMix levels = voice.levels;
 +        voice.route_applied = ~0u;
 +        applyMix(slot, voice);
-+        if (!mixes[slot].set && kept && voice.route_applied == 0 &&
-+            applyLevels(voice.source, voice.channels, levels)) {
-+            voice.levels = levels;
-+            voice.levels_kept = true;
-+        }
++        if (voice.route_applied != 0 ||
++            (mixes[slot].set && voice.mix_applied != mixes[slot].generation))
++            return false;
 +    }
 +    for (auto &sub : submixes) {
 +        if (!sub.voice) continue;
 +        XAUDIO2_SEND_DESCRIPTOR d[2] = {{0, dryTarget()}, {0, reverb_voice}};
 +        XAUDIO2_VOICE_SENDS sends{2u, d};
++        if (FAILED(sub.voice->SetOutputVoices(&sends)) ||
++            (sub.has_mix && !applyLevels(sub.voice, sub.channels, sub.mix)))
++            return false;
++    }
++    std::lock_guard<std::mutex> hold(mix_lock);
++    return !mix_voice || wireMixVoice(true);
++}
++
++/* Undo a reverb that could not be wired in: unpublish it, put every voice,
++   mix-in buffer and the APU stream back on the speakers alone, and destroy
++   it. Engine stopped. What fails here is tried again at that voice's next
++   submission (route_applied ~0), and an APU stream that cannot be put back is
++   made again at its next one. */
++void rollbackReverb()
++{
++    IXAudio2SubmixVoice *const victim = reverb_voice;
++    {
++        std::lock_guard<std::mutex> hold(mix_lock);
++        reverb_voice = nullptr;
++        reverb_inputs = 0;
++    }
++    for (uint32_t slot = 0; slot < kVoiceCount; ++slot) {
++        OutputVoice &voice = voices[slot];
++        if (!voice.source || (voice.route_applied != 0 && voice.route_applied != ~0u))
++            continue;                      /* on a mix-in buffer: never had a send */
++        voice.route_applied = ~0u;
++        applyMix(slot, voice);
++    }
++    for (auto &sub : submixes) {
++        if (!sub.voice) continue;
++        XAUDIO2_SEND_DESCRIPTOR d{0, dryTarget()};
++        XAUDIO2_VOICE_SENDS sends{1u, &d};
 +        if (SUCCEEDED(sub.voice->SetOutputVoices(&sends)) && sub.has_mix)
 +            applyLevels(sub.voice, sub.channels, sub.mix);
 +    }
-+    std::lock_guard<std::mutex> hold(mix_lock);
-+    if (mix_voice && !wireMixVoice()) {
-+        /* Made again, with the reverb, at the next submission. */
-+        mix_voice->DestroyVoice();
-+        mix_voice = nullptr;
-+        mix_rate = 0;
-+        mix_front = mix_queued = 0;
++    {
++        std::lock_guard<std::mutex> hold(mix_lock);
++        if (mix_voice && !wireMixVoice(false)) {
++            mix_voice->DestroyVoice();
++            mix_voice = nullptr;
++            mix_rate = 0;
++            mix_front = mix_queued = 0;
++        }
 +    }
++    victim->DestroyVoice();
++    ++reverb_failures;
++}
++
++/* The first room: make the reverb with the room's settings and wire it in,
++   all or nothing, with the engine stopped. The wet level is raised before the
++   engine runs again, so the first pass that plays it has the whole graph. */
++bool activateReverb(const XAUDIO2FX_REVERB_PARAMETERS &native)
++{
++    if (!makeReverb(native)) return false;
++    HRESULT error = S_OK;
++    if (!rewireForReverb() || FAILED(error = reverb_voice->SetVolume(1.0f))) {
++        rollbackReverb();
++        std::fprintf(stderr, "[audio-output] reverb could not be wired in (0x%08lX)%s\n",
++                     static_cast<unsigned long>(error),
++                     reverb_failures < kReverbTries ? "; tried again at the next room"
++                                                    : "; voices play dry");
++        return false;
++    }
++    return true;
 +}
 +
  float gainOf(int32_t hundredth_db)
  {
      if (hundredth_db <= -10000) return 0.0f;
-@@ -440,6 +608,7 @@ void dropBuffer(uint32_t slot, const char *reason)
+@@ -440,6 +674,7 @@ void dropBuffer(uint32_t slot, const char *reason)
  
  extern "C" void recomp_audio_output_initialize(void)
  {
@@ -298,7 +381,15 @@ index 48c6af2..434c1ff 100644
      checkCriticalError();
      if (attempted) return;
      attempted = true;
-@@ -538,32 +707,13 @@ extern "C" void recomp_audio_output_initialize(void)
+@@ -465,6 +700,7 @@ extern "C" void recomp_audio_output_initialize(void)
+         return;
+     }
+     com_initialized = true;
++    com_thread = GetCurrentThreadId();
+     error = XAudio2Create(&engine, 0, XAUDIO2_DEFAULT_PROCESSOR);
+     if (FAILED(error)) {
+         disableOutput("XAudio2Create", error);
+@@ -538,32 +774,13 @@ extern "C" void recomp_audio_output_initialize(void)
      }
      /* The I3DL2 room. XAudio2's reverb takes I3DL2 parameters through
         ReverbConvertI3DL2ToNative, as the console's DSP reverb takes them from
@@ -336,7 +427,7 @@ index 48c6af2..434c1ff 100644
      }
      /* RECOMP_MUTE: silent, but everything else as usual. RECOMP_AUDIO_GAIN=0
       * opens no device at all, and then nothing reports a play position: the
-@@ -587,6 +737,7 @@ extern "C" void recomp_audio_output_initialize(void)
+@@ -587,6 +804,7 @@ extern "C" void recomp_audio_output_initialize(void)
  
  extern "C" void recomp_audio_output_shutdown(void)
  {
@@ -344,7 +435,7 @@ index 48c6af2..434c1ff 100644
      if (summary_printed) return;
      recomp_audio_health_report();
      checkCriticalError();
-@@ -601,6 +752,7 @@ extern "C" void recomp_audio_output_shutdown(void)
+@@ -601,6 +819,7 @@ extern "C" void recomp_audio_output_shutdown(void)
  
  extern "C" void recomp_audio_output_reset_voice(uint32_t slot)
  {
@@ -352,7 +443,7 @@ index 48c6af2..434c1ff 100644
      checkCriticalError();
      if (slot < kVoiceCount) destroyVoice(voices[slot]);
  }
-@@ -614,6 +766,7 @@ extern "C" void recomp_audio_output_release_voice(uint32_t slot)
+@@ -614,6 +833,7 @@ extern "C" void recomp_audio_output_release_voice(uint32_t slot)
  
  extern "C" void recomp_audio_output_set_mix(uint32_t slot, const RecompAudioMix *mix)
  {
@@ -360,7 +451,7 @@ index 48c6af2..434c1ff 100644
      if (slot >= kVoiceCount || !mix) return;
      SlotMix &sm = mixes[slot];
      if (sm.set && std::memcmp(&sm.mix, mix, sizeof sm.mix) == 0)
-@@ -626,6 +779,7 @@ extern "C" void recomp_audio_output_set_mix(uint32_t slot, const RecompAudioMix
+@@ -626,6 +846,7 @@ extern "C" void recomp_audio_output_set_mix(uint32_t slot, const RecompAudioMix
  
  extern "C" void recomp_audio_output_route(uint32_t slot, uint32_t key)
  {
@@ -368,7 +459,7 @@ index 48c6af2..434c1ff 100644
      if (slot >= kVoiceCount || mixes[slot].route == key) return;
      mixes[slot].route = key;
      if (++mixes[slot].generation == 0) mixes[slot].generation = 1;
-@@ -636,6 +790,7 @@ extern "C" void recomp_audio_output_set_submix(uint32_t key, uint32_t channels,
+@@ -636,6 +857,7 @@ extern "C" void recomp_audio_output_set_submix(uint32_t key, uint32_t channels,
                                                 const RecompAudioMix *mix,
                                                 int32_t volume_hundredth_db)
  {
@@ -376,7 +467,7 @@ index 48c6af2..434c1ff 100644
      recomp_audio_output_initialize();
      if (!engine || !key || !mix || !master_channels) return;
      if (channels < 1 || channels > 2) channels = 2;
-@@ -674,15 +829,18 @@ extern "C" void recomp_audio_output_set_submix(uint32_t key, uint32_t channels,
+@@ -674,15 +896,25 @@ extern "C" void recomp_audio_output_set_submix(uint32_t key, uint32_t channels,
                       key, channels);
      }
      applyLevels(sub->voice, channels, *mix);
@@ -393,33 +484,37 @@ index 48c6af2..434c1ff 100644
 +    if (!engine) return;
      if (!room || room->room <= -10000) {
 -        reverb_voice->SetVolume(0.0f);
-+        if (reverb_voice) reverb_voice->SetVolume(0.0f);
++        if (reverb_voice) {
++            /* Nothing in and nothing out: the volume is taken before the
++               effect, so the room's tail is cut by playing it all dry. */
++            XAUDIO2FX_REVERB_PARAMETERS off = reverb_room;
++            off.WetDryMix = 0.0f;
++            reverb_voice->SetVolume(0.0f);
++            reverb_voice->SetEffectParameters(0, &off, sizeof off);
++        }
          return;
      }
      XAUDIO2FX_REVERB_I3DL2_PARAMETERS i3{};
-@@ -701,12 +859,29 @@ extern "C" void recomp_audio_output_set_reverb(const RecompI3dl2 *room)
+@@ -701,12 +933,25 @@ extern "C" void recomp_audio_output_set_reverb(const RecompI3dl2 *room)
      i3.HFReference = room->hf_reference;
      XAUDIO2FX_REVERB_PARAMETERS native{};
      ReverbConvertI3DL2ToNative(&i3, &native);
 -    reverb_voice->SetEffectParameters(0, &native, sizeof native);
+-    reverb_voice->SetVolume(1.0f);
 +    if (!reverb_voice) {
-+        /* The first room: the submix is made and wired in with the engine
-+           stopped, so the first pass that runs it has the room's settings and
-+           every send at its level. A gap of a few milliseconds, once. */
++        /* The first room. A gap of a few milliseconds, once. */
 +        if (!reverb_wanted || reverb_failures >= kReverbTries) return;
 +        engine->StopEngine();
-+        const bool made = makeReverb(native);
-+        if (made) rewireForReverb();
++        if (activateReverb(native)) reverb_room = native;
 +        const HRESULT error = engine->StartEngine();
-+        if (FAILED(error)) {
-+            disableOutput("StartEngine", error);
-+            return;
-+        }
-+        if (!made) return;
-+    } else if (FAILED(reverb_voice->SetEffectParameters(0, &native, sizeof native))) {
-+        return;                            /* the last room stays as it was */
++        if (FAILED(error)) disableOutput("StartEngine", error);
++        return;
 +    }
-     reverb_voice->SetVolume(1.0f);
++    /* A failed update keeps the last room as it was. */
++    if (SUCCEEDED(reverb_voice->SetEffectParameters(0, &native, sizeof native))) {
++        reverb_room = native;
++        reverb_voice->SetVolume(1.0f);
++    }
  }
  
  extern "C" void recomp_audio_output_clear_mix(uint32_t slot)
@@ -428,7 +523,7 @@ index 48c6af2..434c1ff 100644
      /* The slot's next voice gets the default mapping and the submitted rate.
         The current one keeps what it has rather than being restarted, which
         would drop what it has queued. */
-@@ -717,6 +892,7 @@ extern "C" void recomp_audio_output_clear_mix(uint32_t slot)
+@@ -717,6 +962,7 @@ extern "C" void recomp_audio_output_clear_mix(uint32_t slot)
  extern "C" int recomp_audio_output_position(uint32_t slot, uint64_t *played_bytes,
                                              uint32_t *queued_buffers)
  {
@@ -436,7 +531,7 @@ index 48c6af2..434c1ff 100644
      if (!engine || slot >= kVoiceCount) return 0;
      OutputVoice &voice = voices[slot];
      if (!voice.source) return 0;
-@@ -735,6 +911,7 @@ extern "C" int recomp_audio_output_submit(
+@@ -735,6 +981,7 @@ extern "C" int recomp_audio_output_submit(
      uint32_t sample_rate, uint32_t channels, uint32_t bits_per_sample,
      int32_t volume_hundredth_db)
  {
@@ -444,7 +539,25 @@ index 48c6af2..434c1ff 100644
      recomp_audio_output_initialize();
      if (!engine || bytes == 0) return 0;
      if (slot >= kVoiceCount || !pcm || bytes > kMaxBufferBytes ||
-@@ -906,25 +1083,13 @@ extern "C" int recomp_audio_output_mix_submit(const float *frames, uint32_t coun
+@@ -778,8 +1025,7 @@ extern "C" int recomp_audio_output_submit(
+         voice.sample_rate = sample_rate;
+         voice.channels = channels;
+         voice.bits_per_sample = bits_per_sample;
+-        voice.route_applied = 0;
+-        applySends(voice.source, channels, 0);
++        voice.route_applied = applySends(voice.source, channels, 0) ? 0u : ~0u;
+         error = voice.source->Start();
+         if (FAILED(error)) {
+             dropBuffer(slot, "start-voice");
+@@ -877,6 +1123,7 @@ extern "C" int recomp_audio_output_submit(
+ extern "C" int recomp_audio_output_mix_submit(const float *frames, uint32_t count,
+                                               uint32_t rate)
+ {
++    GRAPH_LOCKED;
+     recomp_audio_output_initialize();
+     std::lock_guard<std::mutex> hold(mix_lock);
+     if (!engine || !master_channels || !frames || !count || rate < 1000 || rate > 200000) {
+@@ -906,25 +1153,14 @@ extern "C" int recomp_audio_output_mix_submit(const float *frames, uint32_t coun
              recomp_audio_health_refused();
              return 0;
          }
@@ -465,7 +578,8 @@ index 48c6af2..434c1ff 100644
 -            for (uint32_t i = 0; i < reverb_inputs; ++i)
 -                wet[i * ch + RECOMP_SPEAKERS] = 1.0f;
 -            mix_voice->SetOutputMatrix(reverb_voice, ch, reverb_inputs, wet);
-+        if (!wireMixVoice() || FAILED(mix_voice->Start())) {
++        /* Dry if the reverb send cannot be made: the sound matters more. */
++        if (!(wireMixVoice(true) || wireMixVoice(false)) || FAILED(mix_voice->Start())) {
 +            std::fprintf(stderr, "[audio-output] APU stream: could not be wired or started\n");
 +            mix_voice->DestroyVoice();
 +            mix_voice = nullptr;
@@ -476,3 +590,11 @@ index 48c6af2..434c1ff 100644
          mix_rate = rate;
          mix_submitted_frames = 0;
          std::fprintf(stderr, "[audio-output] APU stream: %u Hz, folded onto %u channel(s)\n",
+@@ -966,6 +1202,7 @@ extern "C" int recomp_audio_output_mix_submit(const float *frames, uint32_t coun
+ 
+ extern "C" int recomp_audio_output_mix_queued_ms(void)
+ {
++    GRAPH_LOCKED;
+     std::lock_guard<std::mutex> hold(mix_lock);
+     if (!engine)
+         return -1;
