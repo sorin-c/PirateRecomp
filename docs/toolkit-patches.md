@@ -973,14 +973,16 @@ Each one, with the reason it exists:
 
 - **0089-bumpers-as-triggers-from-file** (`src/input/input_bindings.c`).
   The bumpers-as-triggers defaults (0040, 0041) lived only in the built-in
-  bindings: a bindings file replaces them, and every file the launcher's
-  Input tab saves has the Xbox's own layout (LB on Black, RB on White, LT and
-  RT only on the triggers), so after any save LB and RB were Black and White
-  everywhere and the pause menu's tabs, which turn with the triggers, did
-  not turn with them. Now a file's bumper on Black or White gets the same two
-  jobs as in the defaults: the trigger unless the title's bumper test says
-  Black and White now (sailing). Not where the file binds the bumper to the
-  trigger itself, and not where the trigger has no room for one more source.
-  `[INPUT] controller N: LB, bound to Black by the file, also pulls the left
-  trigger` says when it applies. Sorin asked for LB and RB in the start menu
+  bindings, and a bindings file replaces every control it names. The
+  launcher's Input tab saves its own defaults as the Xbox's layout (LB on
+  Black, RB on White, LT and RT only on the triggers), so after a save LB and
+  RB were Black and White everywhere and the pause menu's tabs, which turn
+  with the triggers, did not turn with them. Now, where a file names Black
+  (White) and binds the left (right) bumper to it, every such source gets the
+  same two jobs as in the defaults: the trigger unless the title's bumper
+  test says Black and White now (sailing); the trigger keeps its other
+  sources. Left as the file says when the file binds that bumper to the
+  trigger itself, when it unbinds the trigger (`"none"` or `[]`), and when
+  the trigger has no room for another source. An `[INPUT] controller N: LB
+  ...` line says which happened. Sorin asked for LB and RB in the start menu
   (2026-12-01).

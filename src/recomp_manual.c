@@ -530,7 +530,7 @@ typedef int (*pirates_bumper_test_t)(void);
 extern void recomp_bindings_set_bumper_test(pirates_bumper_test_t test);
 static volatile uint32_t g_pirates_sea_ms;
 static volatile int      g_pirates_sea_seen;
-static int g_sea_menu_depth;     /* (defined below, with the sea's menu) */
+static int g_sea_menu_depth;     /* the sea's pause menu calls running (below) */
 
 static int pirates_bumpers_black_white(void)
 {
@@ -2980,7 +2980,6 @@ static int menu_read_rate(void)
     return r > 1000 ? 1000 : r;
 }
 
-static int g_sea_menu_depth;     /* (defined below, with the sea's menu) */
 static int g_front_loop_depth;   /* sub_00126190 running */
 static int g_front_gate;         /* the rate the front end gave the gate, 0 none */
 
@@ -3475,7 +3474,8 @@ void sub_002E0424(void)
  * at 60). At 30 and 60 it is held at 60 by the gate's title rate, as
  * before, so a frame cap that is off or above 60 does not lift it either.
  * Its cursor's pulse runs on the clock (sub_0005BCC0 reads the tick). */
-static int g_sea_menu_depth;   /* menu calls running that were opened from the sea loop */
+/* g_sea_menu_depth (defined above, with the bumper test): menu calls
+ * running that were opened from the sea loop. */
 static int g_sea_menu_map;     /* the world map tab is running inside it */
 static int g_sneak_menu_depth; /* and from the town sneak (0xA4948, its Start) */
 
