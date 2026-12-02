@@ -505,6 +505,22 @@ static int title_main(int argc, char **argv)
         }
     }
 
+    /* No I3DL2 reverb. The toolkit makes XAudio2's reverb submix at start-up
+     * and leaves it idle until a room is set; sometimes it comes up broken
+     * and holds the whole mix past full scale (a loud noise, then silence
+     * until a restart). Pirates! never sets a room, so it loses nothing.
+     * RECOMP_AUDIO_REVERB in the environment still wins. */
+    if (!getenv("RECOMP_AUDIO_REVERB")) {
+#ifdef _WIN32
+        int failed = _putenv_s("RECOMP_AUDIO_REVERB", "0") != 0;
+#else
+        int failed = setenv("RECOMP_AUDIO_REVERB", "0", 0) != 0;
+#endif
+        if (failed)
+            fprintf(stderr, "[BOOT] could not set RECOMP_AUDIO_REVERB=0; "
+                            "the reverb stays on\n");
+    }
+
     /* water_reflection (src/settings_title.h), toolkit patches 0068 and
      * 0070. The sea's reflection is the player's ship drawn mirrored into a
      * 256x256 target, rippled into a second one by a noise texture, and
