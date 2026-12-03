@@ -1012,7 +1012,7 @@ Each one, with the reason it exists:
   The crossfeed into the other speaker is also kept as far as the other
   channel does not reach its own front, so both speakers keep a feed.
   A channel reaches a speaker through its front send and, on a device
-  with no back or side speakers, its back send at -3 dB, as the fold
+  with no back or side speaker on that side, its back send at -3 dB, as the fold
   itself counts it. Every condition is faded in, so no fade of any send
   steps the level. Mono voices, mix-in buffers, other layouts and 5.1 devices fold as
   before.
