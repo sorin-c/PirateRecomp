@@ -1002,9 +1002,10 @@ Each one, with the reason it exists:
   against 0.40-0.71 in xemu, and in xemu the music's left reaches only the
   left speaker. Now, on a device with both fronts and no centre speaker, a
   centre that only one channel of a stereo voice or mix-in buffer feeds is
-  left out where that channel also reaches a front speaker at half the
-  centre's level or more, kept where the front send is a quarter or less,
-  and faded between, so a mix-bin fade never steps the level. Mono voices,
+  left out where that channel also reaches a front speaker at the centre's
+  level or more, kept where the front send is a quarter or less, and faded
+  between slowly enough that turning a front send up never makes its
+  speaker quieter. Mono voices,
   5.1 devices and a centre both channels feed fold as before.
   `RECOMP_AUDIO_CENTRE_FOLD=1` brings back the old fold; it is read once
   when the output starts. Sorin asked for the

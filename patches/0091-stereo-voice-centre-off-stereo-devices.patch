@@ -1,5 +1,5 @@
 diff --git a/src/hle/audio_speakers.h b/src/hle/audio_speakers.h
-index a25ff8c..50186cd 100644
+index a25ff8c..64be546 100644
 --- a/src/hle/audio_speakers.h
 +++ b/src/hle/audio_speakers.h
 @@ -42,6 +42,41 @@ extern "C" {
@@ -27,9 +27,9 @@ index a25ff8c..50186cd 100644
 + *
 + * Only a one-sided centre (the other channel sends it nothing) is touched,
 + * and only as far as the same channel reaches a front speaker: left out
-+ * where that front send is at least half the centre's, kept whole where it
-+ * is a quarter or less, and faded linearly between, so a mix-bin fade never
-+ * steps the level. A mono voice, a shared centre, a 5.1 device and
++ * where that front send is at least the centre's, kept whole where it is a
++ * quarter or less, and faded linearly between, slowly enough that turning a
++ * front send up never makes its speaker quieter. A mono voice, a shared centre, a 5.1 device and
 + * `fold_all` leave `levels` as they are. Backends read `fold_all` from
 + * RECOMP_AUDIO_CENTRE_FOLD=1 once, at start-up (recomp_audio_centre_fold_all),
 + * and say a device "has a centre" unless it has both fronts and no centre,
@@ -45,7 +45,7 @@ index a25ff8c..50186cd 100644
  }
  #endif
 diff --git a/src/hle/audio_speakers.c b/src/hle/audio_speakers.c
-index f526086..68e4d7b 100644
+index f526086..9f2aa7d 100644
 --- a/src/hle/audio_speakers.c
 +++ b/src/hle/audio_speakers.c
 @@ -1,6 +1,7 @@
@@ -56,7 +56,7 @@ index f526086..68e4d7b 100644
  #include <string.h>
  
  #define MINUS_3DB 0.70710678f
-@@ -62,3 +63,39 @@ void recomp_audio_fold_matrix(uint32_t out_channels,
+@@ -62,3 +63,43 @@ void recomp_audio_fold_matrix(uint32_t out_channels,
      if (ch != NONE) fold[RECOMP_SPEAKER_BACK_RIGHT][ch] = 1.0f;
      else            fold[RECOMP_SPEAKER_BACK_RIGHT][at[FR]] = MINUS_3DB;
  }
@@ -82,7 +82,11 @@ index f526086..68e4d7b 100644
 +        if (levels[c][RECOMP_SPEAKER_FRONT_RIGHT] > front)
 +            front = levels[c][RECOMP_SPEAKER_FRONT_RIGHT];
 +        ratio = front / centre;
-+        keep[c] = ratio >= 0.5f ? 0.0f : ratio <= 0.25f ? 1.0f : (0.5f - ratio) * 4.0f;
++        /* Linear from whole at a quarter to none at equal levels: the
++         * centre goes no faster than 1/0.75 per unit of front, so the
++         * front plus the folded centre (-3 dB) never falls as the front
++         * rises (1 - 0.707 / 0.75 > 0). */
++        keep[c] = ratio >= 1.0f ? 0.0f : ratio <= 0.25f ? 1.0f : (1.0f - ratio) / 0.75f;
 +    }
 +    for (c = 0; c < 2u; c++)
 +        levels[c][RECOMP_SPEAKER_CENTER] *= keep[c];
@@ -196,10 +200,10 @@ index 6160322..de97759 100644
                  "device=%d Hz %d ch, %d-frame buffer\n", SDL_GetCurrentAudioDriver(),
                  (double)gain, spec.freq, spec.channels, frames);
 diff --git a/tests/audio_dsp/test_audio_dsp.c b/tests/audio_dsp/test_audio_dsp.c
-index e5bdf46..3dc0cb3 100644
+index e5bdf46..ea3266f 100644
 --- a/tests/audio_dsp/test_audio_dsp.c
 +++ b/tests/audio_dsp/test_audio_dsp.c
-@@ -53,6 +53,52 @@ static void test_fold(void)
+@@ -53,6 +53,55 @@ static void test_fold(void)
                  identity &= near(f[s][k], s == k ? 1.0f : 0.0f);
          CHECK(identity, "5.1: each speaker to itself");
      }
@@ -210,7 +214,7 @@ index e5bdf46..3dc0cb3 100644
 +    {
 +        /* A stereo voice on all six bins: left on FL/C/BL, right on FR/LFE/BR. */
 +        float base[2][RECOMP_SPEAKERS] = {{0}}, lv[2][RECOMP_SPEAKERS];
-+        float prev = -1.0f, step = 0.0f, f;
++        float prev = -1.0f, step = 0.0f, fall = 0.0f, f;
 +        base[0][RECOMP_SPEAKER_FRONT_LEFT] = 0.65f;  base[0][RECOMP_SPEAKER_CENTER] = 0.65f;
 +        base[0][RECOMP_SPEAKER_BACK_LEFT] = 0.33f;
 +        base[1][RECOMP_SPEAKER_FRONT_RIGHT] = 0.65f; base[1][RECOMP_SPEAKER_LFE] = 0.33f;
@@ -243,10 +247,13 @@ index e5bdf46..3dc0cb3 100644
 +            recomp_audio_scale_stereo_centre(2, 0, 0, lv);
 +            left = lv[0][RECOMP_SPEAKER_FRONT_LEFT] + 0.70710678f * lv[0][RECOMP_SPEAKER_CENTER];
 +            if (prev >= 0.0f && fabsf(left - prev) > step) step = fabsf(left - prev);
++            if (prev >= 0.0f && prev - left > fall) fall = prev - left;
 +            prev = left;
 +        }
 +        CHECK(step < 0.01f, "a front fade across the taper never steps the level (largest step %.4f)",
 +              (double)step);
++        CHECK(fall < 1e-6f, "turning the front send up never makes the speaker quieter (largest fall %.6f)",
++              (double)fall);
 +#undef FRESH
 +    }
  }
