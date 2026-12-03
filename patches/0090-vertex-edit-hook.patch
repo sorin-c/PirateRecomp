@@ -1,0 +1,122 @@
+diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
+index 7023929..039b3b4 100644
+--- a/src/d3d/d3d8_device.c
++++ b/src/d3d/d3d8_device.c
+@@ -2017,6 +2017,63 @@ UINT d3d8_up_indices_read(D3DPRIMITIVETYPE type, UINT prims)
+     return n;
+ }
+ 
++/* xbox_D3D8SetVertexEdit: the title's edit, and the copy it changes (grown
++ * as needed, kept: draws come from the one draw thread). */
++static XboxD3D8VertexEdit g_vertex_edit;
++static void              *g_vertex_edit_buf;
++static size_t             g_vertex_edit_cap;
++
++void xbox_D3D8SetVertexEdit(XboxD3D8VertexEdit edit)
++{
++    g_vertex_edit = edit;
++}
++
++/* The vertices to draw: the title's own, or its edited copy (count vertices
++ * of stride bytes, as the title gave them). */
++static const void *vertex_edit(const void *vertices, UINT stride, UINT count)
++{
++    IDirect3DBaseTexture8 *t;
++    D3D8TextureInfo ti;
++    UINT w = 0, h = 0, f = 0;
++    size_t bytes;
++
++    if (!g_vertex_edit || !vertices || !stride || !count || g_cur_rt ||
++        !d3d8_display_wide_now())
++        return vertices;
++    bytes = (size_t)stride * count;
++    if (bytes > g_vertex_edit_cap) {
++        void *p = realloc(g_vertex_edit_buf, bytes);
++        if (!p)
++            return vertices;
++        g_vertex_edit_buf = p;
++        g_vertex_edit_cap = bytes;
++    }
++    memcpy(g_vertex_edit_buf, vertices, bytes);
++    t = d3d8_GetStageTexture(0);
++    if (t && d3d8_texture_info(t, &ti)) {
++        w = ti.width;
++        h = ti.height;
++        f = (UINT)ti.format;
++    }
++    if (!g_vertex_edit(g_device_state.vertex_shader, w, h, f, g_vertex_edit_buf, stride, count,
++                       (const float *)&g_device_state.transforms[D3DTS_WORLD],
++                       (const float *)&g_device_state.transforms[D3DTS_VIEW],
++                       (const float *)&g_device_state.transforms[D3DTS_PROJECTION]))
++        return vertices;
++    return g_vertex_edit_buf;
++}
++
++/* How many vertices a DrawPrimitiveUP reads, before a quad list or a fan
++ * is made triangles. */
++static UINT up_source_vertices(D3DPRIMITIVETYPE type, UINT prims, UINT drawn)
++{
++    if (type == D3DPT_QUADLIST)
++        return prims * 4u;
++    if (type == D3DPT_TRIANGLEFAN)
++        return prims + 2u;
++    return drawn;
++}
++
+ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, const void *pVertexData, UINT VertexStreamZeroStride)
+ {
+     (void)self;
+@@ -2031,9 +2088,13 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+     topology = map_primitive_type(PrimitiveType, PrimitiveCount, &vertex_count);
+     if (vertex_count == 0) return E_INVALIDARG;
+ 
++    /* The title's edit, in widescreen (xbox_D3D8SetVertexEdit) */
++    draw_data = vertex_edit(pVertexData, VertexStreamZeroStride,
++                            up_source_vertices(PrimitiveType, PrimitiveCount, vertex_count));
++
+     /* Convert triangle fans and quad lists to triangle lists */
+     if (PrimitiveType == D3DPT_TRIANGLEFAN || PrimitiveType == D3DPT_QUADLIST) {
+-        converted = convert_fan_or_quad(PrimitiveType, pVertexData,
++        converted = convert_fan_or_quad(PrimitiveType, draw_data,
+                                          PrimitiveCount, VertexStreamZeroStride,
+                                          &vertex_count);
+         /* Without the converted copy, vertex_count is the triangle-list count
+@@ -2100,7 +2161,9 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
+ 
+     /* Append vertices and indices to their rings; the draw reads them at
+      * the returned offsets. */
+-    vb_offset = up_ring_upload(&g_up_vertex_ring, pVertexData, vb_size);
++    vb_offset = up_ring_upload(&g_up_vertex_ring,
++                               vertex_edit(pVertexData, VertexStreamZeroStride, NumVertices),
++                               vb_size);
+     if (vb_offset == (UINT)-1) return E_OUTOFMEMORY;
+     ib_offset = up_ring_upload(&g_up_index_ring, pIndexData, ib_size);
+     if (ib_offset == (UINT)-1) return E_OUTOFMEMORY;
+diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
+index 08a9c49..7335149 100644
+--- a/src/d3d/d3d8_xbox.h
++++ b/src/d3d/d3d8_xbox.h
+@@ -1364,6 +1364,23 @@ typedef int (*XboxD3D8EdgeTest)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex_f
+                                 const float *world, const float *view, const float *projection);
+ void xbox_D3D8SetEdgeTest(XboxD3D8EdgeTest test);
+ 
++/* Vertex editing, for a title with a 16:9 mode of its own whose 2D keeps
++ * its 4:3 shapes (an anamorphic 720x480 buffer: a round icon square in the
++ * buffer, so wide on the 16:9 screen) where a viewport cannot put a piece
++ * right, because the piece is one quad among others in a draw (Pirates!
++ * draws its button icons as letters of its font, inside the text). In
++ * widescreen, on the screen, before a DrawPrimitiveUP or
++ * DrawIndexedPrimitiveUP is uploaded, the title's edit is given the draw as
++ * XboxD3D8EdgeTest is, but with a copy of its vertices (as the title gave
++ * them: before a quad list or fan is made triangles) that it may change, and
++ * answers nonzero to have the copy drawn instead of its own. Asked before the
++ * edge test, which still sees the title's own vertices. NULL turns it off. */
++typedef int (*XboxD3D8VertexEdit)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex_format,
++                                  void *vertices, UINT stride, UINT count,
++                                  const float *world, const float *view,
++                                  const float *projection);
++void xbox_D3D8SetVertexEdit(XboxD3D8VertexEdit edit);
++
+ /* A title's own test for which of its fixed-function draws are screen-space.
+  * The renderer knows two kinds: pre-transformed vertices, and a vertex
+  * program that does not use the projection. A title can draw its 2D a third
