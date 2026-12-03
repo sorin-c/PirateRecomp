@@ -1,5 +1,5 @@
 diff --git a/src/hle/audio_speakers.h b/src/hle/audio_speakers.h
-index a25ff8c..40a7785 100644
+index a25ff8c..1de2ece 100644
 --- a/src/hle/audio_speakers.h
 +++ b/src/hle/audio_speakers.h
 @@ -42,6 +42,48 @@ extern "C" {
@@ -29,12 +29,12 @@ index a25ff8c..40a7785 100644
 + * Each channel's centre reaches the speaker on its own side at -3 dB, less
 + * as far as the channel reaches its own front (whole at a quarter of the
 + * centre's level, none at the centre's, never so fast that turning that
-+ * front up makes the speaker quieter); this depends on the channel's own
-+ * sends alone, so fading the other channel never moves it. It reaches the
-+ * other side's speaker likewise, and that crossfeed is left out only as far
-+ * as, besides, the other channel reaches its own front (so both speakers
-+ * keep a feed) and sends the centre nothing (at half this channel's it is a
-+ * shared centre, the voice's own centre image, and folds whole). Every
++ * front up makes the speaker quieter) and the other channel sends the centre
++ * nothing (at half this channel's it is a shared centre, the voice's own
++ * centre image, and folds whole on both sides). The other channel's fronts
++ * never move it. It reaches the other side's speaker likewise, and that
++ * crossfeed is kept besides as far as the other channel does not reach its
++ * own front, so both speakers keep a feed. Every
 + * factor is faded in, so no fade of any send steps the level. A mono voice,
 + * a 5.1 device and `fold_all` leave `levels` as they are. Backends read
 + * `fold_all` (RECOMP_AUDIO_CENTRE_FOLD=1) once, at start-up
@@ -52,7 +52,7 @@ index a25ff8c..40a7785 100644
  }
  #endif
 diff --git a/src/hle/audio_speakers.c b/src/hle/audio_speakers.c
-index f526086..fabe691 100644
+index f526086..84f899f 100644
 --- a/src/hle/audio_speakers.c
 +++ b/src/hle/audio_speakers.c
 @@ -1,6 +1,7 @@
@@ -94,20 +94,20 @@ index f526086..fabe691 100644
 +        near_keep[c] = far_keep[c] = 1.0f;
 +        if (!(centre > 0.0f))
 +            continue;
-+        /* This channel on its own front, against the centre: decides the
-+         * speaker on its own side, from this channel's sends alone, so no
-+         * send of the other channel moves it. No faster than 1/0.75 per unit
-+         * of front, so the front plus the folded centre (-3 dB) never falls
-+         * as the front rises. */
++        /* This channel on its own front, against the centre. No faster than
++         * 1/0.75 per unit of front, so the front plus the folded centre
++         * (-3 dB) never falls as the front rises. */
 +        own = taper(levels[c][front[c]] / centre);
-+        /* The crossfeed into the other side's speaker is left out only as
-+         * far as, besides, the other channel reaches its own front (so that
-+         * speaker keeps a feed) and sends the centre nothing (a shared
-+         * centre is the voice's own centre image). */
-+        other = taper(levels[c ^ 1u][front[c ^ 1u]] / centre);
++        /* A centre the other channel feeds too (fully at half this
++         * channel's) is the voice's own centre image and folds whole. */
 +        shared = levels[c ^ 1u][RECOMP_SPEAKER_CENTER] / centre;
 +        one_sided = shared <= 0.0f ? 1.0f : shared >= 0.5f ? 0.0f : 1.0f - 2.0f * shared;
-+        near_keep[c] = 1.0f - own;
++        /* The other channel on its own front: that speaker keeps a feed. */
++        other = taper(levels[c ^ 1u][front[c ^ 1u]] / centre);
++        /* The speaker on this channel's own side never depends on the other
++         * channel's fronts, so fading the other channel's front never moves
++         * it; only the crossfeed does. */
++        near_keep[c] = 1.0f - own * one_sided;
 +        far_keep[c] = 1.0f - own * other * one_sided;
 +    }
 +    /* The device has both fronts and no centre (has_centre 0), so the centre
@@ -239,10 +239,10 @@ index 6160322..1429228 100644
                  "device=%d Hz %d ch, %d-frame buffer\n", SDL_GetCurrentAudioDriver(),
                  (double)gain, spec.freq, spec.channels, frames);
 diff --git a/tests/audio_dsp/test_audio_dsp.c b/tests/audio_dsp/test_audio_dsp.c
-index e5bdf46..d6efcea 100644
+index e5bdf46..164aa04 100644
 --- a/tests/audio_dsp/test_audio_dsp.c
 +++ b/tests/audio_dsp/test_audio_dsp.c
-@@ -53,6 +53,119 @@ static void test_fold(void)
+@@ -53,6 +53,120 @@ static void test_fold(void)
                  identity &= near(f[s][k], s == k ? 1.0f : 0.0f);
          CHECK(identity, "5.1: each speaker to itself");
      }
@@ -276,8 +276,9 @@ index e5bdf46..d6efcea 100644
 +        FRESH(); recomp_audio_scale_stereo_centre(1, 0, 0, lv);
 +        CHECK(near(lv[0][RECOMP_SPEAKER_CENTER], 0.65f), "mono voice: the centre kept, to fold to both fronts");
 +        FRESH(); lv[1][RECOMP_SPEAKER_CENTER] = 0.65f; recomp_audio_scale_stereo_centre(2, 0, 0, lv);
-+        CHECK(near(SPK_R(0), 0.65f * H3) && near(SPK_L(1), 0.65f * H3),
-+              "both channels on the centre: a shared centre still reaches both speakers");
++        CHECK(near(SPK_L(0), 0.65f + 0.65f * H3) && near(SPK_R(0), 0.65f * H3) &&
++              near(SPK_R(1), 0.65f + 0.65f * H3) && near(SPK_L(1), 0.65f * H3),
++              "both channels on the centre: a shared centre folds whole, all four gains as before");
 +        FRESH(); lv[0][RECOMP_SPEAKER_FRONT_LEFT] = 0.0f; recomp_audio_scale_stereo_centre(2, 0, 0, lv);
 +        CHECK(near(SPK_L(0), 0.65f * H3) && near(SPK_R(0), 0.65f * H3),
 +              "a channel heard only on the centre folds as before, so it is not silenced");
@@ -334,25 +335,25 @@ index e5bdf46..d6efcea 100644
 +                      (double)left_front[k], (double)dev, (double)sr);
 +            }
 +        }
-+        /* The right channel's centre send faded up from zero: the left
-+         * channel on the left speaker does not move, and the right speaker
-+         * moves in small steps. */
++        /* The right channel's centre send faded up from zero, from a
++         * one-sided centre to a shared one: every speaker moves in small
++         * steps. */
 +        {
-+            float l0 = -1.0f, dev = 0.0f, pr = -1.0f, sr = 0.0f;
++            float pl = -1.0f, pr = -1.0f, sl = 0.0f, sr = 0.0f;
 +            for (f = 0.0f; f <= 1.0f; f += 0.001f) {
-+                float r;
++                float l, r;
 +                FRESH();
 +                lv[1][RECOMP_SPEAKER_CENTER] = f * 0.65f;
 +                recomp_audio_scale_stereo_centre(2, 0, 0, lv);
-+                if (l0 < 0.0f) l0 = SPK_L(0);
-+                if (fabsf(SPK_L(0) - l0) > dev) dev = fabsf(SPK_L(0) - l0);
-+                r = SPK_R(0);
++                l = SPK_L(0) + SPK_L(1);
++                r = SPK_R(0) + SPK_R(1);
++                if (pl >= 0.0f && fabsf(l - pl) > sl) sl = fabsf(l - pl);
 +                if (pr >= 0.0f && fabsf(r - pr) > sr) sr = fabsf(r - pr);
-+                pr = r;
++                pl = l; pr = r;
 +            }
-+            CHECK(dev < 1e-6f && sr < 0.01f,
-+                  "the other centre faded in: left speaker's left channel steady (%.6f), crossfeed smooth (%.4f)",
-+                  (double)dev, (double)sr);
++            CHECK(sl < 0.01f && sr < 0.01f,
++                  "the other centre faded in: both speakers move smoothly (%.4f, %.4f)",
++                  (double)sl, (double)sr);
 +        }
 +#undef SPK_L
 +#undef SPK_R
