@@ -1007,3 +1007,32 @@ Each one, with the reason it exists:
   narrows each icon quad about its own middle (`pirates_round_icons` in
   `src/recomp_manual.c`, off with `RECOMP_PIRATES_ROUND_ICONS=0`). Sorin
   asked for round A and B prompts and icons (2026-12-03).
+
+- **0091-stereo-voice-centre-off-stereo-devices** (`src/hle/audio_speakers.c`,
+  `src/hle/audio_output_xaudio2.cpp`, `src/hle/audio_output_sdl.c`). A
+  stereo voice's mix bins take its channels in turn, so Pirates' tavern
+  music (a stereo voice on all six speaker bins) puts its left channel alone
+  on the centre. On a device with no centre speaker, the fold put that
+  centre into both fronts, which crossed the left channel into the right
+  speaker and squeezed the music close to mono. Measured against Sorin's
+  xemu recording of the tavern: left/right correlation 0.81-0.92 here
+  against 0.40-0.71 in xemu, and in xemu the music's left reaches only the
+  left speaker. Now, on a device with both fronts and no centre speaker,
+  a stereo voice heard directly has its centre folded by
+  `recomp_audio_scale_stereo_centre` itself, each side at its own level.
+  The speaker on the channel's own side loses the centre as far as the
+  channel reaches its own side (fully at the centre's level, not at all
+  at a quarter of it, and slowly enough that turning the front up never
+  makes the speaker quieter) and the other channel feeds the centre
+  nothing; a shared centre (the other channel at half this one's or more)
+  folds whole on both sides. The other channel's fronts never change it.
+  The crossfeed into the other speaker is also kept as far as the other
+  channel does not reach its own front, so both speakers keep a feed.
+  A channel reaches a speaker through its front send and, on a device
+  with no back or side speaker on that side, its back send at -3 dB, as the fold
+  itself counts it. Every condition is faded in, so no fade of any send
+  steps the level. Mono voices, mix-in buffers, other layouts and 5.1 devices fold as
+  before.
+  `RECOMP_AUDIO_CENTRE_FOLD=1` brings back the old fold; it is read once
+  when the output starts. Sorin asked for the
+  stereo mix fix (2026-12-03).
