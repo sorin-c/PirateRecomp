@@ -1,8 +1,8 @@
 diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
-index 7023929..9992a21 100644
+index 7023929..99ea46b 100644
 --- a/src/d3d/d3d8_device.c
 +++ b/src/d3d/d3d8_device.c
-@@ -2017,6 +2017,61 @@ UINT d3d8_up_indices_read(D3DPRIMITIVETYPE type, UINT prims)
+@@ -2017,6 +2017,113 @@ UINT d3d8_up_indices_read(D3DPRIMITIVETYPE type, UINT prims)
      return n;
  }
  
@@ -12,22 +12,57 @@ index 7023929..9992a21 100644
 +static void              *g_vertex_edit_buf;
 +static size_t             g_vertex_edit_cap;
 +static const void        *g_vertex_edit_src;   /* what the copy was made from */
++/* A decision made ahead of the draw (frame capture), for the draw to use. */
++static int                g_vertex_edit_ahead;
++static const void        *g_vertex_edit_ahead_in, *g_vertex_edit_ahead_out;
 +
 +void xbox_D3D8SetVertexEdit(XboxD3D8VertexEdit edit)
 +{
 +    g_vertex_edit = edit;
 +}
 +
-+const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count)
++/* Whether the vertices come four to a quad, each quad its own four in a row:
++ * a quad list, a single quad as a strip or a fan, or an indexed triangle
++ * list each of whose triangle pairs uses only one aligned run of four. */
++static int up_vertices_are_quads(D3DPRIMITIVETYPE type, UINT count, const void *indices,
++                                 UINT index_size, UINT index_count)
++{
++    UINT i;
++
++    if (count < 4u || (count & 3u))
++        return 0;
++    if (!indices)
++        return type == D3DPT_QUADLIST ||
++               ((type == D3DPT_TRIANGLESTRIP || type == D3DPT_TRIANGLEFAN) && count == 4u);
++    if (type != D3DPT_TRIANGLELIST || index_count % 6u)
++        return 0;
++    for (i = 0; i < index_count; i += 6u) {
++        UINT k, run = 0;
++        for (k = 0; k < 6u; k++) {
++            UINT x = index_size == 4u ? ((const uint32_t *)indices)[i + k]
++                                      : ((const uint16_t *)indices)[i + k];
++            if (x >= count || (k && x / 4u != run))
++                return 0;
++            run = x / 4u;
++        }
++    }
++    return 1;
++}
++
++const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
++                             D3DPRIMITIVETYPE type, const void *indices, UINT index_size,
++                             UINT index_count)
 +{
 +    IDirect3DBaseTexture8 *t;
 +    D3D8TextureInfo ti;
 +    UINT w = 0, h = 0, f = 0;
 +    size_t bytes;
 +
-+    /* Already the edited copy (frame capture edits before it records). */
-+    if (!g_vertex_edit || !vertices || !stride || !count || vertices == g_vertex_edit_buf ||
-+        g_cur_rt || !d3d8_display_wide_now())
++    if (g_vertex_edit_ahead && (vertices == g_vertex_edit_ahead_in ||
++                                vertices == g_vertex_edit_ahead_out))
++        return g_vertex_edit_ahead_out;      /* decided already, once a draw */
++    if (!g_vertex_edit || !vertices || !stride || g_cur_rt || !d3d8_display_wide_now() ||
++        !up_vertices_are_quads(type, count, indices, index_size, index_count))
 +        return vertices;
 +    bytes = (size_t)stride * count;
 +    if (bytes > g_vertex_edit_cap) {
@@ -53,6 +88,23 @@ index 7023929..9992a21 100644
 +    return g_vertex_edit_buf;
 +}
 +
++const void *d3d8_vertex_edit_ahead(const void *vertices, UINT stride, UINT count,
++                                   D3DPRIMITIVETYPE type, const void *indices,
++                                   UINT index_size, UINT index_count)
++{
++    g_vertex_edit_ahead = 0;
++    g_vertex_edit_ahead_out = d3d8_vertex_edit(vertices, stride, count, type, indices,
++                                               index_size, index_count);
++    g_vertex_edit_ahead_in = vertices;
++    g_vertex_edit_ahead = 1;
++    return g_vertex_edit_ahead_out;
++}
++
++void d3d8_vertex_edit_ahead_done(void)
++{
++    g_vertex_edit_ahead = 0;
++}
++
 +/* The title's own vertices behind a draw given its edited copy (frame
 + * capture hands the draw the copy it recorded): the 2D placement tests what
 + * the title drew, edited or not, so a capture does not move the HUD. */
@@ -64,13 +116,14 @@ index 7023929..9992a21 100644
  static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, const void *pVertexData, UINT VertexStreamZeroStride)
  {
      (void)self;
-@@ -2031,9 +2086,13 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+@@ -2031,9 +2138,14 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
      topology = map_primitive_type(PrimitiveType, PrimitiveCount, &vertex_count);
      if (vertex_count == 0) return E_INVALIDARG;
  
 +    /* The title's edit, in widescreen (xbox_D3D8SetVertexEdit) */
 +    draw_data = d3d8_vertex_edit(pVertexData, VertexStreamZeroStride,
-+                                 d3d8_up_vertices_read(PrimitiveType, PrimitiveCount));
++                                 d3d8_up_vertices_read(PrimitiveType, PrimitiveCount),
++                                 PrimitiveType, NULL, 0, 0);
 +
      /* Convert triangle fans and quad lists to triangle lists */
      if (PrimitiveType == D3DPT_TRIANGLEFAN || PrimitiveType == D3DPT_QUADLIST) {
@@ -79,7 +132,7 @@ index 7023929..9992a21 100644
                                           PrimitiveCount, VertexStreamZeroStride,
                                           &vertex_count);
          /* Without the converted copy, vertex_count is the triangle-list count
-@@ -2060,7 +2119,7 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+@@ -2060,7 +2172,7 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
       * the HUD, or spanning the picture like a backdrop or a fade. After
       * prepare_draw, which is what decides whether this is a screen-space
       * draw at all. */
@@ -88,19 +141,20 @@ index 7023929..9992a21 100644
      d3d8_states_apply();
  
      rhi_set_topology(topology);
-@@ -2100,7 +2159,10 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
+@@ -2100,7 +2212,11 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
  
      /* Append vertices and indices to their rings; the draw reads them at
       * the returned offsets. */
 -    vb_offset = up_ring_upload(&g_up_vertex_ring, pVertexData, vb_size);
 +    vb_offset = up_ring_upload(&g_up_vertex_ring,
 +                               d3d8_vertex_edit(pVertexData, VertexStreamZeroStride,
-+                                                NumVertices),
++                                                NumVertices, PrimitiveType, pIndexData,
++                                                idx_bytes, index_count),
 +                               vb_size);
      if (vb_offset == (UINT)-1) return E_OUTOFMEMORY;
      ib_offset = up_ring_upload(&g_up_index_ring, pIndexData, ib_size);
      if (ib_offset == (UINT)-1) return E_OUTOFMEMORY;
-@@ -2116,7 +2178,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
+@@ -2116,7 +2232,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
       * the HUD, or spanning the picture like a backdrop or a fade. After
       * prepare_draw, which is what decides whether this is a screen-space
       * draw at all. */
@@ -110,27 +164,35 @@ index 7023929..9992a21 100644
  
      rhi_set_topology(topology);
 diff --git a/src/d3d/d3d8_internal.h b/src/d3d/d3d8_internal.h
-index 39ffe91..183e8a8 100644
+index 39ffe91..ef1a701 100644
 --- a/src/d3d/d3d8_internal.h
 +++ b/src/d3d/d3d8_internal.h
-@@ -110,6 +110,12 @@ DWORD                d3d8_GetCurrentFVF(void);
+@@ -110,6 +110,20 @@ DWORD                d3d8_GetCurrentFVF(void);
  UINT                 d3d8_up_vertices_read(D3DPRIMITIVETYPE type, UINT prims);
  UINT                 d3d8_up_indices_read(D3DPRIMITIVETYPE type, UINT prims);
  
 +/* The vertices a DrawPrimitiveUP or DrawIndexedPrimitiveUP draws: the
 + * caller's, or the title's edited copy (xbox_D3D8SetVertexEdit) in
-+ * widescreen. Frame capture asks first, so it records what is drawn; given
-+ * the copy back, the draw does not edit it twice. */
-+const void          *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count);
++ * widescreen, offered only for draws whose vertices come four to a quad.
++ * indices NULL for DrawPrimitiveUP. Frame capture decides ahead of the draw
++ * (_ahead), so it records what is drawn and the title is asked once; it
++ * calls _ahead_done after the draw. */
++const void          *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
++                                      D3DPRIMITIVETYPE type, const void *indices,
++                                      UINT index_size, UINT index_count);
++const void          *d3d8_vertex_edit_ahead(const void *vertices, UINT stride, UINT count,
++                                            D3DPRIMITIVETYPE type, const void *indices,
++                                            UINT index_size, UINT index_count);
++void                 d3d8_vertex_edit_ahead_done(void);
 +
  /* A 2D texture as the host holds it, for frame capture. Both return FALSE
   * for anything that is not a D3D8Texture (cube, volume, surface). The level
   * bytes are the texture's own system-memory copy, in the Xbox packing the
 diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
-index 08a9c49..af915b1 100644
+index 08a9c49..0005d98 100644
 --- a/src/d3d/d3d8_xbox.h
 +++ b/src/d3d/d3d8_xbox.h
-@@ -1364,6 +1364,26 @@ typedef int (*XboxD3D8EdgeTest)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex_f
+@@ -1364,6 +1364,28 @@ typedef int (*XboxD3D8EdgeTest)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex_f
                                  const float *world, const float *view, const float *projection);
  void xbox_D3D8SetEdgeTest(XboxD3D8EdgeTest test);
  
@@ -140,7 +202,9 @@ index 08a9c49..af915b1 100644
 + * right, because the piece is one quad among others in a draw (Pirates!
 + * draws its button icons as letters of its font, inside the text). In
 + * widescreen, on the screen, before a DrawPrimitiveUP or
-+ * DrawIndexedPrimitiveUP is uploaded, the title's edit is given the draw as
++ * DrawIndexedPrimitiveUP whose vertices come four to a quad (a quad list, one
++ * quad as a strip or fan, or indexed triangles each pair of which uses one
++ * aligned run of four) is uploaded, the title's edit is given the draw as
 + * XboxD3D8EdgeTest is, with its vertices (count of stride bytes, as the title
 + * gave them: before a quad list or fan is made triangles) and room for as
 + * many in edited. To change the draw it copies them there, changes the copy
@@ -158,7 +222,7 @@ index 08a9c49..af915b1 100644
   * The renderer knows two kinds: pre-transformed vertices, and a vertex
   * program that does not use the projection. A title can draw its 2D a third
 diff --git a/src/hle/hle_d3d8_record.c b/src/hle/hle_d3d8_record.c
-index 92489b4..0e7766f 100644
+index 92489b4..69c3fb1 100644
 --- a/src/hle/hle_d3d8_record.c
 +++ b/src/hle/hle_d3d8_record.c
 @@ -1377,6 +1377,8 @@ static void op_draw_indexed_up(const void *arg)
@@ -170,13 +234,14 @@ index 92489b4..0e7766f 100644
      if (hle_d3d8_defer_recording() && vertices && stride) {
          dq_draw_up p;
          uint64_t bytes = (uint64_t)d3d8_up_vertices_read(type, prims) * stride;
-@@ -1392,17 +1394,20 @@ HRESULT host_DrawPrimitiveUP(IDirect3DDevice8 *dev, D3DPRIMITIVETYPE type,
+@@ -1392,19 +1394,25 @@ HRESULT host_DrawPrimitiveUP(IDirect3DDevice8 *dev, D3DPRIMITIVETYPE type,
          D3D8CapDrawUp c;
          uint64_t bytes = (uint64_t)d3d8_up_vertices_read(type, prims) * stride;
  
 +        /* Recorded as drawn, so a replay without the title shows the edit;
 +         * the draw below is given the copy and does not edit it again. */
-+        drawn = d3d8_vertex_edit(vertices, stride, d3d8_up_vertices_read(type, prims));
++        drawn = d3d8_vertex_edit_ahead(vertices, stride, d3d8_up_vertices_read(type, prims),
++                                       type, NULL, 0, 0);
          if (bytes <= 0xFFFFFFFFu) {
              c.prim_type    = (uint32_t)type;
              c.prim_count   = prims;
@@ -192,8 +257,12 @@ index 92489b4..0e7766f 100644
 +        HRESULT hr = dev->lpVtbl->DrawPrimitiveUP(dev, type, prims, drawn, stride);
          uint64_t bytes = (uint64_t)d3d8_up_vertices_read(type, prims) * stride;
  
++        d3d8_vertex_edit_ahead_done();
++
          if (hle_d3d8_interp_rec && vertices && stride && bytes <= DEFER_LIMIT) {
-@@ -1425,6 +1430,8 @@ HRESULT host_DrawIndexedPrimitiveUP(IDirect3DDevice8 *dev, D3DPRIMITIVETYPE type
+             dq_draw_up p;
+             HleInterpDrawKey k;
+@@ -1425,6 +1433,8 @@ HRESULT host_DrawIndexedPrimitiveUP(IDirect3DDevice8 *dev, D3DPRIMITIVETYPE type
                                      const void *indices, D3DFORMAT index_format,
                                      const void *vertices, UINT stride)
  {
@@ -202,15 +271,16 @@ index 92489b4..0e7766f 100644
      if (hle_d3d8_defer_recording() && indices && vertices && stride) {
          dq_draw_indexed_up p;
          UINT index_size = index_format == D3DFMT_INDEX32 ? 4u : 2u;
-@@ -1450,6 +1457,7 @@ HRESULT host_DrawIndexedPrimitiveUP(IDirect3DDevice8 *dev, D3DPRIMITIVETYPE type
+@@ -1450,6 +1460,8 @@ HRESULT host_DrawIndexedPrimitiveUP(IDirect3DDevice8 *dev, D3DPRIMITIVETYPE type
          uint64_t ibytes = (uint64_t)d3d8_up_indices_read(type, prims) * index_size;
          uint64_t vbytes = (uint64_t)num_vertices * stride;
  
-+        drawn = d3d8_vertex_edit(vertices, stride, num_vertices);
++        drawn = d3d8_vertex_edit_ahead(vertices, stride, num_vertices, type, indices,
++                                       index_size, d3d8_up_indices_read(type, prims));
          if (ibytes <= 0xFFFFFFFFu && vbytes <= 0xFFFFFFFFu) {
              c.prim_type    = (uint32_t)type;
              c.min_index    = min_index;
-@@ -1460,14 +1468,14 @@ HRESULT host_DrawIndexedPrimitiveUP(IDirect3DDevice8 *dev, D3DPRIMITIVETYPE type
+@@ -1460,18 +1472,20 @@ HRESULT host_DrawIndexedPrimitiveUP(IDirect3DDevice8 *dev, D3DPRIMITIVETYPE type
              c.stride       = stride;
              c.vertex_bytes = (uint32_t)vbytes;
              chunk(D3D8CAP_DRAW_INDEXED_UP, &c, sizeof c,
@@ -227,3 +297,9 @@ index 92489b4..0e7766f 100644
          UINT index_size = index_format == D3DFMT_INDEX32 ? 4u : 2u;
          uint64_t ibytes = (uint64_t)d3d8_up_indices_read(type, prims) * index_size;
          uint64_t vbytes = (uint64_t)(min_index + num_vertices) * stride;
+ 
++        d3d8_vertex_edit_ahead_done();
++
+         if (hle_d3d8_interp_rec && indices && vertices && stride &&
+             ibytes <= DEFER_LIMIT && vbytes <= DEFER_LIMIT) {
+             dq_draw_indexed_up p;
