@@ -1000,10 +1000,12 @@ Each one, with the reason it exists:
   speaker and squeezed the music close to mono. Measured against Sorin's
   xemu recording of the tavern: left/right correlation 0.81-0.92 here
   against 0.40-0.71 in xemu, and in xemu the music's left reaches only the
-  left speaker. Now a stereo voice's centre is left out on a device without
-  a centre speaker when only one channel feeds it and that channel also
-  reaches a front speaker at no less than half the centre's level. Mono
-  voices, 5.1 devices, a centre both channels feed and a channel heard
-  (nearly) only on the centre fold as before. `RECOMP_AUDIO_CENTRE_FOLD=1`
-  brings back the old fold; it is read once when the output starts. Sorin asked for the
+  left speaker. Now, on a device with both fronts and no centre speaker, a
+  centre that only one channel of a stereo voice or mix-in buffer feeds is
+  left out where that channel also reaches a front speaker at half the
+  centre's level or more, kept where the front send is a quarter or less,
+  and faded between, so a mix-bin fade never steps the level. Mono voices,
+  5.1 devices and a centre both channels feed fold as before.
+  `RECOMP_AUDIO_CENTRE_FOLD=1` brings back the old fold; it is read once
+  when the output starts. Sorin asked for the
   stereo mix fix (2026-12-03).
