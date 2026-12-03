@@ -514,6 +514,159 @@ static int pirates_hud_edge(uint32_t handle, unsigned w, unsigned h, unsigned fm
     return 0;
 }
 
+/* Round icons in widescreen (xbox_D3D8SetVertexEdit, toolkit patch 0090).
+ * The game's 16:9 mode renders an anamorphic 720x480 buffer that the
+ * picture stretches 1.185 wide, and draws its 2D at the 4:3 shapes into it:
+ * every icon square in the buffer is 18.5% wide on the screen (the A and B
+ * prompts, the HUD's rings and compass, the pause menu's icons, the town
+ * menu's), as a console in 16:9 shows them. Each icon quad is narrowed by
+ * 1/1.185 about its own middle, so the stretch puts its shape back; where it
+ * is, and the text and panels around it, stay as the game lays them out.
+ *
+ * Which quads, all the UI's (FVF 0x142, textured) and no more than 100
+ * buffer pixels either way (not the menu bar, the banners, the date scroll):
+ *  - a draw of one quad: an icon from an icon sheet (the pause menu's
+ *    1024x256, the town menu's 1024x128, the HUD's 256x256: rings, compass
+ *    and its needle, all on the compass's middle), except a single letter
+ *    or digit of a font (the food count's "0": a quad a font line tall from
+ *    the font's letter rows) and a piece of a panel (below);
+ *  - in a line of text, the button glyphs. The game has two fonts, 256x256
+ *    (a line 23 of 256 rows tall) and 512x256 (28 rows: the tavern's
+ *    "B Exit"); in both the rows from 0.62 down hold A, B, X, ..., L and R
+ *    (B BACK, A SELECT, "Press A to continue"), and the letters above them
+ *    are left alone.
+ * Not the town names at sea (128x64 boxes in the world) or the flags (FVF
+ * 0x152). Measured: the dialog's A, 42x42 in a 1620x1080 buffer, is 50x42 on
+ * the screen before and 42x42 after (K:\Claude\abround\ab.ps1).
+ * RECOMP_PIRATES_ROUND_ICONS=0 leaves them as the console draws them. */
+#define PIRATES_ICON_SQUEEZE   0.84375f   /* (720 / 480) / (16 / 9) */
+#define PIRATES_ICON_MAX       100.0f     /* buffer pixels, either way */
+#define PIRATES_FONT_ROW_SLACK 0.0015f    /* of the font's height */
+#define PIRATES_FONT_BUTTONS   0.62f      /* the button glyphs' rows start here */
+
+/* Panels are drawn from the pause menu's sheet (1024x256) a piece a draw,
+ * among its icons: the world map's B BACK and SELECT CITY boxes are an end,
+ * a middle and an end, the menus' framed boxes nine 16-texel pieces, and
+ * the Status, Fleet Status and Pirate-O-Pedia rows' slots sit a fixed step
+ * apart.
+ * Narrowing each about its middle tore them apart, so the pieces are known
+ * by where they are on the sheet (texels, measured from the draws). */
+typedef struct { unsigned short u0, v0, u1, v1; } pirates_sheet_rect_t;
+static const pirates_sheet_rect_t g_pirates_panels[] = {
+    { 940, 136, 1024, 164 },   /* prompt box: end, middle, end (27 texels each) */
+    { 756, 155,  804, 203 },   /* framed box: corners, edges, middle */
+    { 647,  62,  708, 115 },   /* the Status grid's empty slot, 60x52 a piece */
+    { 708, 143,  756, 191 },   /* Fleet Status's upgrade slot, 48x48 */
+    { 904,   1,  932,  51 },   /* Pirate-O-Pedia's letter slot and its frame */
+};
+
+static int pirates_panel_piece(unsigned w, unsigned h, unsigned fmt,
+                               float u0, float v0, float u1, float v1)
+{
+    unsigned i;
+
+    if (w != 1024u || h != 256u || fmt != 0x0Eu)
+        return 0;
+    u0 *= 1024.0f; u1 *= 1024.0f; v0 *= 256.0f; v1 *= 256.0f;
+    for (i = 0; i < sizeof g_pirates_panels / sizeof g_pirates_panels[0]; i++) {
+        const pirates_sheet_rect_t *r = &g_pirates_panels[i];
+        if (u0 >= r->u0 - 0.5f && u1 <= r->u1 + 0.5f && v0 >= r->v0 - 0.5f && v1 <= r->v1 + 0.5f)
+            return 1;
+    }
+    return 0;
+}
+
+static int pirates_round_icons_on(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        const char *v = getenv("RECOMP_PIRATES_ROUND_ICONS");
+        on = !(v && v[0] == '0' && !v[1]);
+        if (!on)
+            fprintf(stderr, "[PIRATES] round icons off (RECOMP_PIRATES_ROUND_ICONS=0): "
+                            "icons as wide as the console shows them in 16:9\n");
+    }
+    return on;
+}
+
+static int pirates_round_icons(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
+                               const void *vertices, void *edited, unsigned stride,
+                               unsigned count, const float *world, const float *view,
+                               const float *proj)
+{
+    float wv[16], m[16], line = 0.0f;
+    unsigned q, i;
+    int changed = 0;
+
+    /* The UI's quads: position, colour, one texture coordinate pair. */
+    if (handle != 0x142u || stride < 24u || count < 4u || (count & 3u) || !w || !h ||
+        (w == 128u && h == 64u && fmt == 0x06u))
+        return 0;
+    if (fmt == 0x0Eu && h == 256u && (w == 256u || w == 512u))
+        line = (w == 256u ? 23.0f : 28.0f) / 256.0f;   /* a font */
+    if (count > 4u && line == 0.0f)
+        return 0;                            /* several quads, not a font: panels */
+    pirates_mat_mul(wv, world, view);
+    pirates_mat_mul(m, wv, proj);
+    /* Camera-facing quads only: x on the screen from x alone, so narrowing it
+     * is moving each vertex's own x. */
+    if (!(m[0] != 0.0f) || fabs(m[1]) > 1e-4f * fabs(m[0]) || fabs(m[3]) > 1e-4f * fabs(m[0]))
+        return 0;
+    for (q = 0; q < count; q += 4u) {
+        float sx[4], ww[4], lo_x = 1e9f, hi_x = -1e9f, lo_y = 1e9f, hi_y = -1e9f;
+        float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, cx;
+        int skip = 0;
+
+        for (i = 0; i < 4u; i++) {
+            const float *v = (const float *)((const char *)vertices + (size_t)(q + i) * stride);
+            float sy;
+            ww[i] = v[0] * m[3] + v[1] * m[7] + v[2] * m[11] + m[15];
+            if (!(ww[i] > 1e-6f)) {
+                skip = 1;
+                break;
+            }
+            sx[i] = ((v[0] * m[0] + v[1] * m[4] + v[2] * m[8] + m[12]) / ww[i] * 0.5f + 0.5f) * 720.0f;
+            sy = (0.5f - (v[0] * m[1] + v[1] * m[5] + v[2] * m[9] + m[13]) / ww[i] * 0.5f) * 480.0f;
+            if (sx[i] < lo_x) lo_x = sx[i];
+            if (sx[i] > hi_x) hi_x = sx[i];
+            if (sy < lo_y) lo_y = sy;
+            if (sy > hi_y) hi_y = sy;
+            /* the texture's u and v, after x y z and the colour */
+            if (v[4] < u0) u0 = v[4];
+            if (v[4] > u1) u1 = v[4];
+            if (v[5] < v0) v0 = v[5];
+            if (v[5] > v1) v1 = v[5];
+        }
+        if (skip || hi_x - lo_x > PIRATES_ICON_MAX || hi_y - lo_y > PIRATES_ICON_MAX)
+            continue;
+        if (line != 0.0f && fabsf(v1 - v0 - line) <= PIRATES_FONT_ROW_SLACK) {
+            if (v0 < PIRATES_FONT_BUTTONS)
+                continue;                    /* a letter or a digit */
+        } else if (count > 4u) {
+            continue;                        /* in a line of text, only the buttons */
+        } else if (pirates_panel_piece(w, h, fmt, u0, v0, u1, v1)) {
+            continue;                        /* a piece of a panel */
+        }
+        if (!changed) {
+            memcpy(edited, vertices, (size_t)stride * count);
+            changed = 1;
+        }
+        cx = (lo_x + hi_x) * 0.5f;
+        for (i = 0; i < 4u; i++) {
+            float *v = (float *)((char *)edited + (size_t)(q + i) * stride);
+            float to = cx + (sx[i] - cx) * PIRATES_ICON_SQUEEZE;
+            /* screen x moves 360 * m[0] / w per unit of x */
+            v[0] += (to - sx[i]) * ww[i] / (360.0f * m[0]);
+        }
+    }
+    return changed;
+}
+typedef int (*pirates_vertex_edit_t)(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
+                                     const void *vertices, void *edited, unsigned stride,
+                                     unsigned count, const float *world, const float *view,
+                                     const float *proj);
+extern void xbox_D3D8SetVertexEdit(pirates_vertex_edit_t edit);
+
 /* LB and RB at sea. The game's default bindings give the bumpers to the
  * triggers (RECOMP_TITLE_BUMPERS_AS_TRIGGERS, patch 0040), which the pause
  * menu's scroll and the other screens use; but sailing reads Black (the map
@@ -549,6 +702,7 @@ static void pirates_front_end(int on)
     if (g_pirates_front != on) {
         g_pirates_front = on;
         xbox_D3D8SetEdgeTest(pirates_hud_edge);
+        xbox_D3D8SetVertexEdit(pirates_round_icons_on() ? pirates_round_icons : NULL);
         recomp_bindings_set_bumper_test(pirates_bumpers_black_white);
         xbox_D3D8SetWideFrames(on ? 0 : 1);
     }

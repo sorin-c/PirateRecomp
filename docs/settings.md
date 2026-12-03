@@ -277,6 +277,7 @@ defaults. Every line names the environment variable that overrides it, so a
 | `test_probe`, `RECOMP_PIRATES_TEST_PROBE` | (empty) | A folder where the game writes ship positions (`pos.txt`, `ships.txt`, `battle.txt`) and reads `teleport.txt`, for scripted test runs. |
 | `RECOMP_PIRATES_SRAND` | (unset) | A number the game's random seed is set to instead of the clock (at start-up and when a land battle begins), so a scripted run repeats: the same start location and the same draws. |
 | `RECOMP_PIRATES_LAND_LOG` | (unset) | A file a land battle writes a line a frame to (time, tick, frame length, counters, the first man of each side's first four units), for comparing frame rates. |
+| `RECOMP_PIRATES_ROUND_ICONS` | `1` | In widescreen, draws icons round (the A and B prompts, the HUD's rings and compass, the menus' icons) where a console's 16:9 shows them 18.5% wide, as the game keeps its 4:3 shapes in an anamorphic picture. Text and panels stay as the game lays them out. `0` for the console's look. |
 
 The toolkit's own variables are listed in `xboxrecomp/CLAUDE.md`.
 

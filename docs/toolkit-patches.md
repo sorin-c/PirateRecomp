@@ -991,6 +991,23 @@ Each one, with the reason it exists:
   ...` line says which happened. Sorin asked for LB and RB in the start menu
   (2026-12-01).
 
+- **0090-vertex-edit-hook** (`src/d3d/d3d8_device.c`, `src/d3d/d3d8_xbox.h`,
+  `src/d3d/d3d8_internal.h`, `src/hle/hle_d3d8_record.c`).
+  `xbox_D3D8SetVertexEdit`: in widescreen, before a `DrawPrimitiveUP` or
+  `DrawIndexedPrimitiveUP` to the screen is uploaded, the title is shown its
+  vertices (as it gave them, before a quad list or fan becomes triangles)
+  with the edge test's information (vertex shader handle, stage 0 texture
+  size and format, world, view and projection) and room for a copy; to
+  change the draw it copies them there, edits the copy and answers nonzero,
+  and the copy is drawn. A draw it leaves alone costs no copy. Frame capture
+  (F11) records the edited copy, so a replay shows what was on the screen.
+  Pirates' 16:9 is anamorphic and keeps its 4:3 shapes, so every icon is
+  18.5% wide on the screen, as on a console; a viewport cannot narrow the
+  button icons, which are letters inside a line of text, so the title
+  narrows each icon quad about its own middle (`pirates_round_icons` in
+  `src/recomp_manual.c`, off with `RECOMP_PIRATES_ROUND_ICONS=0`). Sorin
+  asked for round A and B prompts and icons (2026-12-03).
+
 - **0091-stereo-voice-centre-off-stereo-devices** (`src/hle/audio_speakers.c`,
   `src/hle/audio_output_xaudio2.cpp`, `src/hle/audio_output_sdl.c`). A
   stereo voice's mix bins take its channels in turn, so Pirates' tavern
