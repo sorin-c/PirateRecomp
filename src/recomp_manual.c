@@ -546,13 +546,15 @@ static int pirates_hud_edge(uint32_t handle, unsigned w, unsigned h, unsigned fm
 
 /* Panels are drawn from the pause menu's sheet (1024x256) a piece a draw,
  * among its icons: the world map's B BACK and SELECT CITY boxes are an end,
- * a middle and an end, and the menus' framed boxes nine 16-texel pieces.
+ * a middle and an end, the menus' framed boxes nine 16-texel pieces, and
+ * the Status grid's slots sit a fixed step apart.
  * Narrowing each about its middle tore them apart, so the pieces are known
  * by where they are on the sheet (texels, measured from the draws). */
 typedef struct { unsigned short u0, v0, u1, v1; } pirates_sheet_rect_t;
 static const pirates_sheet_rect_t g_pirates_panels[] = {
     { 940, 136, 1024, 164 },   /* prompt box: end, middle, end (27 texels each) */
     { 756, 155,  804, 203 },   /* framed box: corners, edges, middle */
+    { 647,  62,  708, 115 },   /* the Status grid's empty slot, 60x52 a piece */
 };
 
 static int pirates_panel_piece(unsigned w, unsigned h, unsigned fmt,
