@@ -1,8 +1,8 @@
 diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
-index 7023929..4ad1da7 100644
+index 7023929..661007a 100644
 --- a/src/d3d/d3d8_device.c
 +++ b/src/d3d/d3d8_device.c
-@@ -2017,6 +2017,118 @@ UINT d3d8_up_indices_read(D3DPRIMITIVETYPE type, UINT prims)
+@@ -2017,6 +2017,130 @@ UINT d3d8_up_indices_read(D3DPRIMITIVETYPE type, UINT prims)
      return n;
  }
  
@@ -22,9 +22,9 @@ index 7023929..4ad1da7 100644
 +}
 +
 +/* Whether the vertices come four to a quad, each quad its own four in a row:
-+ * a quad list, a single quad as a strip or a fan, or an indexed triangle
-+ * list each of whose triangle pairs is two whole triangles drawing all four
-+ * of one aligned run of four. */
++ * a quad list, a single quad as a strip or a fan (indexed or not), or an
++ * indexed triangle list each of whose triangle pairs is two whole triangles
++ * drawing all four of one aligned run of four. */
 +static int up_vertices_are_quads(D3DPRIMITIVETYPE type, UINT count, const void *indices,
 +                                 UINT index_size, UINT index_count)
 +{
@@ -35,6 +35,18 @@ index 7023929..4ad1da7 100644
 +    if (!indices)
 +        return type == D3DPT_QUADLIST ||
 +               ((type == D3DPT_TRIANGLESTRIP || type == D3DPT_TRIANGLEFAN) && count == 4u);
++    if ((type == D3DPT_TRIANGLESTRIP || type == D3DPT_TRIANGLEFAN) && count == 4u &&
++        index_count == 4u) {
++        UINT k, used = 0;
++        for (k = 0; k < 4u; k++) {
++            UINT x = index_size == 4u ? ((const uint32_t *)indices)[k]
++                                      : ((const uint16_t *)indices)[k];
++            if (x >= 4u)
++                return 0;
++            used |= 1u << x;
++        }
++        return used == 15u;                  /* one quad, each corner once */
++    }
 +    if (type != D3DPT_TRIANGLELIST || index_count % 6u)
 +        return 0;
 +    for (i = 0; i < index_count; i += 6u) {
@@ -121,7 +133,7 @@ index 7023929..4ad1da7 100644
  static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, const void *pVertexData, UINT VertexStreamZeroStride)
  {
      (void)self;
-@@ -2031,9 +2143,14 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+@@ -2031,9 +2155,14 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
      topology = map_primitive_type(PrimitiveType, PrimitiveCount, &vertex_count);
      if (vertex_count == 0) return E_INVALIDARG;
  
@@ -137,7 +149,7 @@ index 7023929..4ad1da7 100644
                                           PrimitiveCount, VertexStreamZeroStride,
                                           &vertex_count);
          /* Without the converted copy, vertex_count is the triangle-list count
-@@ -2060,7 +2177,7 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+@@ -2060,7 +2189,7 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
       * the HUD, or spanning the picture like a backdrop or a fade. After
       * prepare_draw, which is what decides whether this is a screen-space
       * draw at all. */
@@ -146,7 +158,7 @@ index 7023929..4ad1da7 100644
      d3d8_states_apply();
  
      rhi_set_topology(topology);
-@@ -2100,7 +2217,11 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
+@@ -2100,7 +2229,11 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
  
      /* Append vertices and indices to their rings; the draw reads them at
       * the returned offsets. */
@@ -159,7 +171,7 @@ index 7023929..4ad1da7 100644
      if (vb_offset == (UINT)-1) return E_OUTOFMEMORY;
      ib_offset = up_ring_upload(&g_up_index_ring, pIndexData, ib_size);
      if (ib_offset == (UINT)-1) return E_OUTOFMEMORY;
-@@ -2116,7 +2237,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
+@@ -2116,7 +2249,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
       * the HUD, or spanning the picture like a backdrop or a fade. After
       * prepare_draw, which is what decides whether this is a screen-space
       * draw at all. */
