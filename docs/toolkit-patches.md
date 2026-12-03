@@ -990,3 +990,18 @@ Each one, with the reason it exists:
   bumper to both triggers itself keeps that. An `[INPUT] controller N: LB
   ...` line says which happened. Sorin asked for LB and RB in the start menu
   (2026-12-01).
+
+- **0091-stereo-voice-centre-off-stereo-devices** (`src/hle/audio_speakers.c`,
+  `src/hle/audio_output_xaudio2.cpp`, `src/hle/audio_output_sdl.c`). A
+  stereo voice's mix bins take its channels in turn, so Pirates' tavern
+  music (a stereo voice on all six speaker bins) puts its left channel alone
+  on the centre. On a device with no centre speaker, the fold put that
+  centre into both fronts, which crossed the left channel into the right
+  speaker and squeezed the music close to mono. Measured against Sorin's
+  xemu recording of the tavern: left/right correlation 0.81-0.92 here
+  against 0.40-0.71 in xemu, and in xemu the music's left reaches only the
+  left speaker. Now a stereo voice's centre is left out on a device without
+  a centre speaker when the same channel also reaches a front speaker. Mono
+  voices, 5.1 devices and a channel heard only on the centre fold as before.
+  `RECOMP_AUDIO_CENTRE_FOLD=1` brings back the old fold. Sorin asked for the
+  stereo mix fix (2026-12-03).

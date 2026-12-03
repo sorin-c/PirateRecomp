@@ -1,0 +1,167 @@
+diff --git a/src/hle/audio_speakers.h b/src/hle/audio_speakers.h
+index a25ff8c..a2fc792 100644
+--- a/src/hle/audio_speakers.h
++++ b/src/hle/audio_speakers.h
+@@ -42,6 +42,30 @@ extern "C" {
+ void recomp_audio_fold_matrix(uint32_t out_channels,
+                               float fold[RECOMP_SPEAKERS][RECOMP_FOLD_MAX_CHANNELS]);
+ 
++/* Whether a device with `out_channels` (laid out as above) has a centre
++ * speaker of its own. */
++int recomp_audio_has_centre(uint32_t out_channels);
++
++/* Whether source channel `c` of a stereo voice leaves its centre level out
++ * on a device with no centre speaker (`has_centre` 0), rather than folding
++ * it into both fronts.
++ *
++ * A stereo voice's mix bins take its channels in turn (even bins the left,
++ * odd the right, as the console's voice processor feeds them), so a voice
++ * sent to all six speakers puts its LEFT channel alone on the centre and its
++ * right alone on the LFE. Folded into both fronts, that centre crosses the
++ * left channel into the right speaker and pulls the sound left. xemu does
++ * neither: Pirates!' tavern music (a stereo voice on bins 0-5) measured
++ * left-to-left and right-to-right with no crossfeed, against 0.4 of the left
++ * in the right speaker here, and its stereo width went from 0.40-0.71
++ * left/right correlation to 0.81-0.92.
++ *
++ * The centre is left out only where the same channel also reaches a front
++ * speaker, so nothing goes silent; a mono voice's centre still folds to both
++ * fronts. RECOMP_AUDIO_CENTRE_FOLD=1 folds every centre as before. */
++int recomp_audio_skip_stereo_centre(uint32_t src_channels, uint32_t c, int has_centre,
++                                    const float levels[2][RECOMP_SPEAKERS]);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/src/hle/audio_speakers.c b/src/hle/audio_speakers.c
+index f526086..322f72a 100644
+--- a/src/hle/audio_speakers.c
++++ b/src/hle/audio_speakers.c
+@@ -1,6 +1,7 @@
+ /* Xbox speakers onto the host's: see audio_speakers.h. */
+ #include "audio_speakers.h"
+ 
++#include <stdlib.h>
+ #include <string.h>
+ 
+ #define MINUS_3DB 0.70710678f
+@@ -62,3 +63,26 @@ void recomp_audio_fold_matrix(uint32_t out_channels,
+     if (ch != NONE) fold[RECOMP_SPEAKER_BACK_RIGHT][ch] = 1.0f;
+     else            fold[RECOMP_SPEAKER_BACK_RIGHT][at[FR]] = MINUS_3DB;
+ }
++
++int recomp_audio_skip_stereo_centre(uint32_t src_channels, uint32_t c, int has_centre,
++                                    const float levels[2][RECOMP_SPEAKERS])
++{
++    static int fold_all = -1;
++    if (fold_all < 0) {
++        const char *e = getenv("RECOMP_AUDIO_CENTRE_FOLD");
++        fold_all = e && e[0] == '1';
++    }
++    if (fold_all || has_centre || src_channels != 2u || c > 1u)
++        return 0;
++    return levels[c][RECOMP_SPEAKER_FRONT_LEFT] != 0.0f ||
++           levels[c][RECOMP_SPEAKER_FRONT_RIGHT] != 0.0f;
++}
++
++int recomp_audio_has_centre(uint32_t out_channels)
++{
++    int at[9];
++    if (out_channels <= 1u)
++        return 1;                                      /* mono: no width to keep */
++    layout(out_channels, at);
++    return at[FC] != NONE;
++}
+diff --git a/src/hle/audio_output_xaudio2.cpp b/src/hle/audio_output_xaudio2.cpp
+index 48c6af2..a6ee7f2 100644
+--- a/src/hle/audio_output_xaudio2.cpp
++++ b/src/hle/audio_output_xaudio2.cpp
+@@ -7,6 +7,7 @@
+  */
+ #include "audio_output.h"
+ #include "audio_health.h"
++#include "audio_speakers.h"
+ 
+ #define WIN32_LEAN_AND_MEAN
+ #include <windows.h>
+@@ -321,10 +322,19 @@ void applySends(IXAudio2Voice *v, uint32_t channels, uint32_t route)
+ void applyLevels(IXAudio2Voice *v, uint32_t channels, const RecompAudioMix &mix)
+ {
+     float matrix[2 * XAUDIO2_MAX_AUDIO_CHANNELS] = {};
++    const int has_centre = masterChannel(SPEAKER_FRONT_CENTER) >= 0 ||
++                           (masterChannel(SPEAKER_FRONT_LEFT) < 0 &&
++                            masterChannel(SPEAKER_FRONT_RIGHT) < 0);
+     for (uint32_t c = 0; c < channels && c < 2; ++c)
+-        for (int s = 0; s < RECOMP_SPEAKERS; ++s)
+-            if (mix.levels[c][s] != 0.0f)
+-                foldSpeaker(matrix, channels, c, s, mix.levels[c][s]);
++        for (int s = 0; s < RECOMP_SPEAKERS; ++s) {
++            if (mix.levels[c][s] == 0.0f) continue;
++            /* A stereo voice's one-sided centre stays off a stereo device
++               (audio_speakers.h). */
++            if (s == RECOMP_SPEAKER_CENTER &&
++                recomp_audio_skip_stereo_centre(channels, c, has_centre, mix.levels))
++                continue;
++            foldSpeaker(matrix, channels, c, s, mix.levels[c][s]);
++        }
+     v->SetOutputMatrix(dryTarget(), channels, master_channels, matrix);
+     if (reverb_voice) {
+         float send[2 * 2] = {};
+diff --git a/src/hle/audio_output_sdl.c b/src/hle/audio_output_sdl.c
+index 6160322..13e8b5f 100644
+--- a/src/hle/audio_output_sdl.c
++++ b/src/hle/audio_output_sdl.c
+@@ -325,12 +325,19 @@ static float *mix_pcm(slot_mix *m, const RecompAudioMix *mix, const uint8_t *pcm
+         *send_out = sendbuf;
+     }
+ 
+-    for (c = 0; c < 2u; c++)
++    for (c = 0; c < 2u; c++) {
++        /* A stereo voice's one-sided centre stays off a device with no
++         * centre speaker (audio_speakers.h); mono devices fold it as ever. */
++        int skip_centre = n > 1u &&
++            recomp_audio_skip_stereo_centre(channels, c, recomp_audio_has_centre(n),
++                                            mix->levels);
+         for (k = 0; k < n; k++) {
+             into[c][k] = 0.0f;
+             for (s = 0; s < RECOMP_SPEAKERS; s++)
+-                into[c][k] += mix->levels[c][s] * g_fold[s][k];
++                if (!(skip_centre && s == RECOMP_SPEAKER_CENTER))
++                    into[c][k] += mix->levels[c][s] * g_fold[s][k];
+         }
++    }
+     for (f = 0; f < frames; f++) {
+         float *o = buf + (size_t)f * n;
+         for (k = 0; k < n; k++)
+diff --git a/tests/audio_dsp/test_audio_dsp.c b/tests/audio_dsp/test_audio_dsp.c
+index e5bdf46..65a4824 100644
+--- a/tests/audio_dsp/test_audio_dsp.c
++++ b/tests/audio_dsp/test_audio_dsp.c
+@@ -53,6 +53,27 @@ static void test_fold(void)
+                 identity &= near(f[s][k], s == k ? 1.0f : 0.0f);
+         CHECK(identity, "5.1: each speaker to itself");
+     }
++
++    CHECK(!recomp_audio_has_centre(2) && recomp_audio_has_centre(6) &&
++          recomp_audio_has_centre(1) && !recomp_audio_has_centre(4),
++          "centre speaker: 5.1 has one, stereo and quad do not, mono needs none");
++    {
++        /* A stereo voice on all six bins: left on FL/C/BL, right on FR/LFE/BR. */
++        float lv[2][RECOMP_SPEAKERS] = {{0}};
++        lv[0][RECOMP_SPEAKER_FRONT_LEFT] = 0.65f;  lv[0][RECOMP_SPEAKER_CENTER] = 0.65f;
++        lv[0][RECOMP_SPEAKER_BACK_LEFT] = 0.33f;
++        lv[1][RECOMP_SPEAKER_FRONT_RIGHT] = 0.65f; lv[1][RECOMP_SPEAKER_LFE] = 0.33f;
++        lv[1][RECOMP_SPEAKER_BACK_RIGHT] = 0.33f;
++        CHECK(recomp_audio_skip_stereo_centre(2, 0, 0, lv),
++              "stereo voice on stereo device: the left-only centre is left out");
++        CHECK(!recomp_audio_skip_stereo_centre(2, 0, 1, lv),
++              "stereo voice on 5.1: the centre plays on the centre speaker");
++        CHECK(!recomp_audio_skip_stereo_centre(1, 0, 0, lv),
++              "mono voice: the centre still folds to both fronts");
++        lv[0][RECOMP_SPEAKER_FRONT_LEFT] = 0.0f;
++        CHECK(!recomp_audio_skip_stereo_centre(2, 0, 0, lv),
++              "a channel heard only on the centre still folds, so it is not silenced");
++    }
+ }
+ 
+ static RecompI3dl2 room(float decay, float hf_ratio)
