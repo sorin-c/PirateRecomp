@@ -1001,15 +1001,18 @@ Each one, with the reason it exists:
   xemu recording of the tavern: left/right correlation 0.81-0.92 here
   against 0.40-0.71 in xemu, and in xemu the music's left reaches only the
   left speaker. Now, on a device with both fronts and no centre speaker,
-  a stereo voice heard directly leaves out a centre only one of its
-  channels feeds. Three conditions decide how much, each faded in rather
-  than switched, so no fade of any send steps the level: that channel
-  reaches its own front (fully at the centre's level, not at all at a
-  quarter of it, and slowly enough that turning the front up never makes
-  the speaker quieter), the other channel reaches its own front likewise,
-  and the other channel feeds the centre nothing (fully at none, not at
-  all at half). Mono voices, mix-in buffers, other layouts and 5.1
-  devices fold as before.
+  a stereo voice heard directly has its centre folded by
+  `recomp_audio_scale_stereo_centre` itself, each side at its own level.
+  The speaker on the channel's own side loses the centre as far as the
+  channel reaches its own front (fully at the centre's level, not at all
+  at a quarter of it, and slowly enough that turning the front up never
+  makes the speaker quieter); that depends on the channel's own sends
+  only, so fading one channel never changes the other's loudness. The
+  crossfeed into the other speaker is left out as far as, besides, the
+  other channel reaches its own front and feeds the centre nothing (a
+  shared centre folds whole). Every condition is faded in, so no fade of
+  any send steps the level. Mono voices, mix-in buffers, other layouts
+  and 5.1 devices fold as before.
   `RECOMP_AUDIO_CENTRE_FOLD=1` brings back the old fold; it is read once
   when the output starts. Sorin asked for the
   stereo mix fix (2026-12-03).
