@@ -1,5 +1,5 @@
 diff --git a/src/hle/audio_speakers.h b/src/hle/audio_speakers.h
-index a25ff8c..2de7dba 100644
+index a25ff8c..9cb0925 100644
 --- a/src/hle/audio_speakers.h
 +++ b/src/hle/audio_speakers.h
 @@ -42,6 +42,43 @@ extern "C" {
@@ -25,16 +25,16 @@ index a25ff8c..2de7dba 100644
 + * in the right speaker here, and its left/right correlation was 0.40-0.71
 + * there against 0.81-0.92 here.
 + *
-+ * Only a stereo layout is touched (the left channel on the left front and
-+ * the right on the right, so both fronts keep a feed), only a one-sided
-+ * centre (the other channel sends it nothing), and only as far as the same
-+ * channel reaches its own side's front: left out where that front send is
-+ * at least the centre's, kept whole where it is a
-+ * quarter or less, and faded linearly between, slowly enough that turning a
-+ * front send up never makes its speaker quieter. A mono voice, a shared centre, a 5.1 device and
-+ * `fold_all` leave `levels` as they are. Backends read `fold_all` from
-+ * RECOMP_AUDIO_CENTRE_FOLD=1 once, at start-up (recomp_audio_centre_fold_all),
-+ * and say a device "has a centre" unless it has both fronts and no centre,
++ * Left out only as far as three things hold, each faded in rather than
++ * switched so that no fade of any send steps the level: the channel reaches
++ * its own side's front (fully at the centre's level, not at all at a
++ * quarter of it, and never so fast that turning that front up makes the
++ * speaker quieter); the other channel reaches its own front likewise, so
++ * both fronts keep a feed; and the other channel sends the centre nothing
++ * (fully at none, not at all at half this channel's). A mono voice, a
++ * 5.1 device and `fold_all` leave `levels` as they are. Backends read
++ * `fold_all` (RECOMP_AUDIO_CENTRE_FOLD=1) once, at start-up
++ * (recomp_audio_centre_fold_all), and say a device "has a centre" unless it has both fronts and no centre,
 + * since a device missing a front cannot carry the channel on its own side. */
 +void recomp_audio_scale_stereo_centre(uint32_t src_channels, int has_centre, int fold_all,
 +                                      float levels[2][RECOMP_SPEAKERS]);
@@ -47,7 +47,7 @@ index a25ff8c..2de7dba 100644
  }
  #endif
 diff --git a/src/hle/audio_speakers.c b/src/hle/audio_speakers.c
-index f526086..f6d1d06 100644
+index f526086..60be7cb 100644
 --- a/src/hle/audio_speakers.c
 +++ b/src/hle/audio_speakers.c
 @@ -1,6 +1,7 @@
@@ -58,7 +58,7 @@ index f526086..f6d1d06 100644
  #include <string.h>
  
  #define MINUS_3DB 0.70710678f
-@@ -62,3 +63,47 @@ void recomp_audio_fold_matrix(uint32_t out_channels,
+@@ -62,3 +63,54 @@ void recomp_audio_fold_matrix(uint32_t out_channels,
      if (ch != NONE) fold[RECOMP_SPEAKER_BACK_RIGHT][ch] = 1.0f;
      else            fold[RECOMP_SPEAKER_BACK_RIGHT][at[FR]] = MINUS_3DB;
  }
@@ -69,30 +69,37 @@ index f526086..f6d1d06 100644
 +    return e && e[0] == '1' && e[1] == '\0';
 +}
 +
++/* 0 at or below a quarter, 1 at or above 1, linear between. */
++static float taper(float x)
++{
++    return x <= 0.25f ? 0.0f : x >= 1.0f ? 1.0f : (x - 0.25f) / 0.75f;
++}
++
 +void recomp_audio_scale_stereo_centre(uint32_t src_channels, int has_centre, int fold_all,
 +                                      float levels[2][RECOMP_SPEAKERS])
 +{
++    static const int own_front[2] = {RECOMP_SPEAKER_FRONT_LEFT, RECOMP_SPEAKER_FRONT_RIGHT};
 +    float keep[2] = {1.0f, 1.0f};
 +    uint32_t c;
 +    if (fold_all || has_centre || src_channels != 2u)
 +        return;
-+    /* Only a stereo layout: the left channel on the left front and the right
-+     * on the right, so both fronts keep a feed of their own whatever the
-+     * centre does. */
-+    if (!(levels[0][RECOMP_SPEAKER_FRONT_LEFT] > 0.0f) ||
-+        !(levels[1][RECOMP_SPEAKER_FRONT_RIGHT] > 0.0f))
-+        return;
 +    for (c = 0; c < 2u; c++) {
-+        float centre = levels[c][RECOMP_SPEAKER_CENTER], front, ratio;
-+        if (centre <= 0.0f || levels[c ^ 1u][RECOMP_SPEAKER_CENTER] != 0.0f)
-+            continue;                                  /* not a one-sided centre */
-+        front = levels[c][c == 0u ? RECOMP_SPEAKER_FRONT_LEFT : RECOMP_SPEAKER_FRONT_RIGHT];
-+        ratio = front / centre;
-+        /* Linear from whole at a quarter to none at equal levels: the
-+         * centre goes no faster than 1/0.75 per unit of front, so the
-+         * front plus the folded centre (-3 dB) never falls as the front
-+         * rises (1 - 0.707 / 0.75 > 0). */
-+        keep[c] = ratio >= 1.0f ? 0.0f : ratio <= 0.25f ? 1.0f : (1.0f - ratio) / 0.75f;
++        float centre = levels[c][RECOMP_SPEAKER_CENTER], shared, cut;
++        if (!(centre > 0.0f))
++            continue;
++        /* How far the centre is left out, each factor 0..1 and continuous,
++         * so no fade of any send steps the level:
++         *  - this channel on its own front, against the centre: the centre
++         *    goes no faster than 1/0.75 per unit of front, so the front plus
++         *    the folded centre (-3 dB) never falls as the front rises;
++         *  - the other channel on its own front: only a stereo layout, where
++         *    both fronts keep a feed of their own;
++         *  - the other channel off the centre: only a one-sided centre. */
++        shared = levels[c ^ 1u][RECOMP_SPEAKER_CENTER] / centre;
++        cut = taper(levels[c][own_front[c]] / centre) *
++              taper(levels[c ^ 1u][own_front[c ^ 1u]] / centre) *
++              (shared <= 0.0f ? 1.0f : shared >= 0.5f ? 0.0f : 1.0f - 2.0f * shared);
++        keep[c] = 1.0f - cut;
 +    }
 +    for (c = 0; c < 2u; c++)
 +        levels[c][RECOMP_SPEAKER_CENTER] *= keep[c];
@@ -214,10 +221,10 @@ index 6160322..1429228 100644
                  "device=%d Hz %d ch, %d-frame buffer\n", SDL_GetCurrentAudioDriver(),
                  (double)gain, spec.freq, spec.channels, frames);
 diff --git a/tests/audio_dsp/test_audio_dsp.c b/tests/audio_dsp/test_audio_dsp.c
-index e5bdf46..9ad8856 100644
+index e5bdf46..d975659 100644
 --- a/tests/audio_dsp/test_audio_dsp.c
 +++ b/tests/audio_dsp/test_audio_dsp.c
-@@ -53,6 +53,63 @@ static void test_fold(void)
+@@ -53,6 +53,97 @@ static void test_fold(void)
                  identity &= near(f[s][k], s == k ? 1.0f : 0.0f);
          CHECK(identity, "5.1: each speaker to itself");
      }
@@ -276,6 +283,40 @@ index e5bdf46..9ad8856 100644
 +              (double)step);
 +        CHECK(fall < 1e-6f, "turning the front send up never makes the speaker quieter (largest fall %.6f)",
 +              (double)fall);
++        /* The other channel's front send faded through zero: neither
++         * speaker's level steps as the centre's suppression comes in. */
++        {
++            float pl = -1.0f, pr = -1.0f, sl = 0.0f, sr = 0.0f;
++            for (f = 0.0f; f <= 1.0f; f += 0.001f) {
++                float l, r;
++                FRESH();
++                lv[1][RECOMP_SPEAKER_FRONT_RIGHT] = f;
++                recomp_audio_scale_stereo_centre(2, 0, 0, lv);
++                l = lv[0][RECOMP_SPEAKER_FRONT_LEFT] + 0.70710678f * lv[0][RECOMP_SPEAKER_CENTER];
++                r = lv[1][RECOMP_SPEAKER_FRONT_RIGHT] + 0.70710678f * lv[0][RECOMP_SPEAKER_CENTER];
++                if (pl >= 0.0f && fabsf(l - pl) > sl) sl = fabsf(l - pl);
++                if (pr >= 0.0f && fabsf(r - pr) > sr) sr = fabsf(r - pr);
++                pl = l; pr = r;
++            }
++            CHECK(sl < 0.01f && sr < 0.01f,
++                  "the other front faded in from zero never steps either speaker (%.4f, %.4f)",
++                  (double)sl, (double)sr);
++        }
++        /* The other channel's centre send faded up from zero: no step. */
++        {
++            float pl = -1.0f, sl = 0.0f;
++            for (f = 0.0f; f <= 1.0f; f += 0.001f) {
++                float l;
++                FRESH();
++                lv[1][RECOMP_SPEAKER_CENTER] = f * 0.65f;
++                recomp_audio_scale_stereo_centre(2, 0, 0, lv);
++                l = lv[0][RECOMP_SPEAKER_FRONT_LEFT] + 0.70710678f * lv[0][RECOMP_SPEAKER_CENTER];
++                if (pl >= 0.0f && fabsf(l - pl) > sl) sl = fabsf(l - pl);
++                pl = l;
++            }
++            CHECK(sl < 0.01f, "the other centre faded in from zero never steps the level (%.4f)",
++                  (double)sl);
++        }
 +#undef FRESH
 +    }
  }
