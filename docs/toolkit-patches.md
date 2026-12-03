@@ -1004,15 +1004,17 @@ Each one, with the reason it exists:
   a stereo voice heard directly has its centre folded by
   `recomp_audio_scale_stereo_centre` itself, each side at its own level.
   The speaker on the channel's own side loses the centre as far as the
-  channel reaches its own front (fully at the centre's level, not at all
+  channel reaches its own side (fully at the centre's level, not at all
   at a quarter of it, and slowly enough that turning the front up never
   makes the speaker quieter) and the other channel feeds the centre
   nothing; a shared centre (the other channel at half this one's or more)
   folds whole on both sides. The other channel's fronts never change it.
   The crossfeed into the other speaker is also kept as far as the other
   channel does not reach its own front, so both speakers keep a feed.
-  Every condition is faded in, so no fade of any send steps the level.
-  Mono voices, mix-in buffers, other layouts and 5.1 devices fold as
+  A channel reaches a speaker through its front send and, on a device
+  with no back or side speakers, its back send at -3 dB, as the fold
+  itself counts it. Every condition is faded in, so no fade of any send
+  steps the level. Mono voices, mix-in buffers, other layouts and 5.1 devices fold as
   before.
   `RECOMP_AUDIO_CENTRE_FOLD=1` brings back the old fold; it is read once
   when the output starts. Sorin asked for the
