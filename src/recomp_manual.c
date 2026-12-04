@@ -571,6 +571,16 @@ static int pirates_panel_piece(unsigned w, unsigned h, unsigned fmt,
 {
     unsigned i;
 
+    /* The gold frame of the saving and NOW LOADING screens and the pause
+     * menu's Load/Save tab is its own 64x64 sheet: 16-texel corners (the
+     * texels from 1 and 33 either way) and the edges between them, a piece a
+     * draw. Narrowed, each corner pulled in from its edges: a gap of the
+     * picture behind in the top and bottom edges, the side edges a step out.
+     * A quad of part of a 64x64 texture is such a piece; one of all of it is
+     * an icon or a sprite, as before. */
+    if (w == 64u && h == 64u && fmt == 0x0Eu)
+        return u0 > 0.5f / 64.0f || v0 > 0.5f / 64.0f ||
+               u1 < 63.5f / 64.0f || v1 < 63.5f / 64.0f;
     if (w != 1024u || h != 256u || fmt != 0x0Eu)
         return 0;
     u0 *= 1024.0f; u1 *= 1024.0f; v0 *= 256.0f; v1 *= 256.0f;
