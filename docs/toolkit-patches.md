@@ -1064,10 +1064,12 @@ Each one, with the reason it exists:
   access-denied, sharing or lock error is now tried again, waiting 20 ms
   doubling to 500 ms, until 15 s have passed (`UPD_MOVE_WAIT_MS`); the
   undo, the start-up recovery and the journal's own replace go through the
-  same retry, and each wait peeks at the window's queue so Windows does not
-  mark the launcher "Not responding". Both swap messages now end with the
+  same retry (the waits are on the window's thread, which dispatches
+  nothing meanwhile, so a long one can show "Not responding" until it
+  ends). Both swap messages now end with the
   error number ("Windows error 5"). Two holes on the same path are closed:
   a journal that exists but cannot be read is no longer taken as no
-  journal, and a folder listing that stops on an error other than the end
+  journal (nor is any path recovery cannot look at taken as missing), and
+  a folder listing that stops on an error other than the end
   of the folder counts as unread. Sorin reported the failed update
   (2026-12-04).
