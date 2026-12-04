@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 8f31b03..59f2ab4 100644
+index 8f31b03..a8aceb1 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -1191,8 +1191,13 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
@@ -123,10 +123,26 @@ index 8f31b03..59f2ab4 100644
  static int upd_mkdir(const char *path)
  {
  #ifdef _WIN32
-@@ -1247,6 +1339,33 @@ static int upd_collect(const char *name, void *ctx)
+@@ -1247,6 +1339,49 @@ static int upd_collect(const char *name, void *ctx)
      return 1;
  }
  
++/* This launcher's file name (no folder), or NULL. */
++static const char *upd_self_name(void)
++{
++    static char self[LAUNCHER_PATH];
++    const char *base;
++
++    if (!host_exe_path(self, sizeof self))
++        return NULL;
++    base = strrchr(self, '/');
++#ifdef _WIN32
++    if (!base || strrchr(self, '\\') > base)
++        base = strrchr(self, '\\');
++#endif
++    return base ? base + 1 : self;
++}
++
 +/* Put the entry `name` of m first (or last), keeping the others' order. */
 +static void upd_order(UpdMoves *m, const char *name, int first)
 +{
@@ -157,7 +173,30 @@ index 8f31b03..59f2ab4 100644
  /* Move the first `n` of m's entries from m->from to m->to (back = 1: the
   * other way). The number moved. */
  static int upd_move_all(const UpdMoves *m, int n, int back)
-@@ -1352,6 +1471,12 @@ static int upd_swap(void)
+@@ -1305,19 +1440,13 @@ static int upd_swap(void)
+ {
+     static UpdMoves out, in;
+     char work[LAUNCHER_PATH + 32], old[LAUNCHER_PATH + 32], staged[LAUNCHER_PATH + 300];
+-    char self[LAUNCHER_PATH], probe[LAUNCHER_PATH + 300];
+-    const char *base;
++    char probe[LAUNCHER_PATH + 300];
++    const char *base = upd_self_name();
+     FILE *f;
+     int moved;
+ 
+-    if (!host_exe_path(self, sizeof self))
++    if (!base)
+         return 0;
+-    base = strrchr(self, '/');
+-#ifdef _WIN32
+-    if (!base || strrchr(self, '\\') > base)
+-        base = strrchr(self, '\\');
+-#endif
+-    base = base ? base + 1 : self;
+ 
+     snprintf(work, sizeof work, "%s/.update", g_release_dir);
+     snprintf(old, sizeof old, "%s/old", work);
+@@ -1352,6 +1481,12 @@ static int upd_swap(void)
       * release and every entry the release had. */
      snprintf(g_swap_staged, sizeof g_swap_staged, "%s", staged);
      g_swap_out = &out;
@@ -170,7 +209,7 @@ index 8f31b03..59f2ab4 100644
      if (!upd_journal("out")) {
          snprintf(g_upd_error, sizeof g_upd_error, "%s/.update cannot be written.", g_release_dir);
          return 0;
-@@ -1359,8 +1484,9 @@ static int upd_swap(void)
+@@ -1359,8 +1494,9 @@ static int upd_swap(void)
      moved = upd_move_all(&out, out.count, 0);
      if (moved < out.count) {
          snprintf(g_upd_error, sizeof g_upd_error,
@@ -182,7 +221,7 @@ index 8f31b03..59f2ab4 100644
          upd_undo();
          return 0;
      }
-@@ -1378,8 +1504,9 @@ static int upd_swap(void)
+@@ -1378,8 +1514,9 @@ static int upd_swap(void)
      moved = upd_move_all(&in, in.count, 0);
      if (moved < in.count) {
          snprintf(g_upd_error, sizeof g_upd_error,
@@ -194,16 +233,24 @@ index 8f31b03..59f2ab4 100644
          upd_undo();
          return 0;
      }
-@@ -1392,6 +1519,8 @@ static int upd_swap(void)
+@@ -1392,7 +1529,15 @@ static int upd_swap(void)
          upd_undo();
          return 0;
      }
-+    /* A journal left here (still held) is cleared by the new launcher's
+-    upd_journal(NULL);
++    /* One try, no waiting: the new launcher waits for this one to let go
++     * of the update lock, and a journal still here is cleared by its
 +     * start-up recovery, which finds nothing left to move. */
-     upd_journal(NULL);
++    {
++        char path[LAUNCHER_PATH + 32];
++
++        snprintf(path, sizeof path, "%s/.update/swap.txt", g_release_dir);
++        remove(path);
++    }
      lhost_close();
      return 1;
-@@ -1411,9 +1540,8 @@ static int upd_journal(const char *phase)
+ }
+@@ -1411,9 +1556,8 @@ static int upd_journal(const char *phase)
      snprintf(path, sizeof path, "%s/.update/swap.txt", g_release_dir);
      snprintf(tmp, sizeof tmp, "%s/.update/swap.tmp", g_release_dir);
      if (!phase) {
@@ -214,7 +261,7 @@ index 8f31b03..59f2ab4 100644
      }
      /* Written whole beside it, then put in its place in one step: a crash
       * leaves the journal before or after, never half of one. */
-@@ -1433,7 +1561,7 @@ static int upd_journal(const char *phase)
+@@ -1433,7 +1577,7 @@ static int upd_journal(const char *phase)
      if (!ok)
          return 0;
  #ifdef _WIN32
@@ -223,7 +270,7 @@ index 8f31b03..59f2ab4 100644
  #else
      if (rename(tmp, path) != 0)
          return 0;
-@@ -1452,11 +1580,14 @@ static int upd_journal(const char *phase)
+@@ -1452,11 +1596,14 @@ static int upd_journal(const char *phase)
  #endif
  }
  
@@ -239,7 +286,7 @@ index 8f31b03..59f2ab4 100644
  }
  
  /* Finish or undo the swap the journal describes. "in": the staged entries
-@@ -1477,7 +1608,7 @@ static int upd_recover_run(void)
+@@ -1477,7 +1624,7 @@ static int upd_recover_run(void)
  
      snprintf(journal, sizeof journal, "%s/.update/swap.txt", g_release_dir);
      if (!read_small_file(journal, text, sizeof text))
@@ -248,7 +295,7 @@ index 8f31b03..59f2ab4 100644
      forward = strncmp(text, "in\n", 3) == 0;
      if (!forward && strncmp(text, "out\n", 4) != 0 && strncmp(text, "undo\n", 5) != 0)
          return 0;
-@@ -1506,11 +1637,11 @@ static int upd_recover_run(void)
+@@ -1506,11 +1653,11 @@ static int upd_recover_run(void)
          if (!upd_each(staged, upd_collect, &staged_m))
              return 0;
          for (i = 0; i < staged_m.count; i++) {
@@ -263,7 +310,30 @@ index 8f31b03..59f2ab4 100644
                  failed = 1;
          }
      } else {
-@@ -1540,8 +1671,9 @@ static int upd_recover_run(void)
+@@ -1519,6 +1666,22 @@ static int upd_recover_run(void)
+         if (!upd_each(g_release_dir, upd_collect, &here))
+             return 0;
+         upd_mkdir(staged);
++        /* The launcher first, as a pair, so the player has one to start
++         * again while the other moves run: the new one back to staged and
++         * the old one in straight after. Then neither pass below sees it. */
++        {
++            const char *self = upd_self_name();
++            char s2[LAUNCHER_PATH + 300];
++
++            if (self) {
++                snprintf(a, sizeof a, "%s/%s", old, self);
++                snprintf(b, sizeof b, "%s/%s", g_release_dir, self);
++                snprintf(s2, sizeof s2, "%s/%s", staged, self);
++                if (upd_exists(a) &&
++                    ((upd_exists(b) && (upd_exists(s2) || !upd_move(b, s2))) || !upd_move(a, b)))
++                    failed = 1;
++            }
++        }
+         for (i = 0; i < here.count; i++) {
+             for (k = 0; k < count && strcmp(names[k], here.names[i]) != 0; k++)
+                 ;
+@@ -1540,8 +1703,9 @@ static int upd_recover_run(void)
      }
      if (failed)
          return 0;

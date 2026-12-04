@@ -1075,6 +1075,8 @@ Each one, with the reason it exists:
   checked (left behind, it stops the next update), forward recovery
   fails rather than skips when something already sits where a staged
   entry goes, and the launcher executable now goes out last and the new
-  one in first, so a launcher is in place for the player to restart
-  while the other moves run or wait. Sorin reported the failed update
+  one in first (and, undoing, the old one back first, as a pair), so a
+  launcher is in place for the player to restart while the other moves
+  run or wait. After a swap the outgoing launcher tries the journal's
+  deletion once and leaves; the new one's start-up recovery clears it. Sorin reported the failed update
   (2026-12-04).
