@@ -1,0 +1,542 @@
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index 8f31b03..d9e509e 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -1191,8 +1191,13 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
+             return 0;
+         }
+     } while (FindNextFileA(h, &fd));
+-    FindClose(h);
+-    return 1;
++    /* Only the end of the listing ends it: any other error leaves it part read. */
++    {
++        DWORD err = GetLastError();
++
++        FindClose(h);
++        return err == ERROR_NO_MORE_FILES;
++    }
+ #else
+     DIR *d = opendir(dir);
+     struct dirent *e;
+@@ -1209,15 +1214,119 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
+ #endif
+ }
+ 
++/* Why the last upd_move that failed did: the system's error number. */
++static unsigned long g_upd_move_err;
++
++/* A file just written is often held open for a moment by another program
++ * (the antivirus scanning it, the search indexer), and on Windows a folder
++ * cannot be renamed while any file in it is open, whatever that program's
++ * sharing: MoveFileEx says ERROR_ACCESS_DENIED. The update unpacks a few
++ * thousand files and moves their folders straight after, so a v0.4.1
++ * release failed to update at "toolchain" on a player's machine and went
++ * through when tried again. So a move that fails that way is tried again,
++ * waiting longer each time, for up to UPD_MOVE_WAIT_MS. */
++#define UPD_MOVE_WAIT_MS 15000
++
++#ifdef _WIN32
++/* MoveFileEx with `flags`, tried again as above. The waits happen on the
++ * window's thread and nothing is dispatched meanwhile (a message handled in
++ * the middle of a swap could close the window under it), so a long wait may
++ * show the window as "Not responding" until the move is done. */
++static int upd_rename(const char *from, const char *to, DWORD flags, DWORD wait_ms)
++{
++    ULONGLONG deadline = GetTickCount64() + wait_ms, now;
++    DWORD pause = 20, err;
++
++    for (;;) {
++        if (MoveFileExA(from, to, flags))
++            return 1;
++        err = GetLastError();
++        g_upd_move_err = err;
++        now = GetTickCount64();
++        if ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION &&
++             err != ERROR_LOCK_VIOLATION) || now >= deadline)
++            return 0;
++        if (pause > deadline - now)
++            pause = (DWORD)(deadline - now);
++        Sleep(pause);
++        pause = pause * 2 > 500 ? 500 : pause * 2;
++    }
++}
++#endif
++
++/* `wait`: 0 for one try (the launcher's own handoff, below), else retried. */
++static int upd_move_w(const char *from, const char *to, int wait)
++{
++#ifdef _WIN32
++    return upd_rename(from, to, MOVEFILE_WRITE_THROUGH, wait ? UPD_MOVE_WAIT_MS : 0);
++#else
++    (void)wait;
++    if (rename(from, to) == 0)
++        return 1;
++    g_upd_move_err = (unsigned long)errno;
++    return 0;
++#endif
++}
++
+ static int upd_move(const char *from, const char *to)
++{
++    return upd_move_w(from, to, 1);
++}
++
++/* Whether two entry names are the same entry: on Windows, case aside. */
++static int upd_same_name(const char *a, const char *b)
+ {
+ #ifdef _WIN32
+-    return MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH) != 0;
++    return _stricmp(a, b) == 0;
+ #else
+-    return rename(from, to) == 0;
++    return strcmp(a, b) == 0;
+ #endif
+ }
+ 
++/* Delete a file, tried again as a move is; 1 when it is gone (or was). */
++static int upd_remove(const char *path)
++{
++#ifdef _WIN32
++    ULONGLONG deadline = GetTickCount64() + UPD_MOVE_WAIT_MS, now;
++    DWORD pause = 20, err;
++
++    for (;;) {
++        if (DeleteFileA(path))
++            return 1;
++        err = GetLastError();
++        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND)
++            return 1;
++        g_upd_move_err = err;
++        now = GetTickCount64();
++        if ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION &&
++             err != ERROR_LOCK_VIOLATION) || now >= deadline)
++            return 0;
++        if (pause > deadline - now)
++            pause = (DWORD)(deadline - now);
++        Sleep(pause);
++        pause = pause * 2 > 500 ? 500 : pause * 2;
++    }
++#else
++    if (remove(path) == 0 || errno == ENOENT)
++        return 1;
++    g_upd_move_err = (unsigned long)errno;
++    return 0;
++#endif
++}
++
++/* " (Windows error 5)" for a message about a move that failed. */
++static const char *upd_move_why(void)
++{
++    static char why[48];
++
++#ifdef _WIN32
++    snprintf(why, sizeof why, " (Windows error %lu)", g_upd_move_err);
++#else
++    snprintf(why, sizeof why, " (%s)", strerror((int)g_upd_move_err));
++#endif
++    return why;
++}
++
+ static int upd_mkdir(const char *path)
+ {
+ #ifdef _WIN32
+@@ -1247,17 +1356,58 @@ static int upd_collect(const char *name, void *ctx)
+     return 1;
+ }
+ 
+-/* Move the first `n` of m's entries from m->from to m->to (back = 1: the
+- * other way). The number moved. */
+-static int upd_move_all(const UpdMoves *m, int n, int back)
++/* This launcher's file name (no folder), or NULL. */
++static const char *upd_self_name(void)
++{
++    static char self[LAUNCHER_PATH];
++    const char *base;
++
++    if (!host_exe_path(self, sizeof self))
++        return NULL;
++    base = strrchr(self, '/');
++#ifdef _WIN32
++    if (!base || strrchr(self, '\\') > base)
++        base = strrchr(self, '\\');
++#endif
++    return base ? base + 1 : self;
++}
++
++/* Put the entry `name` of m first (or last), keeping the others' order. */
++static void upd_order(UpdMoves *m, const char *name, int first)
++{
++    char keep[sizeof m->names[0]];
++    int i, k;
++
++    for (k = 0; k < m->count && !upd_same_name(m->names[k], name); k++)
++        ;
++    if (k == m->count)
++        return;
++    memcpy(keep, m->names[k], sizeof keep);
++    if (first) {
++        for (i = k; i > 0; i--)
++            memcpy(m->names[i], m->names[i - 1], sizeof keep);
++        memcpy(m->names[0], keep, sizeof keep);
++    } else {
++        for (i = k; i < m->count - 1; i++)
++            memcpy(m->names[i], m->names[i + 1], sizeof keep);
++        memcpy(m->names[m->count - 1], keep, sizeof keep);
++    }
++}
++
++/* Move m's entries `first` to `n` - 1 from m->from to m->to (back = 1: the
++ * other way). The index of the first that did not move (n when all did).
++ * The entry `once` (the launcher) gets one try: while it is out there is
++ * no launcher to start again, so the swap gives up and undoes rather than
++ * waits then. */
++static int upd_move_all(const UpdMoves *m, int first, int n, int back, const char *once)
+ {
+     char a[LAUNCHER_PATH + 160], b[LAUNCHER_PATH + 160];
+     int i;
+ 
+-    for (i = 0; i < n; i++) {
++    for (i = first; i < n; i++) {
+         snprintf(a, sizeof a, "%s/%s", back ? m->to : m->from, m->names[i]);
+         snprintf(b, sizeof b, "%s/%s", back ? m->from : m->to, m->names[i]);
+-        if (!upd_move(a, b))
++        if (!upd_move_w(a, b, !(once && upd_same_name(m->names[i], once))))
+             break;
+     }
+     return i;
+@@ -1267,6 +1417,29 @@ static int upd_move_all(const UpdMoves *m, int n, int back)
+  * entries as they were before the swap. */
+ static char g_swap_staged[LAUNCHER_PATH + 300];
+ static const UpdMoves *g_swap_out;
++static char g_swap_phase[8];        /* the phase the journal on disk says */
++
++static int upd_exists(const char *path);
++
++/* When the launcher is not in the release (a swap that could not be put
++ * back left it in .update/old), the message saying what to do; else 0. */
++static int upd_launcher_missing(char *msg, size_t n)
++{
++    const char *self = upd_self_name();
++    char path[LAUNCHER_PATH + 300];
++
++    if (!self)
++        return 0;
++    snprintf(path, sizeof path, "%s/%s", g_release_dir, self);
++    if (upd_exists(path))
++        return 0;
++    snprintf(msg, n,
++             "The update failed and the launcher could not be put back in %s. Close "
++             "anything using that folder, then move %s from %s/.update/old back into it "
++             "and start it: it finishes putting the rest back.",
++             g_release_dir, self, g_release_dir);
++    return 1;
++}
+ 
+ static int upd_recover_run(void);
+ static int upd_journal(const char *phase);
+@@ -1280,8 +1453,10 @@ static void upd_undo(void)
+     char marker[LAUNCHER_PATH + 32];
+ 
+     /* Without "undo" in the journal, a crash now would be finished as the
+-     * phase before; so nothing moves until it is there. */
+-    if (!upd_journal("undo")) {
++     * phase before; so nothing moves until it is there. A journal that
++     * says "out" is undone as it is (nothing new is in but the launcher,
++     * which recovery puts back first), so it is left alone. */
++    if (strcmp(g_swap_phase, "out") != 0 && !upd_journal("undo")) {
+         snprintf(g_upd_error, sizeof g_upd_error,
+                  "The update failed, and %s/.update could not be written to put the "
+                  "release folder back. Start the launcher again: it finishes the "
+@@ -1293,6 +1468,8 @@ static void upd_undo(void)
+         remove(marker);
+         return;
+     }
++    if (upd_launcher_missing(g_upd_error, sizeof g_upd_error))
++        return;
+     snprintf(g_upd_error, sizeof g_upd_error,
+              "The update failed and the release folder (%s) could not be put back as it "
+              "was. Close anything using it and start the launcher again: it finishes "
+@@ -1305,19 +1482,13 @@ static int upd_swap(void)
+ {
+     static UpdMoves out, in;
+     char work[LAUNCHER_PATH + 32], old[LAUNCHER_PATH + 32], staged[LAUNCHER_PATH + 300];
+-    char self[LAUNCHER_PATH], probe[LAUNCHER_PATH + 300];
+-    const char *base;
++    char probe[LAUNCHER_PATH + 300];
++    const char *base = upd_self_name();
+     FILE *f;
+     int moved;
+ 
+-    if (!host_exe_path(self, sizeof self))
++    if (!base)
+         return 0;
+-    base = strrchr(self, '/');
+-#ifdef _WIN32
+-    if (!base || strrchr(self, '\\') > base)
+-        base = strrchr(self, '\\');
+-#endif
+-    base = base ? base + 1 : self;
+ 
+     snprintf(work, sizeof work, "%s/.update", g_release_dir);
+     snprintf(old, sizeof old, "%s/old", work);
+@@ -1352,15 +1523,45 @@ static int upd_swap(void)
+      * release and every entry the release had. */
+     snprintf(g_swap_staged, sizeof g_swap_staged, "%s", staged);
+     g_swap_out = &out;
++    g_swap_phase[0] = '\0';
++    /* The launcher goes out last and the new one in first, so that while
++     * the other moves run (and wait out anything holding a file) there is
++     * a launcher where the player starts it, which finishes or undoes the
++     * swap if this one is stopped. */
++    upd_order(&out, base, 0);
++    upd_order(&in, base, 1);
+     if (!upd_journal("out")) {
+         snprintf(g_upd_error, sizeof g_upd_error, "%s/.update cannot be written.", g_release_dir);
+         return 0;
+     }
+-    moved = upd_move_all(&out, out.count, 0);
++    moved = upd_move_all(&out, 0, out.count, 0, base);
+     if (moved < out.count) {
+         snprintf(g_upd_error, sizeof g_upd_error,
+-                 "%s/%s could not be moved aside: is a file in the release folder open in "
+-                 "another program? Nothing was changed.", g_release_dir, out.names[moved]);
++                 "%s/%s could not be moved aside%s: is a file in the release folder open in "
++                 "another program? Nothing was changed.", g_release_dir, out.names[moved],
++                 upd_move_why());
++        upd_undo();
++        return 0;
++    }
++    /* The new launcher in at once (in[0]), still under "out": from here on
++     * there is always a launcher where the player starts one, and a swap
++     * stopped now is undone, the old launcher put back first. */
++    if (upd_move_all(&in, 0, 1, 0, base) < 1) {
++        char a[LAUNCHER_PATH + 300], b[LAUNCHER_PATH + 300];
++
++        snprintf(g_upd_error, sizeof g_upd_error,
++                 "The new version's %s could not be put in place%s. Nothing was changed; "
++                 "try the update again.", in.names[0], upd_move_why());
++        /* The old launcher back first, straight from here, before anything
++         * reads the journal: then there is one to start whatever follows. */
++        snprintf(a, sizeof a, "%s/%s", old, base);
++        snprintf(b, sizeof b, "%s/%s", g_release_dir, base);
++        if (!upd_move(a, b)) {
++            /* No launcher, and nothing else is tried: the journal and the
++             * files aside stay for it to put right, once it is back. */
++            upd_launcher_missing(g_upd_error, sizeof g_upd_error);
++            return 0;
++        }
+         upd_undo();
+         return 0;
+     }
+@@ -1375,11 +1576,12 @@ static int upd_swap(void)
+         upd_undo();
+         return 0;
+     }
+-    moved = upd_move_all(&in, in.count, 0);
++    moved = upd_move_all(&in, 1, in.count, 0, base);
+     if (moved < in.count) {
+         snprintf(g_upd_error, sizeof g_upd_error,
+-                 "The new version's %s could not be put in place. Nothing was changed.",
+-                 in.names[moved]);
++                 "The new version's %s could not be put in place%s: another program may have "
++                 "been using it. Nothing was changed; try the update again.",
++                 in.names[moved], upd_move_why());
+         upd_undo();
+         return 0;
+     }
+@@ -1392,7 +1594,15 @@ static int upd_swap(void)
+         upd_undo();
+         return 0;
+     }
+-    upd_journal(NULL);
++    /* One try, no waiting: the new launcher waits for this one to let go
++     * of the update lock, and a journal still here is cleared by its
++     * start-up recovery, which finds nothing left to move. */
++    {
++        char path[LAUNCHER_PATH + 32];
++
++        snprintf(path, sizeof path, "%s/.update/swap.txt", g_release_dir);
++        remove(path);
++    }
+     lhost_close();
+     return 1;
+ }
+@@ -1411,9 +1621,8 @@ static int upd_journal(const char *phase)
+     snprintf(path, sizeof path, "%s/.update/swap.txt", g_release_dir);
+     snprintf(tmp, sizeof tmp, "%s/.update/swap.tmp", g_release_dir);
+     if (!phase) {
+-        remove(path);
+         remove(tmp);
+-        return 1;
++        return upd_remove(path);
+     }
+     /* Written whole beside it, then put in its place in one step: a crash
+      * leaves the journal before or after, never half of one. */
+@@ -1433,7 +1642,13 @@ static int upd_journal(const char *phase)
+     if (!ok)
+         return 0;
+ #ifdef _WIN32
+-    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
++    /* "in" gets one try: it is written mid-handoff, and a failure is
++     * undone under the "out" journal still on disk. */
++    if (!upd_rename(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
++                    strcmp(phase, "in") == 0 ? 0 : UPD_MOVE_WAIT_MS))
++        return 0;
++    snprintf(g_swap_phase, sizeof g_swap_phase, "%s", phase);
++    return 1;
+ #else
+     if (rename(tmp, path) != 0)
+         return 0;
+@@ -1448,15 +1663,19 @@ static int upd_journal(const char *phase)
+             close(fd);
+         }
+     }
++    snprintf(g_swap_phase, sizeof g_swap_phase, "%s", phase);
+     return 1;
+ #endif
+ }
+ 
++/* 0 only when `path` is surely not there: one that cannot be looked at
++ * counts as there, so recovery leaves it be or fails rather than taking
++ * what is in the way as nothing. */
+ static int upd_exists(const char *path)
+ {
+     struct stat st;
+ 
+-    return stat(path, &st) == 0;
++    return stat(path, &st) == 0 || (errno != ENOENT && errno != ENOTDIR);
+ }
+ 
+ /* Finish or undo the swap the journal describes. "in": the staged entries
+@@ -1471,13 +1690,29 @@ static int upd_recover_run(void)
+     static UpdMoves here, staged_m;
+     char journal[LAUNCHER_PATH + 32], old[LAUNCHER_PATH + 32], staged[LAUNCHER_PATH + 300];
+     char a[LAUNCHER_PATH + 300], b[LAUNCHER_PATH + 300];
+-    const char *names[UPD_MAX_ENTRIES];
++    const char *names[UPD_MAX_ENTRIES], *self = NULL;
+     char *line, *nl;
+     int i, k, count = 0, failed = 0, forward;
+ 
+     snprintf(journal, sizeof journal, "%s/.update/swap.txt", g_release_dir);
+-    if (!read_small_file(journal, text, sizeof text))
+-        return 1;
++    {
++        /* There but held by another program: as a move does, wait for it. */
++        uint64_t until = lhost_ticks() + UPD_MOVE_WAIT_MS;
++        unsigned pause = 20;
++
++        while (!read_small_file(journal, text, sizeof text)) {
++            if (!upd_exists(journal))
++                return 1;               /* none: nothing to do */
++            if (lhost_ticks() >= until)
++                return 0;               /* unreadable: not done */
++#ifdef _WIN32
++            Sleep(pause);
++#else
++            usleep(pause * 1000);
++#endif
++            pause = pause * 2 > 500 ? 500 : pause * 2;
++        }
++    }
+     forward = strncmp(text, "in\n", 3) == 0;
+     if (!forward && strncmp(text, "out\n", 4) != 0 && strncmp(text, "undo\n", 5) != 0)
+         return 0;
+@@ -1506,11 +1741,11 @@ static int upd_recover_run(void)
+         if (!upd_each(staged, upd_collect, &staged_m))
+             return 0;
+         for (i = 0; i < staged_m.count; i++) {
++            /* Still staged, so not moved in: whatever is already at its
++             * place (or cannot be looked at) is in the way. */
+             snprintf(b, sizeof b, "%s/%s", g_release_dir, staged_m.names[i]);
+-            if (upd_exists(b))
+-                continue;                   /* already in */
+             snprintf(a, sizeof a, "%s/%s", staged, staged_m.names[i]);
+-            if (!upd_move(a, b))
++            if (upd_exists(b) || !upd_move(a, b))
+                 failed = 1;
+         }
+     } else {
+@@ -1519,8 +1754,46 @@ static int upd_recover_run(void)
+         if (!upd_each(g_release_dir, upd_collect, &here))
+             return 0;
+         upd_mkdir(staged);
++        /* The launcher first, as a pair, so the player has one to start
++         * again while the other moves run: the new one back to staged and
++         * the old one in straight after. Then neither pass below sees it. */
++        self = upd_self_name();
++        {
++            char s2[LAUNCHER_PATH + 300];
++
++            if (self) {
++                snprintf(a, sizeof a, "%s/%s", old, self);
++                snprintf(b, sizeof b, "%s/%s", g_release_dir, self);
++                snprintf(s2, sizeof s2, "%s/%s", staged, self);
++                /* One try each: the new one stays (or goes back) in place
++                 * unless the old one can take its place at once. */
++                if (upd_exists(a)) {
++                    int had = upd_exists(b), aside = 0;
++
++                    if (had) {
++                        if (upd_exists(s2) || !upd_move_w(b, s2, 0))
++                            failed = 1;
++                        else
++                            aside = 1;
++                    }
++                    /* With no launcher in place already, waiting for the old
++                     * one to go in is the best there is: retried. */
++                    if (!failed && !upd_move_w(a, b, !had)) {
++                        failed = 1;
++                        if (aside)
++                            upd_move(s2, b);
++                    }
++                }
++                /* Neither one in: stop here, journal and files aside kept,
++                 * and upd_launcher_missing says what to do. */
++                if (!upd_exists(b))
++                    return 0;
++            }
++        }
+         for (i = 0; i < here.count; i++) {
+-            for (k = 0; k < count && strcmp(names[k], here.names[i]) != 0; k++)
++            if (self && upd_same_name(here.names[i], self))
++                continue;               /* done above */
++            for (k = 0; k < count && !upd_same_name(names[k], here.names[i]); k++)
+                 ;
+             snprintf(a, sizeof a, "%s/%s", old, here.names[i]);
+             /* Named and still in old/: the one here is new. Not named: new. */
+@@ -1532,6 +1805,8 @@ static int upd_recover_run(void)
+                 failed = 1;
+         }
+         for (k = 0; k < count; k++) {
++            if (self && upd_same_name(names[k], self))
++                continue;               /* done above */
+             snprintf(a, sizeof a, "%s/%s", old, names[k]);
+             snprintf(b, sizeof b, "%s/%s", g_release_dir, names[k]);
+             if (upd_exists(a) && (upd_exists(b) || !upd_move(a, b)))
+@@ -1540,8 +1815,9 @@ static int upd_recover_run(void)
+     }
+     if (failed)
+         return 0;
+-    remove(journal);
+-    return 1;
++    /* Left behind, it would stop the next update (the builder refuses
++     * while it is there); kept as a failure, the next start tries again. */
++    return upd_remove(journal);
+ }
+ 
+ /* At start, before anything of the release is read (release.json may be
+@@ -1613,9 +1889,11 @@ static void upd_recover(void)
+      * start, and nothing this run checks or fetches (either would clear
+      * .update first). */
+     g_upd_blocked = 1;
+-    snprintf(g_upd_error, sizeof g_upd_error,
+-             "An update that was cut short could not be put right (a file in %s may be in use). "
+-             "Close anything using that folder and start the launcher again.", g_release_dir);
++    if (!upd_launcher_missing(g_upd_error, sizeof g_upd_error))
++        snprintf(g_upd_error, sizeof g_upd_error,
++                 "An update that was cut short could not be put right (a file in %s may be "
++                 "in use). Close anything using that folder and start the launcher again.",
++                 g_release_dir);
+     /* The setup screen shows this one (a build can still go ahead). */
+     snprintf(g_rel_error, sizeof g_rel_error, "%s", g_upd_error);
+ }

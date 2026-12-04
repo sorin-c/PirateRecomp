@@ -1067,3 +1067,42 @@ Each one, with the reason it exists:
   through `LoadIconA`. This game sets both to `src/icon/pirates.ico` and
   `pirates_icon.h`, the launcher's icon from Sorin's flag. Sorin asked for
   the game window's icon to be his Jolly Roger (2026-12-04).
+
+- **0094-launcher-update-move-retry** (`src/launcher/launcher.c`).
+  The in-launcher update (0084) moves the release's folders aside and the
+  new version's in with single renames, straight after unpacking a few
+  thousand files. On Windows a folder cannot be renamed while any file in
+  it is open, whatever the sharing (`ERROR_ACCESS_DENIED`), and an
+  antivirus or the search indexer opens new files to look at them. So
+  v0.4.1 to v0.4.2 failed on Sorin's machine with "The new version's
+  toolchain could not be put in place" (the swap undid itself, as it
+  should) and went through when tried again. A move that fails with an
+  access-denied, sharing or lock error is now tried again, waiting 20 ms
+  doubling to 500 ms, until 15 s have passed (`UPD_MOVE_WAIT_MS`); the
+  undo, the start-up recovery and the journal's own replace go through the
+  same retry (the waits are on the window's thread, which dispatches
+  nothing meanwhile, so a long one can show "Not responding" until it
+  ends). Both swap messages now end with the
+  error number ("Windows error 5"). Two holes on the same path are closed:
+  a journal that exists but cannot be read is no longer taken as no
+  journal (nor is any path recovery cannot look at taken as missing), and
+  a folder listing that stops on an error other than the end
+  of the folder counts as unread. The journal's deletion is retried and
+  checked (left behind, it stops the next update), forward recovery
+  fails rather than skips when something already sits where a staged
+  entry goes, and the launcher executable now goes out last and the new
+  one in first (and, undoing, the old one back first, as a pair), so a
+  launcher is in place for the player to restart while the other moves
+  run or wait: the new launcher goes in straight after the old one goes
+  out, still under the "out" journal, and the launcher's own moves get one
+  try, never a wait, except putting a launcher back where there is none,
+  which is retried (undoing, the new one goes back in place if the old
+  one cannot take it). The "in" journal, written once the new launcher is
+  in, gets one try too, and a failed one is undone under the "out" one.
+  If neither launcher can be put in place, nothing else is moved, the
+  journal stays, and the message says to move the launcher back from
+  `.update/old` by hand. After a swap the outgoing launcher tries the
+  journal's deletion once and leaves; the new one's start-up recovery
+  clears it. Tested with a harness that includes launcher.c and drives
+  the swap and recovery on a fake release (held files, crashes mid-swap,
+  injected move failures). Sorin reported the failed update (2026-12-04).
