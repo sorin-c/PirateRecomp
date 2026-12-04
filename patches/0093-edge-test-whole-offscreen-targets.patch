@@ -1,5 +1,5 @@
 diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
-index 569d271..22b704a 100644
+index 569d271..e1db544 100644
 --- a/src/d3d/d3d8_device.c
 +++ b/src/d3d/d3d8_device.c
 @@ -748,9 +748,9 @@ static float g_3d_vzoom = 1.0f;
@@ -14,20 +14,31 @@ index 569d271..22b704a 100644
  
  /* The vertical zoom for the draw in hand, about cy_out in host pixels of
   * the scene, or FALSE: off, a screen-space draw, an offscreen target, or a
-@@ -2076,6 +2076,30 @@ static int up_vertices_are_quads(D3DPRIMITIVETYPE type, UINT count, const void *
+@@ -2076,6 +2076,42 @@ static int up_vertices_are_quads(D3DPRIMITIVETYPE type, UINT count, const void *
      return 1;
  }
  
++/* The offscreen target size the title named (xbox_D3D8SetEdgeTestTarget):
++ * its picture of the whole frame, which it draws over the screen later. */
++static UINT g_edge_target_w, g_edge_target_h;
++
++void xbox_D3D8SetEdgeTestTarget(UINT width, UINT height)
++{
++    g_edge_target_w = width;
++    g_edge_target_h = height;
++}
++
 +/* Whether the title's edge test and vertex edit see the draws to the bound
 + * target, and the target's width over the screen's: 1 on the screen; for
-+ * an offscreen target, only when the viewport is all of it -- a picture of
-+ * the whole frame the title draws over the screen later, stretched to fit,
-+ * as Pirates! does when it enters a town: the sea, its HUD included, is
-+ * drawn again into a 512x512 texture the town menu fades in over. Its HUD
-+ * was left at its 4:3 places there, and jumped in from the screen's edges
-+ * as the fade began. A move the title gives in its pixels (the screen's) is
-+ * the target's width over the screen's in the target's. 0 for a target
-+ * drawn in part, and before the screen's size is known. */
++ * an offscreen target, only one of the size the title named, with the
++ * viewport all of it -- a picture of the whole frame the title draws over
++ * the screen later, stretched to fit, as Pirates! does when it enters a
++ * town: the sea, its HUD included, is drawn again into a 512x512 texture
++ * the town menu fades in over. Its HUD was left at its 4:3 places there,
++ * and jumped in from the screen's edges as the fade began. A move the title
++ * gives in its pixels (the screen's) is the target's width over the
++ * screen's in the target's. 0 for any other target (a reflection, a shadow,
++ * one drawn in part), and before the screen's size is known. */
 +static float edge_target_scale(void)
 +{
 +    const D3DVIEWPORT8 *vp = &g_device_state.viewport;
@@ -36,7 +47,8 @@ index 569d271..22b704a 100644
 +    if (!g_cur_rt)
 +        return 1.0f;
 +    gw = d3d8_GetGuestWidth();
-+    if (!gw || !g_cur_rt->width || !g_cur_rt->height || vp->X || vp->Y ||
++    if (!gw || !g_edge_target_w || g_cur_rt->width != g_edge_target_w ||
++        g_cur_rt->height != g_edge_target_h || vp->X || vp->Y ||
 +        vp->Width != g_cur_rt->width || vp->Height != g_cur_rt->height)
 +        return 0.0f;
 +    return (float)g_cur_rt->width / (float)gw;
@@ -45,7 +57,7 @@ index 569d271..22b704a 100644
  const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
                               D3DPRIMITIVETYPE type, const void *indices, UINT index_size,
                               UINT index_count)
-@@ -2088,7 +2112,8 @@ const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
+@@ -2088,7 +2124,8 @@ const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
      if (g_vertex_edit_ahead && (vertices == g_vertex_edit_ahead_in ||
                                  vertices == g_vertex_edit_ahead_out))
          return g_vertex_edit_ahead_out;      /* decided already, once a draw */
@@ -55,7 +67,7 @@ index 569d271..22b704a 100644
          !up_vertices_are_quads(type, count, indices, index_size, index_count))
          return vertices;
      bytes = (size_t)stride * count;
-@@ -2620,7 +2645,7 @@ static void apply_host_viewport(void)
+@@ -2620,7 +2657,7 @@ static void apply_host_viewport(void)
          hv.width *= k;
      }
      if (g_edge_dx)
@@ -64,7 +76,7 @@ index 569d271..22b704a 100644
  
      /* Hor+ for a title that can widen its field of view but not change its
       * aspect: its wider picture is taller by the same amount, so each 3D
-@@ -3069,9 +3094,10 @@ void xbox_D3D8SetEdgeTest(XboxD3D8EdgeTest test)
+@@ -3069,9 +3106,10 @@ void xbox_D3D8SetEdgeTest(XboxD3D8EdgeTest test)
  
  static void edge_classify(const void *vertices, UINT stride, UINT count)
  {
@@ -77,7 +89,7 @@ index 569d271..22b704a 100644
          IDirect3DBaseTexture8 *t = d3d8_GetStageTexture(0);
          D3D8TextureInfo ti;
          UINT w = 0, h = 0, f = 0;
-@@ -3081,10 +3107,11 @@ static void edge_classify(const void *vertices, UINT stride, UINT count)
+@@ -3081,10 +3119,11 @@ static void edge_classify(const void *vertices, UINT stride, UINT count)
              h = ti.height;
              f = (UINT)ti.format;
          }
@@ -94,19 +106,18 @@ index 569d271..22b704a 100644
      if (dx != g_edge_dx) {
          g_edge_dx = dx;
 diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
-index c523aef..13cafa1 100644
+index c523aef..9dbb0ef 100644
 --- a/src/d3d/d3d8_xbox.h
 +++ b/src/d3d/d3d8_xbox.h
-@@ -1353,12 +1353,15 @@ enum {
+@@ -1353,23 +1353,32 @@ enum {
  void xbox_D3D8SetTwoDPlacement(int placement, uint32_t tag);
  
  /* Edge pinning, for a title with a 16:9 mode of its own whose HUD keeps its
 - * 4:3 positions: in widescreen, on the screen, the title's test is asked
 - * about every draw (the vertex shader handle -- an FVF for fixed function --,
-+ * 4:3 positions: in widescreen, on the screen (or an offscreen target drawn
-+ * whole: the viewport all of it, a picture of the frame the title shows
-+ * later, stretched over the screen), the title's test is asked about every
-+ * draw (the vertex shader handle -- an FVF for fixed function --,
++ * 4:3 positions: in widescreen, on the screen (or an offscreen target of the
++ * size named by xbox_D3D8SetEdgeTestTarget, drawn whole: the viewport all
++ * of it), the title's test is asked about every draw (the vertex shader handle -- an FVF for fixed function --,
   * stage 0's texture size and format, 0 without one, the vertices and the
   * world, view and projection matrices, 16 floats each in D3D row order) and
   * answers how far to move it sideways, in the title's pixels (negative to
@@ -116,13 +127,22 @@ index c523aef..13cafa1 100644
  typedef int (*XboxD3D8EdgeTest)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex_format,
                                  const void *vertices, UINT stride, UINT count,
                                  const float *world, const float *view, const float *projection);
-@@ -1369,7 +1372,8 @@ void xbox_D3D8SetEdgeTest(XboxD3D8EdgeTest test);
+ void xbox_D3D8SetEdgeTest(XboxD3D8EdgeTest test);
+ 
++/* An offscreen target size whose whole-target passes the edge test and the
++ * vertex edit also see: the title's picture of the whole frame, which it
++ * draws over the screen later, stretched to fit (Pirates!' 512x512 snapshot
++ * of the sea that a town fades in over). 0, 0 (the default) for none. */
++void xbox_D3D8SetEdgeTestTarget(UINT width, UINT height);
++
+ /* Vertex editing, for a title with a 16:9 mode of its own whose 2D keeps
+  * its 4:3 shapes (an anamorphic 720x480 buffer: a round icon square in the
   * buffer, so wide on the 16:9 screen) where a viewport cannot put a piece
   * right, because the piece is one quad among others in a draw (Pirates!
   * draws its button icons as letters of its font, inside the text). In
 - * widescreen, on the screen, before a DrawPrimitiveUP or
-+ * widescreen, on the screen or an offscreen target drawn whole (as the edge
-+ * test), before a DrawPrimitiveUP or
++ * widescreen, on the screen or the offscreen target the edge test also sees
++ * (xbox_D3D8SetEdgeTestTarget), before a DrawPrimitiveUP or
   * DrawIndexedPrimitiveUP whose vertices come four to a quad (a quad list, one
   * quad as a strip or fan, or indexed triangles each pair of which uses one
   * aligned run of four) is uploaded, the title's edit is given the draw as

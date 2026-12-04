@@ -326,6 +326,12 @@ typedef int (*pirates_edge_test_t)(uint32_t handle, unsigned w, unsigned h, unsi
                                    const void *vertices, unsigned stride, unsigned count,
                                    const float *world, const float *view, const float *proj);
 extern void xbox_D3D8SetEdgeTest(pirates_edge_test_t test);
+/* Entering a town, the sea and its HUD are drawn again into a 512x512
+ * texture that the town menu fades in over, stretched to the screen: the
+ * edge test (and the round icons) see that pass too (toolkit patch 0093),
+ * or the HUD jumped in to its 4:3 places as the fade began. */
+#define PIRATES_TOWN_FADE_SIZE 512u
+extern void xbox_D3D8SetEdgeTestTarget(unsigned width, unsigned height);
 
 static void pirates_mat_mul(float *o, const float *a, const float *b)
 {
@@ -702,6 +708,7 @@ static void pirates_front_end(int on)
     if (g_pirates_front != on) {
         g_pirates_front = on;
         xbox_D3D8SetEdgeTest(pirates_hud_edge);
+        xbox_D3D8SetEdgeTestTarget(PIRATES_TOWN_FADE_SIZE, PIRATES_TOWN_FADE_SIZE);
         xbox_D3D8SetVertexEdit(pirates_round_icons_on() ? pirates_round_icons : NULL);
         recomp_bindings_set_bumper_test(pirates_bumpers_black_white);
         xbox_D3D8SetWideFrames(on ? 0 : 1);

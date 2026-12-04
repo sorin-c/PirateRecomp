@@ -1054,14 +1054,18 @@ Each one, with the reason it exists:
 
 - **0093-edge-test-whole-offscreen-targets** (`src/d3d/d3d8_device.c`,
   `src/d3d/d3d8_xbox.h`). The edge test (`xbox_D3D8SetEdgeTest`) and the
-  vertex edit (0090) now also see draws to an offscreen target drawn whole
-  (the viewport all of it), not only the screen; the title's move, given in
+  vertex edit (0090) now also see draws to an offscreen target of the size
+  the title names with `xbox_D3D8SetEdgeTestTarget(w, h)` (none by default;
+  Pirates names 512x512), when it is drawn whole (the viewport all of it);
+  the title's move, given in
   the screen's pixels, is scaled by the target's width over the screen's
   (`g_edge_dx` is a float, in the bound target's pixels). Entering a town,
   Pirates! draws the sea once more, its HUD included, into a 512x512
   texture that the town menu fades in over. That pass skipped the edge
   test, so the crew and food rings and the compass sat at their 4:3 places
   in it and jumped in from the screen's edges as the fade began (and the
-  icons lost their round shape). A target drawn in part (a shadow, a
-  reflection piece) is still left alone. Sorin reported the icons moving
+  icons lost their round shape). Other targets (a reflection, a shadow, one
+  drawn in part) are still left alone. Frame replay never re-ran the edge
+  test (on the screen either), so a replayed capture still shows the HUD
+  at its 4:3 places. Sorin reported the icons moving
   when entering a town (2026-12-04).
