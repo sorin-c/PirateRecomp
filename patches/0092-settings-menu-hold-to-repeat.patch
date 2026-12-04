@@ -1,5 +1,5 @@
 diff --git a/src/hle/hle_settings_menu.c b/src/hle/hle_settings_menu.c
-index ea2d177..0e8785f 100644
+index 0695f9a..86813d4 100644
 --- a/src/hle/hle_settings_menu.c
 +++ b/src/hle/hle_settings_menu.c
 @@ -22,7 +22,9 @@
@@ -13,13 +13,35 @@ index ea2d177..0e8785f 100644
   * (hle_d3d8.c). While it is open every port reads as untouched, so nothing
   * reaches the game, and the Start+Back that opened or closed it is held back
   * from the game until both are released.
-@@ -829,9 +831,48 @@ void hle_settings_menu_default(void)
+@@ -252,6 +254,12 @@ static int  g_button = -1;               /* the footer button with the focus, or
+ static unsigned g_serial;
+ static int  g_save_failed;               /* the last change missed the settings file */
+ static int  g_swallow;                   /* Start+Back still down after a toggle */
++/* Up or down held: the first step comes with the press, the next after
++ * REPEAT_DELAY_MS, then one every REPEAT_EVERY_MS while it stays down. */
++#define REPEAT_DELAY_MS 400
++#define REPEAT_EVERY_MS 80
++static int  g_rep_dir;                   /* the direction held, -1 up, 1 down, 0 none */
++static long long g_rep_next;             /* when it steps again */
+ static unsigned g_prev_buttons;
+ static int  g_prev_a, g_prev_b, g_prev_y, g_prev_lb, g_prev_rb;
+ static int  g_shown[ITEM_COUNT];         /* the item is in the menu */
+@@ -563,6 +571,7 @@ static void toggle(void)
+ {
+     build_list();
+     open_set(!open_get());
++    g_rep_dir = 0;                       /* a hold never carries into the next opening */
+     if (open_get()) {
+         build_rows();
+         if (!is_setting(g_sel))
+@@ -829,9 +838,55 @@ void hle_settings_menu_default(void)
      menu_unlock();
  }
  
 -static long now_ms(void)
 +/* Milliseconds from a clock that only goes forward, in wall time (clock()
-+ * is processor time off Windows, which a waiting thread does not spend). */
++ * is processor time off Windows, which a waiting thread does not spend).
++ * -1 when the clock cannot be read: nothing timed happens then. */
 +static long long now_ms(void)
  {
 -    return (long)((double)clock() * 1000.0 / CLOCKS_PER_SEC);
@@ -28,43 +50,49 @@ index ea2d177..0e8785f 100644
 +#else
 +    struct timespec ts;
 +
-+    clock_gettime(CLOCK_MONOTONIC, &ts);
++    if (clock_gettime(CLOCK_MONOTONIC, &ts) != 0)
++        return -1;
 +    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 +#endif
 +}
 +
-+/* Up or down held: the first step comes with the press, the next after
-+ * REPEAT_DELAY_MS, then one every REPEAT_EVERY_MS while it stays down. */
-+#define REPEAT_DELAY_MS 400
-+#define REPEAT_EVERY_MS 80
-+static int g_rep_dir;                    /* the direction held, -1 up, 1 down, 0 none */
-+static long long g_rep_next;             /* when it steps again */
 +
-+/* dy: the step a press gave this sample (0 for none); held: whether the
-+ * direction of the last step is still held. Returns the step to take. */
++/* dy: the step a press gave this sample (0 for none); held_up, held_down:
++ * whether each direction is down now (D-pad, arrows or stick). Returns the
++ * step to take. When the direction repeating is let go while the other is
++ * still held, the other takes over, after a fresh delay. */
 +static int repeat_step(int dy, int held_up, int held_down)
 +{
 +    long long now = now_ms();
 +
++    if (now < 0) {                       /* no clock: steps on presses only */
++        g_rep_dir = 0;
++        return dy;
++    }
 +    if (dy) {
 +        g_rep_dir = dy;
 +        g_rep_next = now + REPEAT_DELAY_MS;
 +        return dy;
 +    }
-+    if (!g_rep_dir || !(g_rep_dir < 0 ? held_up : held_down)) {
-+        g_rep_dir = 0;
++    if (!(g_rep_dir < 0 ? held_up : g_rep_dir > 0 ? held_down : 0)) {
++        int other = g_rep_dir < 0 ? held_down : g_rep_dir > 0 ? held_up : 0;
++
++        if (other) {
++            g_rep_dir = -g_rep_dir;
++            g_rep_next = now + REPEAT_DELAY_MS;
++        } else {
++            g_rep_dir = 0;
++        }
 +        return 0;
 +    }
 +    if (now < g_rep_next)
 +        return 0;
-+    g_rep_next += REPEAT_EVERY_MS;
-+    if (g_rep_next <= now)               /* samples came late: no burst to catch up */
-+        g_rep_next = now + REPEAT_EVERY_MS;
++    g_rep_next = now + REPEAT_EVERY_MS;  /* from now: a late sample never brings two steps close */
 +    return g_rep_dir;
  }
  
  void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
-@@ -840,7 +881,7 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+@@ -840,7 +895,7 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
       * pressed alone, so that pressing them together (never quite at once)
       * does not first pause the game with the one that landed first. */
      static unsigned held_bits;
@@ -73,7 +101,7 @@ index ea2d177..0e8785f 100644
      int q;
  
      if (!g)
-@@ -871,6 +912,7 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+@@ -871,6 +926,7 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
  
              if (!dy && stick_y != prev_sy) dy = stick_y;
              if (!dx && stick_x != prev_sx) dx = stick_x;
@@ -81,12 +109,33 @@ index ea2d177..0e8785f 100644
              if (lb && !g_prev_lb) tab_step(-1);
              if (rb && !g_prev_rb) tab_step(1);
              if (y && !g_prev_y && open_get()) reset_default();
-@@ -881,6 +923,8 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
-             held_bits = pressed & combo;
+@@ -878,9 +934,11 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+             if (back)
+                 g_swallow = 1;           /* Back (or Start) still down: not the game's */
+         } else if (!open_get() && !g_swallow && (pressed & combo)) {
+-            held_bits = pressed & combo;
              held_since = now_ms();
++            held_bits = held_since < 0 ? 0 : pressed & combo;  /* no clock: no wait */
          }
 +        if (!open_get() || g_swallow)
 +            g_rep_dir = 0;               /* a hold never carries into the next opening */
          if (g_swallow && !(b & combo))
              g_swallow = 0;
          if (held_bits) {
+@@ -889,10 +947,13 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+                  * this sample, and the release with the next. */
+                 g->buttons |= (uint16_t)held_bits;
+                 held_bits = 0;
+-            } else if (now_ms() - held_since > 150) {
+-                held_bits = 0;           /* held long enough: the game's from now on */
+             } else {
+-                g->buttons &= (uint16_t)~held_bits;
++                long long now = now_ms();
++
++                if (now < 0 || now - held_since > 150)
++                    held_bits = 0;       /* held long enough (or no clock): the game's from now on */
++                else
++                    g->buttons &= (uint16_t)~held_bits;
+             }
+         }
+         g_prev_buttons = b;
