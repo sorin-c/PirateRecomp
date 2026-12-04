@@ -1132,13 +1132,18 @@ Each one, with the reason it exists:
   XInput and SDL with background events on, so a game behind another
   window was still played by the keys and the pad being used elsewhere.
   The window now gives the bindings a focus test
-  (`recomp_bindings_set_focus_test`; on Windows `GetForegroundWindow`,
-  asked at most every 10 ms, elsewhere `host_window_has_focus`). While it
+  (`recomp_bindings_set_focus_test`; on Windows a flag the window's thread
+  sets from `WM_ACTIVATE`, elsewhere `host_window_has_focus`). While it
   says no, `recomp_bindings_sample` returns a neutral pad on a port that
-  has a device (still connected), and mouse look's motion is dropped. The
-  F2 menu's pointer ignores the mouse passing over the window and its
-  wheel while another window is in front; a click brings the window to
-  the front first, so it still counts. The overlay and menu keys (F2, F8,
+  has a device (still connected), and mouse look's motion and smoothing
+  are dropped. The F2 menu's pointer ignores the mouse passing over the
+  window, its wheel and a press while another window is in front, and a
+  press there does not take the pointer for mouse look
+  (`recomp_bindings_input_in_front`); a click on a window that can take
+  the focus brings it to the front first, so it still counts, and a
+  release always arrives. The title lists `background_input` among its
+  settings (Pirates: `src/settings_title.h`) so a launcher save keeps it.
+  The overlay and menu keys (F2, F8,
   F11, F12) were already read only in front. A script's input
   (`RECOMP_INPUT_LIVE`, `RECOMP_INPUT_SEQ`, `RECOMP_FAKE_INPUT`) is added
   after the sample and still arrives, and a headless run never read the
