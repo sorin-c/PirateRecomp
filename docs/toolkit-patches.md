@@ -1141,7 +1141,12 @@ Each one, with the reason it exists:
   press there does not take the pointer for mouse look
   (`recomp_bindings_input_in_front`); a click on a window that can take
   the focus brings it to the front first, so it still counts, and a
-  release always arrives. The title lists `background_input` among its
+  release always arrives. The window going behind another also drops a
+  lone Start or Back the F2 menu was holding back
+  (`hle_settings_menu_cancel_tap`), mouse look forgets its smoothing
+  whenever the window lets the mouse go, and with `pad_follow_input` a pad
+  used for another program does not become controller 1. The title lists
+  `background_input` among its
   settings (Pirates: `src/settings_title.h`) so a launcher save keeps it.
   The overlay and menu keys (F2, F8,
   F11, F12) were already read only in front. A script's input
