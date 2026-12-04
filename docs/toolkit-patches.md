@@ -1077,8 +1077,9 @@ Each one, with the reason it exists:
   entry goes, and the launcher executable now goes out last and the new
   one in first (and, undoing, the old one back first, as a pair), so a
   launcher is in place for the player to restart while the other moves
-  run or wait; the launcher's own moves and the "in" journal (written
-  while it is out) get one try, never a wait, and a failed "in" journal
-  is undone under the "out" one. After a swap the outgoing launcher tries the journal's
+  run or wait: the new launcher goes in straight after the old one goes
+  out, still under the "out" journal, and the launcher's own moves get one
+  try, never a wait (undoing, the new one goes back in place if the old
+  one cannot take it). A failed "in" journal is undone under the "out" one. After a swap the outgoing launcher tries the journal's
   deletion once and leaves; the new one's start-up recovery clears it. Sorin reported the failed update
   (2026-12-04).
