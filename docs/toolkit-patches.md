@@ -1137,7 +1137,7 @@ Each one, with the reason it exists:
   The window now gives the bindings a focus test
   (`recomp_bindings_set_focus_test`). On Windows it needs both the flag the
   window's thread sets from `WM_ACTIVATE` and `GetForegroundWindow` naming
-  the window (asked at most every 5 ms), so another program taking the
+  the window (asked at most every 5 ms, timed on the performance counter), so another program taking the
   front counts at once even when the window's thread is busy; elsewhere it
   is `host_window_has_focus`. While it says no, `recomp_bindings_sample`
   returns 2 and a neutral pad on a port that has a device (still
@@ -1154,8 +1154,10 @@ Each one, with the reason it exists:
   always arrives. On SDL hosts a press without the keyboard focus (X11 can
   send one) is dropped the same way. After a focus loss `input_host.c`
   drops a lone Start or Back of the person's that the F2 menu was holding
-  back (`hle_settings_menu_cancel_tap`); a button a script is pressing in
-  that sample is kept. With `pad_follow_input` a pad used for another
+  back (`hle_settings_menu_cancel_tap`), keeps one still held away from the
+  game until it is let go, and does not trust a read that a loss came in
+  the middle of; a button a script is pressing in that sample is kept. With
+  `background_input` a loss is not counted, so nothing is dropped. With `pad_follow_input` a pad used for another
   program does not become controller 1. The title lists `background_input`
   among its settings (Pirates: `src/settings_title.h`) so a launcher save
   keeps it. The overlay and menu keys (F2, F8, F11, F12) were already read
