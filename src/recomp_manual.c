@@ -571,6 +571,21 @@ static int pirates_panel_piece(unsigned w, unsigned h, unsigned fmt,
 {
     unsigned i;
 
+    /* The gold frame of the saving and NOW LOADING screens and the pause
+     * menu's Load/Save tab is a 64x64 sheet of nine 16-texel pieces (texels
+     * 1 to 49 either way: corners, edges, middle), a piece a draw. Narrowed,
+     * each corner pulled in from its edges: a gap of the picture behind in
+     * the top and bottom edges, the side edges a step out. Only a quad of
+     * exactly one of those cells; other 64x64 sheets (the tutorials'
+     * famePointsFrame icons) are squeezed as before. */
+    if (w == 64u && h == 64u && fmt == 0x0Eu) {
+        float c0 = u0 * 64.0f - 1.0f, r0 = v0 * 64.0f - 1.0f;
+        float cu = floorf(c0 / 16.0f + 0.5f), rv = floorf(r0 / 16.0f + 0.5f);
+        return cu >= 0.0f && cu <= 2.0f && rv >= 0.0f && rv <= 2.0f &&
+               fabsf(c0 - cu * 16.0f) <= 0.5f && fabsf(r0 - rv * 16.0f) <= 0.5f &&
+               fabsf((u1 - u0) * 64.0f - 16.0f) <= 0.5f &&
+               fabsf((v1 - v0) * 64.0f - 16.0f) <= 0.5f;
+    }
     if (w != 1024u || h != 256u || fmt != 0x0Eu)
         return 0;
     u0 *= 1024.0f; u1 *= 1024.0f; v0 *= 256.0f; v1 *= 256.0f;
