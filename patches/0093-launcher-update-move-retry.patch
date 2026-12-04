@@ -1,8 +1,24 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 8f31b03..8149b59 100644
+index 8f31b03..83cb3a1 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
-@@ -1209,13 +1209,56 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
+@@ -1191,8 +1191,13 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
+             return 0;
+         }
+     } while (FindNextFileA(h, &fd));
+-    FindClose(h);
+-    return 1;
++    /* Only the end of the listing ends it: any other error leaves it part read. */
++    {
++        DWORD err = GetLastError();
++
++        FindClose(h);
++        return err == ERROR_NO_MORE_FILES;
++    }
+ #else
+     DIR *d = opendir(dir);
+     struct dirent *e;
+@@ -1209,15 +1214,73 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
  #endif
  }
  
@@ -19,33 +35,49 @@ index 8f31b03..8149b59 100644
 + * waiting longer each time, for up to UPD_MOVE_WAIT_MS. */
 +#define UPD_MOVE_WAIT_MS 15000
 +
++#ifdef _WIN32
++/* MoveFileEx with `flags`, tried again as above. The waits happen on the
++ * window's thread, so each one looks at its message queue (without taking
++ * anything from it): Windows marks a window "Not responding" only when its
++ * thread has not done so for five seconds. */
++static int upd_rename(const char *from, const char *to, DWORD flags)
++{
++    ULONGLONG deadline = GetTickCount64() + UPD_MOVE_WAIT_MS, now;
++    DWORD pause = 20, err;
++    MSG msg;
++
++    for (;;) {
++        if (MoveFileExA(from, to, flags))
++            return 1;
++        err = GetLastError();
++        g_upd_move_err = err;
++        now = GetTickCount64();
++        if ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION &&
++             err != ERROR_LOCK_VIOLATION) || now >= deadline)
++            return 0;
++        if (pause > deadline - now)
++            pause = (DWORD)(deadline - now);
++        Sleep(pause);
++        PeekMessageA(&msg, NULL, 0, 0, PM_NOREMOVE);
++        pause = pause * 2 > 500 ? 500 : pause * 2;
++    }
++}
++#endif
++
  static int upd_move(const char *from, const char *to)
  {
  #ifdef _WIN32
 -    return MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH) != 0;
-+    DWORD waited = 0, pause = 20, err;
-+
-+    for (;;) {
-+        if (MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH))
-+            return 1;
-+        err = GetLastError();
-+        g_upd_move_err = err;
-+        if ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION &&
-+             err != ERROR_LOCK_VIOLATION) || waited >= UPD_MOVE_WAIT_MS)
-+            return 0;
-+        Sleep(pause);
-+        waited += pause;
-+        if (pause < 500)
-+            pause *= 2;
-+    }
-+#else
++    return upd_rename(from, to, MOVEFILE_WRITE_THROUGH);
+ #else
+-    return rename(from, to) == 0;
 +    if (rename(from, to) == 0)
 +        return 1;
 +    g_upd_move_err = (unsigned long)errno;
 +    return 0;
-+#endif
-+}
-+
+ #endif
+ }
+ 
 +/* " (Windows error 5)" for a message about a move that failed. */
 +static const char *upd_move_why(void)
 +{
@@ -53,15 +85,16 @@ index 8f31b03..8149b59 100644
 +
 +#ifdef _WIN32
 +    snprintf(why, sizeof why, " (Windows error %lu)", g_upd_move_err);
- #else
--    return rename(from, to) == 0;
++#else
 +    snprintf(why, sizeof why, " (%s)", strerror((int)g_upd_move_err));
- #endif
++#endif
 +    return why;
- }
- 
++}
++
  static int upd_mkdir(const char *path)
-@@ -1359,8 +1402,9 @@ static int upd_swap(void)
+ {
+ #ifdef _WIN32
+@@ -1359,8 +1422,9 @@ static int upd_swap(void)
      moved = upd_move_all(&out, out.count, 0);
      if (moved < out.count) {
          snprintf(g_upd_error, sizeof g_upd_error,
@@ -73,7 +106,7 @@ index 8f31b03..8149b59 100644
          upd_undo();
          return 0;
      }
-@@ -1378,8 +1422,9 @@ static int upd_swap(void)
+@@ -1378,8 +1442,9 @@ static int upd_swap(void)
      moved = upd_move_all(&in, in.count, 0);
      if (moved < in.count) {
          snprintf(g_upd_error, sizeof g_upd_error,
@@ -85,3 +118,21 @@ index 8f31b03..8149b59 100644
          upd_undo();
          return 0;
      }
+@@ -1433,7 +1498,7 @@ static int upd_journal(const char *phase)
+     if (!ok)
+         return 0;
+ #ifdef _WIN32
+-    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
++    return upd_rename(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH);
+ #else
+     if (rename(tmp, path) != 0)
+         return 0;
+@@ -1477,7 +1542,7 @@ static int upd_recover_run(void)
+ 
+     snprintf(journal, sizeof journal, "%s/.update/swap.txt", g_release_dir);
+     if (!read_small_file(journal, text, sizeof text))
+-        return 1;
++        return !upd_exists(journal);    /* none: nothing to do; unreadable: not done */
+     forward = strncmp(text, "in\n", 3) == 0;
+     if (!forward && strncmp(text, "out\n", 4) != 0 && strncmp(text, "undo\n", 5) != 0)
+         return 0;
