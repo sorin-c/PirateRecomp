@@ -1071,5 +1071,10 @@ Each one, with the reason it exists:
   a journal that exists but cannot be read is no longer taken as no
   journal (nor is any path recovery cannot look at taken as missing), and
   a folder listing that stops on an error other than the end
-  of the folder counts as unread. Sorin reported the failed update
+  of the folder counts as unread. The journal's deletion is retried and
+  checked (left behind, it stops the next update), forward recovery
+  fails rather than skips when something already sits where a staged
+  entry goes, and the launcher executable now goes out last and the new
+  one in first, so a launcher is in place for the player to restart
+  while the other moves run or wait. Sorin reported the failed update
   (2026-12-04).
