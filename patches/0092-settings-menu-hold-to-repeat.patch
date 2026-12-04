@@ -1,0 +1,92 @@
+diff --git a/src/hle/hle_settings_menu.c b/src/hle/hle_settings_menu.c
+index ea2d177..0e8785f 100644
+--- a/src/hle/hle_settings_menu.c
++++ b/src/hle/hle_settings_menu.c
+@@ -22,7 +22,9 @@
+  * a pad and the keyboard's default bindings both drive it: D-pad, stick or
+  * arrows choose, left/right change, A changes too, Y puts the default back,
+  * LB/RB (the triggers, or Black/White) switch tabs, B, Back, F2 or Esc
+- * close. The window adds Tab and PageUp/PageDown for tabs and the mouse
++ * close. Up or down held repeats, as menus do: one step at once, then after
++ * a short wait (REPEAT_DELAY_MS) a step every REPEAT_EVERY_MS until it is let
++ * go. The window adds Tab and PageUp/PageDown for tabs and the mouse
+  * (hle_d3d8.c). While it is open every port reads as untouched, so nothing
+  * reaches the game, and the Start+Back that opened or closed it is held back
+  * from the game until both are released.
+@@ -829,9 +831,48 @@ void hle_settings_menu_default(void)
+     menu_unlock();
+ }
+ 
+-static long now_ms(void)
++/* Milliseconds from a clock that only goes forward, in wall time (clock()
++ * is processor time off Windows, which a waiting thread does not spend). */
++static long long now_ms(void)
+ {
+-    return (long)((double)clock() * 1000.0 / CLOCKS_PER_SEC);
++#if defined(_WIN32)
++    return (long long)GetTickCount64();
++#else
++    struct timespec ts;
++
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
++#endif
++}
++
++/* Up or down held: the first step comes with the press, the next after
++ * REPEAT_DELAY_MS, then one every REPEAT_EVERY_MS while it stays down. */
++#define REPEAT_DELAY_MS 400
++#define REPEAT_EVERY_MS 80
++static int g_rep_dir;                    /* the direction held, -1 up, 1 down, 0 none */
++static long long g_rep_next;             /* when it steps again */
++
++/* dy: the step a press gave this sample (0 for none); held: whether the
++ * direction of the last step is still held. Returns the step to take. */
++static int repeat_step(int dy, int held_up, int held_down)
++{
++    long long now = now_ms();
++
++    if (dy) {
++        g_rep_dir = dy;
++        g_rep_next = now + REPEAT_DELAY_MS;
++        return dy;
++    }
++    if (!g_rep_dir || !(g_rep_dir < 0 ? held_up : held_down)) {
++        g_rep_dir = 0;
++        return 0;
++    }
++    if (now < g_rep_next)
++        return 0;
++    g_rep_next += REPEAT_EVERY_MS;
++    if (g_rep_next <= now)               /* samples came late: no burst to catch up */
++        g_rep_next = now + REPEAT_EVERY_MS;
++    return g_rep_dir;
+ }
+ 
+ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+@@ -840,7 +881,7 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+      * pressed alone, so that pressing them together (never quite at once)
+      * does not first pause the game with the one that landed first. */
+     static unsigned held_bits;
+-    static long held_since;
++    static long long held_since;
+     int q;
+ 
+     if (!g)
+@@ -871,6 +912,7 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+ 
+             if (!dy && stick_y != prev_sy) dy = stick_y;
+             if (!dx && stick_x != prev_sx) dx = stick_x;
++            dy = repeat_step(dy, (b & PAD_UP) || stick_y < 0, (b & PAD_DOWN) || stick_y > 0);
+             if (lb && !g_prev_lb) tab_step(-1);
+             if (rb && !g_prev_rb) tab_step(1);
+             if (y && !g_prev_y && open_get()) reset_default();
+@@ -881,6 +923,8 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+             held_bits = pressed & combo;
+             held_since = now_ms();
+         }
++        if (!open_get() || g_swallow)
++            g_rep_dir = 0;               /* a hold never carries into the next opening */
+         if (g_swallow && !(b & combo))
+             g_swallow = 0;
+         if (held_bits) {

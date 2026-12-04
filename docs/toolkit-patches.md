@@ -1036,3 +1036,15 @@ Each one, with the reason it exists:
   `RECOMP_AUDIO_CENTRE_FOLD=1` brings back the old fold; it is read once
   when the output starts. Sorin asked for the
   stereo mix fix (2026-12-03).
+
+- **0092-settings-menu-hold-to-repeat** (`src/hle/hle_settings_menu.c`).
+  Holding up or down in the F2 menu (D-pad, left stick, or the arrow keys
+  through the keyboard's default bindings) repeats, as menus do: one step
+  on the press, then after 400 ms (`REPEAT_DELAY_MS`) a step every 80 ms
+  (`REPEAT_EVERY_MS`) until it is let go. A late input sample takes one
+  step, not a burst, and a hold never carries over from one opening of the
+  menu to the next. The menu's own clock (`now_ms`, also the Start/Back
+  hold-back) is now a monotonic wall clock (`GetTickCount64`,
+  `CLOCK_MONOTONIC`) instead of `clock()`, which off Windows counts
+  processor time. Left and right still step once per press, since most
+  rows wrap. Sorin asked for held up/down to repeat (2026-12-04).
