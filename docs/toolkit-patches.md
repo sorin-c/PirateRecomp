@@ -1079,7 +1079,14 @@ Each one, with the reason it exists:
   launcher is in place for the player to restart while the other moves
   run or wait: the new launcher goes in straight after the old one goes
   out, still under the "out" journal, and the launcher's own moves get one
-  try, never a wait (undoing, the new one goes back in place if the old
-  one cannot take it). A failed "in" journal is undone under the "out" one. After a swap the outgoing launcher tries the journal's
-  deletion once and leaves; the new one's start-up recovery clears it. Sorin reported the failed update
-  (2026-12-04).
+  try, never a wait, except putting a launcher back where there is none,
+  which is retried (undoing, the new one goes back in place if the old
+  one cannot take it). The "in" journal, written once the new launcher is
+  in, gets one try too, and a failed one is undone under the "out" one.
+  If neither launcher can be put in place, nothing else is moved, the
+  journal stays, and the message says to move the launcher back from
+  `.update/old` by hand. After a swap the outgoing launcher tries the
+  journal's deletion once and leaves; the new one's start-up recovery
+  clears it. Tested with a harness that includes launcher.c and drives
+  the swap and recovery on a fake release (held files, crashes mid-swap,
+  injected move failures). Sorin reported the failed update (2026-12-04).

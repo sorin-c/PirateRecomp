@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 8f31b03..423ff97 100644
+index 8f31b03..d9e509e 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -1191,8 +1191,13 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
@@ -372,12 +372,13 @@ index 8f31b03..423ff97 100644
      }
      /* Written whole beside it, then put in its place in one step: a crash
       * leaves the journal before or after, never half of one. */
-@@ -1433,7 +1642,12 @@ static int upd_journal(const char *phase)
+@@ -1433,7 +1642,13 @@ static int upd_journal(const char *phase)
      if (!ok)
          return 0;
  #ifdef _WIN32
 -    return MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH) != 0;
-+    /* "in" is written with no launcher in the release: one try. */
++    /* "in" gets one try: it is written mid-handoff, and a failure is
++     * undone under the "out" journal still on disk. */
 +    if (!upd_rename(tmp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
 +                    strcmp(phase, "in") == 0 ? 0 : UPD_MOVE_WAIT_MS))
 +        return 0;
@@ -386,7 +387,7 @@ index 8f31b03..423ff97 100644
  #else
      if (rename(tmp, path) != 0)
          return 0;
-@@ -1448,15 +1662,19 @@ static int upd_journal(const char *phase)
+@@ -1448,15 +1663,19 @@ static int upd_journal(const char *phase)
              close(fd);
          }
      }
@@ -407,7 +408,7 @@ index 8f31b03..423ff97 100644
  }
  
  /* Finish or undo the swap the journal describes. "in": the staged entries
-@@ -1471,13 +1689,29 @@ static int upd_recover_run(void)
+@@ -1471,13 +1690,29 @@ static int upd_recover_run(void)
      static UpdMoves here, staged_m;
      char journal[LAUNCHER_PATH + 32], old[LAUNCHER_PATH + 32], staged[LAUNCHER_PATH + 300];
      char a[LAUNCHER_PATH + 300], b[LAUNCHER_PATH + 300];
@@ -440,7 +441,7 @@ index 8f31b03..423ff97 100644
      forward = strncmp(text, "in\n", 3) == 0;
      if (!forward && strncmp(text, "out\n", 4) != 0 && strncmp(text, "undo\n", 5) != 0)
          return 0;
-@@ -1506,11 +1740,11 @@ static int upd_recover_run(void)
+@@ -1506,11 +1741,11 @@ static int upd_recover_run(void)
          if (!upd_each(staged, upd_collect, &staged_m))
              return 0;
          for (i = 0; i < staged_m.count; i++) {
@@ -455,7 +456,7 @@ index 8f31b03..423ff97 100644
                  failed = 1;
          }
      } else {
-@@ -1519,8 +1753,46 @@ static int upd_recover_run(void)
+@@ -1519,8 +1754,46 @@ static int upd_recover_run(void)
          if (!upd_each(g_release_dir, upd_collect, &here))
              return 0;
          upd_mkdir(staged);
@@ -503,7 +504,7 @@ index 8f31b03..423ff97 100644
                  ;
              snprintf(a, sizeof a, "%s/%s", old, here.names[i]);
              /* Named and still in old/: the one here is new. Not named: new. */
-@@ -1532,6 +1804,8 @@ static int upd_recover_run(void)
+@@ -1532,6 +1805,8 @@ static int upd_recover_run(void)
                  failed = 1;
          }
          for (k = 0; k < count; k++) {
@@ -512,7 +513,7 @@ index 8f31b03..423ff97 100644
              snprintf(a, sizeof a, "%s/%s", old, names[k]);
              snprintf(b, sizeof b, "%s/%s", g_release_dir, names[k]);
              if (upd_exists(a) && (upd_exists(b) || !upd_move(a, b)))
-@@ -1540,8 +1814,9 @@ static int upd_recover_run(void)
+@@ -1540,8 +1815,9 @@ static int upd_recover_run(void)
      }
      if (failed)
          return 0;
@@ -524,7 +525,7 @@ index 8f31b03..423ff97 100644
  }
  
  /* At start, before anything of the release is read (release.json may be
-@@ -1613,9 +1888,11 @@ static void upd_recover(void)
+@@ -1613,9 +1889,11 @@ static void upd_recover(void)
       * start, and nothing this run checks or fetches (either would clear
       * .update first). */
      g_upd_blocked = 1;
