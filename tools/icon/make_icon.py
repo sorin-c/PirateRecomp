@@ -1,4 +1,4 @@
-"""Make PirateRecomp's launcher icon from the Jolly Roger flag Sorin chose.
+"""Make PirateRecomp's icon (launcher and game) from the Jolly Roger flag Sorin chose.
 
     python3 tools/icon/make_icon.py
 
@@ -6,7 +6,8 @@ Reads src/icon/jolly-roger-flag.png (the flag, white skull and crossed bones
 on black) and writes src/icon/pirates.ico, the PNGs in src/icon/png/ and
 src/icon/pirates_icon.h (the 64-pixel image as RGBA bytes, for an SDL
 window). The toolkit's recomp_add_launcher(... ICON ...) puts them on the
-launcher. Needs Pillow.
+launcher, and XBOXRECOMP_TITLE_ICON(_RGBA) in CMakeLists.txt on the game's
+executable and window. Needs Pillow.
 
 The icon is the flag's skull and bones, cropped square around them, on a
 black tile with rounded corners.
@@ -55,7 +56,7 @@ def main():
     lines = [", ".join(f"0x{b:02X}" for b in rgba[i:i + 16]) + ","
              for i in range(0, len(rgba), 16)]
     (OUT / "pirates_icon.h").write_text(
-        "/* PirateRecomp's launcher icon, 64x64 RGBA, for SDL_SetWindowIcon.\n"
+        "/* PirateRecomp's icon (launcher and game), 64x64 RGBA, for SDL_SetWindowIcon.\n"
         " * Written by tools/icon/make_icon.py: edit that, not this. */\n"
         "#ifndef PIRATES_ICON_H\n#define PIRATES_ICON_H\n\n"
         "#define RECOMP_ICON_SIZE 64\n\n"
