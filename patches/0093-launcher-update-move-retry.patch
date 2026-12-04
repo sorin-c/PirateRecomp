@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 8f31b03..b8519ad 100644
+index 8f31b03..81621eb 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -1191,8 +1191,13 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
@@ -18,7 +18,7 @@ index 8f31b03..b8519ad 100644
  #else
      DIR *d = opendir(dir);
      struct dirent *e;
-@@ -1209,15 +1214,119 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
+@@ -1209,13 +1214,117 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
  #endif
  }
  
@@ -77,22 +77,20 @@ index 8f31b03..b8519ad 100644
 +}
 +
  static int upd_move(const char *from, const char *to)
-+{
+ {
 +    return upd_move_w(from, to, 1);
 +}
 +
 +/* Whether two entry names are the same entry: on Windows, case aside. */
 +static int upd_same_name(const char *a, const char *b)
- {
- #ifdef _WIN32
--    return MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH) != 0;
++{
++#ifdef _WIN32
 +    return _stricmp(a, b) == 0;
- #else
--    return rename(from, to) == 0;
++#else
 +    return strcmp(a, b) == 0;
- #endif
- }
- 
++#endif
++}
++
 +/* Delete a file, tried again as a move is; 1 when it is gone (or was). */
 +static int upd_remove(const char *path)
 +{
@@ -129,17 +127,17 @@ index 8f31b03..b8519ad 100644
 +{
 +    static char why[48];
 +
-+#ifdef _WIN32
-+    snprintf(why, sizeof why, " (Windows error %lu)", g_upd_move_err);
-+#else
-+    snprintf(why, sizeof why, " (%s)", strerror((int)g_upd_move_err));
-+#endif
-+    return why;
-+}
-+
- static int upd_mkdir(const char *path)
- {
  #ifdef _WIN32
+-    return MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH) != 0;
++    snprintf(why, sizeof why, " (Windows error %lu)", g_upd_move_err);
+ #else
+-    return rename(from, to) == 0;
++    snprintf(why, sizeof why, " (%s)", strerror((int)g_upd_move_err));
+ #endif
++    return why;
+ }
+ 
+ static int upd_mkdir(const char *path)
 @@ -1247,17 +1356,58 @@ static int upd_collect(const char *name, void *ctx)
      return 1;
  }
@@ -204,16 +202,37 @@ index 8f31b03..b8519ad 100644
              break;
      }
      return i;
-@@ -1267,6 +1417,8 @@ static int upd_move_all(const UpdMoves *m, int n, int back)
+@@ -1267,6 +1417,29 @@ static int upd_move_all(const UpdMoves *m, int n, int back)
   * entries as they were before the swap. */
  static char g_swap_staged[LAUNCHER_PATH + 300];
  static const UpdMoves *g_swap_out;
 +static char g_swap_phase[8];        /* the phase the journal on disk says */
-+static int  g_upd_no_launcher;      /* rollback left no launcher in the release */
++
++static int upd_exists(const char *path);
++
++/* When the launcher is not in the release (a swap that could not be put
++ * back left it in .update/old), the message saying what to do; else 0. */
++static int upd_launcher_missing(char *msg, size_t n)
++{
++    const char *self = upd_self_name();
++    char path[LAUNCHER_PATH + 300];
++
++    if (!self)
++        return 0;
++    snprintf(path, sizeof path, "%s/%s", g_release_dir, self);
++    if (upd_exists(path))
++        return 0;
++    snprintf(msg, n,
++             "The update failed and the launcher could not be put back in %s. Close "
++             "anything using that folder, then move %s from %s/.update/old back into it "
++             "and start it: it finishes putting the rest back.",
++             g_release_dir, self, g_release_dir);
++    return 1;
++}
  
  static int upd_recover_run(void);
  static int upd_journal(const char *phase);
-@@ -1280,8 +1432,10 @@ static void upd_undo(void)
+@@ -1280,8 +1453,10 @@ static void upd_undo(void)
      char marker[LAUNCHER_PATH + 32];
  
      /* Without "undo" in the journal, a crash now would be finished as the
@@ -226,23 +245,16 @@ index 8f31b03..b8519ad 100644
          snprintf(g_upd_error, sizeof g_upd_error,
                   "The update failed, and %s/.update could not be written to put the "
                   "release folder back. Start the launcher again: it finishes the "
-@@ -1293,6 +1447,15 @@ static void upd_undo(void)
+@@ -1293,6 +1468,8 @@ static void upd_undo(void)
          remove(marker);
          return;
      }
-+    if (g_upd_no_launcher) {
-+        g_upd_no_launcher = 0;
-+        snprintf(g_upd_error, sizeof g_upd_error,
-+                 "The update failed and the launcher could not be put back in %s. Close "
-+                 "anything using that folder, then move the launcher from %s/.update/old "
-+                 "back into it and start it: it finishes putting the rest back.",
-+                 g_release_dir, g_release_dir);
++    if (upd_launcher_missing(g_upd_error, sizeof g_upd_error))
 +        return;
-+    }
      snprintf(g_upd_error, sizeof g_upd_error,
               "The update failed and the release folder (%s) could not be put back as it "
               "was. Close anything using it and start the launcher again: it finishes "
-@@ -1305,19 +1468,13 @@ static int upd_swap(void)
+@@ -1305,19 +1482,13 @@ static int upd_swap(void)
  {
      static UpdMoves out, in;
      char work[LAUNCHER_PATH + 32], old[LAUNCHER_PATH + 32], staged[LAUNCHER_PATH + 300];
@@ -265,7 +277,7 @@ index 8f31b03..b8519ad 100644
  
      snprintf(work, sizeof work, "%s/.update", g_release_dir);
      snprintf(old, sizeof old, "%s/old", work);
-@@ -1352,15 +1509,33 @@ static int upd_swap(void)
+@@ -1352,15 +1523,40 @@ static int upd_swap(void)
       * release and every entry the release had. */
      snprintf(g_swap_staged, sizeof g_swap_staged, "%s", staged);
      g_swap_out = &out;
@@ -296,13 +308,20 @@ index 8f31b03..b8519ad 100644
 +     * there is always a launcher where the player starts one, and a swap
 +     * stopped now is undone, the old launcher put back first. */
 +    if (upd_move_all(&in, 0, 1, 0, base) < 1) {
++        char a[LAUNCHER_PATH + 300], b[LAUNCHER_PATH + 300];
++
 +        snprintf(g_upd_error, sizeof g_upd_error,
 +                 "The new version's %s could not be put in place%s. Nothing was changed; "
 +                 "try the update again.", in.names[0], upd_move_why());
++        /* The old launcher back first, straight from here, before anything
++         * reads the journal: then there is one to start whatever follows. */
++        snprintf(a, sizeof a, "%s/%s", old, base);
++        snprintf(b, sizeof b, "%s/%s", g_release_dir, base);
++        upd_move(a, b);
          upd_undo();
          return 0;
      }
-@@ -1375,11 +1550,12 @@ static int upd_swap(void)
+@@ -1375,11 +1571,12 @@ static int upd_swap(void)
          upd_undo();
          return 0;
      }
@@ -318,7 +337,7 @@ index 8f31b03..b8519ad 100644
          upd_undo();
          return 0;
      }
-@@ -1392,7 +1568,15 @@ static int upd_swap(void)
+@@ -1392,7 +1589,15 @@ static int upd_swap(void)
          upd_undo();
          return 0;
      }
@@ -335,7 +354,7 @@ index 8f31b03..b8519ad 100644
      lhost_close();
      return 1;
  }
-@@ -1411,9 +1595,8 @@ static int upd_journal(const char *phase)
+@@ -1411,9 +1616,8 @@ static int upd_journal(const char *phase)
      snprintf(path, sizeof path, "%s/.update/swap.txt", g_release_dir);
      snprintf(tmp, sizeof tmp, "%s/.update/swap.tmp", g_release_dir);
      if (!phase) {
@@ -346,7 +365,7 @@ index 8f31b03..b8519ad 100644
      }
      /* Written whole beside it, then put in its place in one step: a crash
       * leaves the journal before or after, never half of one. */
-@@ -1433,7 +1616,12 @@ static int upd_journal(const char *phase)
+@@ -1433,7 +1637,12 @@ static int upd_journal(const char *phase)
      if (!ok)
          return 0;
  #ifdef _WIN32
@@ -360,7 +379,7 @@ index 8f31b03..b8519ad 100644
  #else
      if (rename(tmp, path) != 0)
          return 0;
-@@ -1448,15 +1636,19 @@ static int upd_journal(const char *phase)
+@@ -1448,15 +1657,19 @@ static int upd_journal(const char *phase)
              close(fd);
          }
      }
@@ -381,7 +400,7 @@ index 8f31b03..b8519ad 100644
  }
  
  /* Finish or undo the swap the journal describes. "in": the staged entries
-@@ -1471,13 +1663,29 @@ static int upd_recover_run(void)
+@@ -1471,13 +1684,29 @@ static int upd_recover_run(void)
      static UpdMoves here, staged_m;
      char journal[LAUNCHER_PATH + 32], old[LAUNCHER_PATH + 32], staged[LAUNCHER_PATH + 300];
      char a[LAUNCHER_PATH + 300], b[LAUNCHER_PATH + 300];
@@ -414,7 +433,7 @@ index 8f31b03..b8519ad 100644
      forward = strncmp(text, "in\n", 3) == 0;
      if (!forward && strncmp(text, "out\n", 4) != 0 && strncmp(text, "undo\n", 5) != 0)
          return 0;
-@@ -1506,11 +1714,11 @@ static int upd_recover_run(void)
+@@ -1506,11 +1735,11 @@ static int upd_recover_run(void)
          if (!upd_each(staged, upd_collect, &staged_m))
              return 0;
          for (i = 0; i < staged_m.count; i++) {
@@ -429,7 +448,7 @@ index 8f31b03..b8519ad 100644
                  failed = 1;
          }
      } else {
-@@ -1519,8 +1727,40 @@ static int upd_recover_run(void)
+@@ -1519,8 +1748,40 @@ static int upd_recover_run(void)
          if (!upd_each(g_release_dir, upd_collect, &here))
              return 0;
          upd_mkdir(staged);
@@ -457,8 +476,8 @@ index 8f31b03..b8519ad 100644
 +                    }
 +                    if (!failed && !upd_move_w(a, b, 0)) {
 +                        failed = 1;
-+                        if (aside && !upd_move(s2, b))
-+                            g_upd_no_launcher = 1;
++                        if (aside)
++                            upd_move(s2, b);    /* upd_launcher_missing says if not */
 +                    }
 +                }
 +            }
@@ -471,7 +490,7 @@ index 8f31b03..b8519ad 100644
                  ;
              snprintf(a, sizeof a, "%s/%s", old, here.names[i]);
              /* Named and still in old/: the one here is new. Not named: new. */
-@@ -1532,6 +1772,8 @@ static int upd_recover_run(void)
+@@ -1532,6 +1793,8 @@ static int upd_recover_run(void)
                  failed = 1;
          }
          for (k = 0; k < count; k++) {
@@ -480,7 +499,7 @@ index 8f31b03..b8519ad 100644
              snprintf(a, sizeof a, "%s/%s", old, names[k]);
              snprintf(b, sizeof b, "%s/%s", g_release_dir, names[k]);
              if (upd_exists(a) && (upd_exists(b) || !upd_move(a, b)))
-@@ -1540,8 +1782,9 @@ static int upd_recover_run(void)
+@@ -1540,8 +1803,9 @@ static int upd_recover_run(void)
      }
      if (failed)
          return 0;
@@ -492,3 +511,18 @@ index 8f31b03..b8519ad 100644
  }
  
  /* At start, before anything of the release is read (release.json may be
+@@ -1613,9 +1877,11 @@ static void upd_recover(void)
+      * start, and nothing this run checks or fetches (either would clear
+      * .update first). */
+     g_upd_blocked = 1;
+-    snprintf(g_upd_error, sizeof g_upd_error,
+-             "An update that was cut short could not be put right (a file in %s may be in use). "
+-             "Close anything using that folder and start the launcher again.", g_release_dir);
++    if (!upd_launcher_missing(g_upd_error, sizeof g_upd_error))
++        snprintf(g_upd_error, sizeof g_upd_error,
++                 "An update that was cut short could not be put right (a file in %s may be "
++                 "in use). Close anything using that folder and start the launcher again.",
++                 g_release_dir);
+     /* The setup screen shows this one (a build can still go ahead). */
+     snprintf(g_rel_error, sizeof g_rel_error, "%s", g_upd_error);
+ }
