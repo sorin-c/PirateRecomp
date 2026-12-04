@@ -1126,32 +1126,42 @@ Each one, with the reason it exists:
   when entering a town (2026-12-04).
 
 - **0096-input-only-with-window-in-front** (`src/input/input_bindings.c`,
-  `src/input/input_bindings.h`, `src/hle/hle_d3d8.c`, `tests/input_focus`).
+  `src/input/input_bindings.h`, `src/input/recomp_pad.c`, `src/hle/hle_d3d8.c`,
+  `src/hle/input_host.c`, `src/hle/hle_settings.h`,
+  `src/hle/hle_settings_menu.c`, `src/host/host.h`, `src/host/host_sdl.c`,
+  `tests/input_focus`).
   Keys, pads and the mouse reach the game only while its window is in
   front. The keyboard was read with `GetAsyncKeyState` and the pads through
   XInput and SDL with background events on, so a game behind another
   window was still played by the keys and the pad being used elsewhere.
   The window now gives the bindings a focus test
-  (`recomp_bindings_set_focus_test`; on Windows a flag the window's thread
-  sets from `WM_ACTIVATE`, elsewhere `host_window_has_focus`). While it
-  says no, `recomp_bindings_sample` returns a neutral pad on a port that
-  has a device (still connected), and mouse look's motion and smoothing
-  are dropped. The F2 menu's pointer ignores the mouse passing over the
-  window, its wheel and a press while another window is in front, and a
-  press there does not take the pointer for mouse look
-  (`recomp_bindings_input_in_front`); a click on a window that can take
-  the focus brings it to the front first, so it still counts, and a
-  release always arrives. The window going behind another also drops a
-  lone Start or Back the F2 menu was holding back
-  (`hle_settings_menu_cancel_tap`), mouse look forgets its smoothing
-  whenever the window lets the mouse go, and with `pad_follow_input` a pad
-  used for another program does not become controller 1. The title lists
-  `background_input` among its
-  settings (Pirates: `src/settings_title.h`) so a launcher save keeps it.
-  The overlay and menu keys (F2, F8,
-  F11, F12) were already read only in front. A script's input
-  (`RECOMP_INPUT_LIVE`, `RECOMP_INPUT_SEQ`, `RECOMP_FAKE_INPUT`) is added
-  after the sample and still arrives, and a headless run never read the
-  devices. `background_input = 1` (`RECOMP_BACKGROUND_INPUT=1`) reads them
-  whatever is in front, as before. `[INPUT] window in front` / `in the
-  background` lines log each change. Sorin asked for it (2026-12-04).
+  (`recomp_bindings_set_focus_test`). On Windows it needs both the flag the
+  window's thread sets from `WM_ACTIVATE` and `GetForegroundWindow` naming
+  the window (asked at most every 5 ms), so another program taking the
+  front counts at once even when the window's thread is busy; elsewhere it
+  is `host_window_has_focus`. While it says no, `recomp_bindings_sample`
+  returns 2 and a neutral pad on a port that has a device (still
+  connected), and mouse look's motion and smoothing are dropped. Each focus
+  loss (`WM_ACTIVATE` inactive, or the host's new `on_focus` callback off
+  Windows) goes to `recomp_bindings_focus_lost`, which lets go of the mouse
+  with nothing left of its turn and moves on a count
+  (`recomp_bindings_focus_losses`), so a sampler that took no sample while
+  the window was behind still knows. The F2 menu's pointer ignores the
+  mouse passing over the window, its wheel and a press while another window
+  is in front, and a press there does not take the pointer for mouse look
+  (`recomp_bindings_input_in_front`); a click on a window that can take the
+  focus brings it to the front first, so it still counts, and a release
+  always arrives. On SDL hosts a press without the keyboard focus (X11 can
+  send one) is dropped the same way. After a focus loss `input_host.c`
+  drops a lone Start or Back of the person's that the F2 menu was holding
+  back (`hle_settings_menu_cancel_tap`); a button a script is pressing in
+  that sample is kept. With `pad_follow_input` a pad used for another
+  program does not become controller 1. The title lists `background_input`
+  among its settings (Pirates: `src/settings_title.h`) so a launcher save
+  keeps it. The overlay and menu keys (F2, F8, F11, F12) were already read
+  only in front. A script's input (`RECOMP_INPUT_LIVE`, `RECOMP_INPUT_SEQ`,
+  `RECOMP_FAKE_INPUT`) is added after the sample and still arrives, and a
+  headless run never read the devices. `background_input = 1`
+  (`RECOMP_BACKGROUND_INPUT=1`) reads them whatever is in front, as before.
+  `[INPUT] window in front` / `in the background` lines log each change.
+  Sorin asked for it (2026-12-04).
