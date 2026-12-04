@@ -1,0 +1,87 @@
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index 8f31b03..8149b59 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -1209,13 +1209,56 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
+ #endif
+ }
+ 
++/* Why the last upd_move that failed did: the system's error number. */
++static unsigned long g_upd_move_err;
++
++/* A file just written is often held open for a moment by another program
++ * (the antivirus scanning it, the search indexer), and on Windows a folder
++ * cannot be renamed while any file in it is open, whatever that program's
++ * sharing: MoveFileEx says ERROR_ACCESS_DENIED. The update unpacks a few
++ * thousand files and moves their folders straight after, so a v0.4.1
++ * release failed to update at "toolchain" on a player's machine and went
++ * through when tried again. So a move that fails that way is tried again,
++ * waiting longer each time, for up to UPD_MOVE_WAIT_MS. */
++#define UPD_MOVE_WAIT_MS 15000
++
+ static int upd_move(const char *from, const char *to)
+ {
+ #ifdef _WIN32
+-    return MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH) != 0;
++    DWORD waited = 0, pause = 20, err;
++
++    for (;;) {
++        if (MoveFileExA(from, to, MOVEFILE_WRITE_THROUGH))
++            return 1;
++        err = GetLastError();
++        g_upd_move_err = err;
++        if ((err != ERROR_ACCESS_DENIED && err != ERROR_SHARING_VIOLATION &&
++             err != ERROR_LOCK_VIOLATION) || waited >= UPD_MOVE_WAIT_MS)
++            return 0;
++        Sleep(pause);
++        waited += pause;
++        if (pause < 500)
++            pause *= 2;
++    }
++#else
++    if (rename(from, to) == 0)
++        return 1;
++    g_upd_move_err = (unsigned long)errno;
++    return 0;
++#endif
++}
++
++/* " (Windows error 5)" for a message about a move that failed. */
++static const char *upd_move_why(void)
++{
++    static char why[48];
++
++#ifdef _WIN32
++    snprintf(why, sizeof why, " (Windows error %lu)", g_upd_move_err);
+ #else
+-    return rename(from, to) == 0;
++    snprintf(why, sizeof why, " (%s)", strerror((int)g_upd_move_err));
+ #endif
++    return why;
+ }
+ 
+ static int upd_mkdir(const char *path)
+@@ -1359,8 +1402,9 @@ static int upd_swap(void)
+     moved = upd_move_all(&out, out.count, 0);
+     if (moved < out.count) {
+         snprintf(g_upd_error, sizeof g_upd_error,
+-                 "%s/%s could not be moved aside: is a file in the release folder open in "
+-                 "another program? Nothing was changed.", g_release_dir, out.names[moved]);
++                 "%s/%s could not be moved aside%s: is a file in the release folder open in "
++                 "another program? Nothing was changed.", g_release_dir, out.names[moved],
++                 upd_move_why());
+         upd_undo();
+         return 0;
+     }
+@@ -1378,8 +1422,9 @@ static int upd_swap(void)
+     moved = upd_move_all(&in, in.count, 0);
+     if (moved < in.count) {
+         snprintf(g_upd_error, sizeof g_upd_error,
+-                 "The new version's %s could not be put in place. Nothing was changed.",
+-                 in.names[moved]);
++                 "The new version's %s could not be put in place%s: another program may have "
++                 "been using it. Nothing was changed; try the update again.",
++                 in.names[moved], upd_move_why());
+         upd_undo();
+         return 0;
+     }

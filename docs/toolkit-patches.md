@@ -1051,3 +1051,18 @@ Each one, with the reason it exists:
   processor time; if that clock cannot be read, nothing repeats and
   Start/Back pass straight to the game. Left and right still step once per press, since most
   rows wrap. Sorin asked for held up/down to repeat (2026-12-04).
+
+- **0093-launcher-update-move-retry** (`src/launcher/launcher.c`).
+  The in-launcher update (0084) moves the release's folders aside and the
+  new version's in with single renames, straight after unpacking a few
+  thousand files. On Windows a folder cannot be renamed while any file in
+  it is open, whatever the sharing (`ERROR_ACCESS_DENIED`), and an
+  antivirus or the search indexer opens new files to look at them. So
+  v0.4.1 to v0.4.2 failed on Sorin's machine with "The new version's
+  toolchain could not be put in place" (the swap undid itself, as it
+  should) and went through when tried again. A move that fails with an
+  access-denied, sharing or lock error is now tried again, waiting 20 ms
+  doubling to 500 ms, for up to 15 s (`UPD_MOVE_WAIT_MS`); the undo and the
+  start-up recovery go through the same move. Both swap messages now end
+  with the error number ("Windows error 5"). Sorin reported the failed
+  update (2026-12-04).
