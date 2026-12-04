@@ -1053,14 +1053,15 @@ Each one, with the reason it exists:
   rows wrap. Sorin asked for held up/down to repeat (2026-12-04).
 
 - **0093-title-icon-of-its-own** (`cmake/title_icon.cmake`,
-  `src/hle/hle_d3d8.c`, `src/host/host_sdl.c`). The game's own executable,
+  `src/hle/hle_d3d8.c`, `src/host/host_sdl.c`, `src/config/recomp_window_icon.c`). The game's own executable,
   window and taskbar button showed the toolkit's icon (the black X), while
   the launcher already had the Jolly Roger (0085). A title can now set
   `XBOXRECOMP_TITLE_ICON <file.ico>` and `XBOXRECOMP_TITLE_ICON_RGBA
   <header.h>` in its top-level CMakeLists: the .ico becomes its executable's
   icon resource (id 1, with an `OBJECT_DEPENDS` on the .ico as the
   launcher's has) in place of the toolkit's, and off Windows the header is
-  the SDL game window's icon. The Win32 game window's class now loads both
+  the SDL game window's icon, served by `recomp_window_icon_rgba` from
+  `xbox_config` (built per title, so a prebuilt engine gets it too). The Win32 game window's class now loads both
   icon sizes from that resource (`RegisterClassExA`, `LoadImageA` at the
   system's large and small icon metrics) instead of only the large one
   through `LoadIconA`. This game sets both to `src/icon/pirates.ico` and

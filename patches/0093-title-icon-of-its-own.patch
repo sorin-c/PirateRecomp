@@ -1,5 +1,5 @@
 diff --git a/cmake/title_icon.cmake b/cmake/title_icon.cmake
-index 9e64ce4..9826fd6 100644
+index 9e64ce4..aaf69bd 100644
 --- a/cmake/title_icon.cmake
 +++ b/cmake/title_icon.cmake
 @@ -6,6 +6,16 @@
@@ -19,7 +19,7 @@ index 9e64ce4..9826fd6 100644
  
  # The resource script naming the .ico, written once into the build folder:
  # an absolute path, so rc.exe finds it from wherever it runs.
-@@ -23,16 +33,44 @@ function(xboxrecomp_icon_rc OUT)
+@@ -23,16 +33,51 @@ function(xboxrecomp_icon_rc OUT)
      set(${OUT} "${_rc}" PARENT_SCOPE)
  endfunction()
  
@@ -31,7 +31,7 @@ index 9e64ce4..9826fd6 100644
 +        message(FATAL_ERROR "XBOXRECOMP_TITLE_ICON: no ${_ico}")
 +    endif()
 +    set(_rc "${CMAKE_BINARY_DIR}/xboxrecomp_title_icon.rc")
-+    file(CONFIGURE OUTPUT "${_rc}" CONTENT "1 ICON \"${_ico}\"\n")
++    file(CONFIGURE OUTPUT "${_rc}" CONTENT "1 ICON \"@_ico@\"\n" @ONLY)
 +    # The .rc names the .ico but does not hold it: a new icon at the same
 +    # path must still rebuild the resource (Ninja, zig rc).
 +    set_source_files_properties("${_rc}" PROPERTIES OBJECT_DEPENDS "${_ico}")
@@ -51,14 +51,21 @@ index 9e64ce4..9826fd6 100644
              target_sources(${CMAKE_PROJECT_NAME} PRIVATE "${_rc}")
          endif()
      endif()
-+    # Off Windows the game window is SDL's (src/host/host_sdl.c).
-+    if(NOT WIN32 AND XBOXRECOMP_TITLE_ICON_RGBA AND TARGET xbox_host)
++    # Off Windows the game window is SDL's (src/host/host_sdl.c), and its
++    # icon comes from xbox_config (recomp_window_icon.c): built per title,
++    # also with a prebuilt engine (cmake/prebuilt_engine.cmake).
++    if(XBOXRECOMP_TITLE_ICON_RGBA AND TARGET xbox_config)
 +        get_filename_component(_rgba "${XBOXRECOMP_TITLE_ICON_RGBA}" ABSOLUTE
 +                               BASE_DIR "${CMAKE_SOURCE_DIR}")
 +        if(NOT EXISTS "${_rgba}")
 +            message(FATAL_ERROR "XBOXRECOMP_TITLE_ICON_RGBA: no ${_rgba}")
 +        endif()
-+        target_compile_definitions(xbox_host PRIVATE RECOMP_ICON_HEADER="${_rgba}")
++        set(_cfg xbox_config)
++        get_target_property(_aliased xbox_config ALIASED_TARGET)
++        if(_aliased)
++            set(_cfg ${_aliased})
++        endif()
++        target_compile_definitions(${_cfg} PRIVATE RECOMP_ICON_HEADER="${_rgba}")
 +    endif()
  endfunction()
  
@@ -66,6 +73,60 @@ index 9e64ce4..9826fd6 100644
 +if(NOT CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
      cmake_language(DEFER DIRECTORY "${CMAKE_SOURCE_DIR}" CALL xboxrecomp_title_icon)
  endif()
+diff --git a/src/config/CMakeLists.txt b/src/config/CMakeLists.txt
+index 02e6c8a..8ce1d92 100644
+--- a/src/config/CMakeLists.txt
++++ b/src/config/CMakeLists.txt
+@@ -5,6 +5,7 @@
+ 
+ add_library(xbox_config STATIC
+     recomp_config.c
++    recomp_window_icon.c
+ )
+ 
+ target_include_directories(xbox_config PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
+index d45dce4..c2c2bcc 100644
+--- a/src/config/recomp_config.h
++++ b/src/config/recomp_config.h
+@@ -231,6 +231,12 @@ void recomp_window_size(int guest_w, int guest_h, int widescreen, int *w, int *h
+  * and a max of 0 or less is no limit. */
+ void recomp_window_fit(int max_w, int max_h, int *w, int *h);
+ 
++/* The game window's icon off Windows, `*size` x `*size` RGBA bytes: the
++ * title's own (XBOXRECOMP_TITLE_ICON_RGBA, cmake/title_icon.cmake) or the
++ * toolkit's (recomp_icon.h). Here, in the library each title builds for
++ * itself, so a prebuilt engine's SDL window still gets the title's. */
++const unsigned char *recomp_window_icon_rgba(int *size);
++
+ /* ---------------------------------------------------------- resolution */
+ 
+ /* How tall the picture is rendered: `resolution` in the settings file
+diff --git a/src/config/recomp_window_icon.c b/src/config/recomp_window_icon.c
+new file mode 100644
+index 0000000..a9b85da
+--- /dev/null
++++ b/src/config/recomp_window_icon.c
+@@ -0,0 +1,19 @@
++/*
++ * recomp_window_icon.c -- the game window's icon off Windows
++ * (recomp_window_icon_rgba, recomp_config.h). A file of its own, so a link
++ * that never asks for it (Windows, whose window loads the executable's icon
++ * resource) carries none of its bytes.
++ */
++#include "recomp_config.h"
++
++#ifdef RECOMP_ICON_HEADER
++#include RECOMP_ICON_HEADER               /* XBOXRECOMP_TITLE_ICON_RGBA */
++#else
++#include "recomp_icon.h"                  /* the toolkit's (assets/icon) */
++#endif
++
++const unsigned char *recomp_window_icon_rgba(int *size)
++{
++    *size = RECOMP_ICON_SIZE;
++    return recomp_icon_rgba;
++}
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
 index 9b2538b..b5b9b9c 100644
 --- a/src/hle/hle_d3d8.c
@@ -110,28 +171,35 @@ index 9b2538b..b5b9b9c 100644
      {
          /* No bigger than the screen it opens on, frame included, keeping
 diff --git a/src/host/host_sdl.c b/src/host/host_sdl.c
-index 758deca..9f596a9 100644
+index 758deca..2e35d9b 100644
 --- a/src/host/host_sdl.c
 +++ b/src/host/host_sdl.c
-@@ -4,7 +4,11 @@
+@@ -3,8 +3,8 @@
+  */
  #include "host.h"
  #include "host_mac.h"
- #include "recomp_config.h"                /* recomp_window_fit, recomp_set_native_size */
-+#ifdef RECOMP_ICON_HEADER
-+#include RECOMP_ICON_HEADER               /* the title's icon (XBOXRECOMP_TITLE_ICON_RGBA) */
-+#else
- #include "recomp_icon.h"                  /* the window icon */
-+#endif
+-#include "recomp_config.h"                /* recomp_window_fit, recomp_set_native_size */
+-#include "recomp_icon.h"                  /* the window icon */
++#include "recomp_config.h"                /* recomp_window_fit, recomp_set_native_size,
++                                             recomp_window_icon_rgba */
  #include "rhi.h"                          /* RhiNativeWindow */
  #include "platform/host_main.h"            /* host_set_suspended */
  
-@@ -362,7 +366,8 @@ static void open_on_main(void *arg)
+@@ -362,11 +362,12 @@ static void open_on_main(void *arg)
      }
      fit_to_display(w->sdl, req->width, req->height);
      {
 -        /* The toolkit's icon (assets/icon); SDL keeps its own copy. */
-+        /* The title's icon, or the toolkit's (assets/icon); SDL keeps its
-+         * own copy. */
-         SDL_Surface *icon = SDL_CreateSurfaceFrom(RECOMP_ICON_SIZE, RECOMP_ICON_SIZE,
-                                                   SDL_PIXELFORMAT_RGBA32,
-                                                   (void *)recomp_icon_rgba,
+-        SDL_Surface *icon = SDL_CreateSurfaceFrom(RECOMP_ICON_SIZE, RECOMP_ICON_SIZE,
+-                                                  SDL_PIXELFORMAT_RGBA32,
+-                                                  (void *)recomp_icon_rgba,
+-                                                  RECOMP_ICON_SIZE * 4);
++        /* The title's icon, or the toolkit's (assets/icon), from
++         * xbox_config, which is built per title; SDL keeps its own copy. */
++        int size = 0;
++        const unsigned char *rgba = recomp_window_icon_rgba(&size);
++        SDL_Surface *icon = SDL_CreateSurfaceFrom(size, size, SDL_PIXELFORMAT_RGBA32,
++                                                  (void *)rgba, size * 4);
+         if (icon) {
+             SDL_SetWindowIcon(w->sdl, icon);
+             SDL_DestroySurface(icon);
