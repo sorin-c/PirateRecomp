@@ -11,9 +11,9 @@ No game code or data is included. You need your own copy of the game, and
 the PC version is built from it on your computer.
 
 > **Status: partly playable.** A new career runs from crew sign-up through
-> towns, sailing, ship and land battles, sword duels, dancing, sneaking into
-> towns and saving. Treasure hunts, full careers and long sessions are not
-> tested yet.
+> towns, sailing, ship battles, boarding duels and saving. Land battles,
+> sword duels, dancing and sneaking into towns have been tested on their own.
+> Treasure hunts, full careers and long sessions are not tested yet.
 
 ## Features
 
@@ -21,15 +21,17 @@ the PC version is built from it on your computer.
   out to the screen edges (or kept in the console's centred 4:3) and button
   prompts, HUD rings and menu icons drawn round instead of stretched. The
   front end menus stay 4:3 between bars, as drawn.
-- **Any resolution.** Your display's own by default, or 480 (the console's)
-  up to 4320 rows; taller than the window is supersampled.
+- **Higher resolutions.** By default the largest picture of the game's shape
+  that fits your display, or a set height from 480 (the console's) up to
+  4320 rows; taller than the window is supersampled.
 - **Higher frame rates.** One *Frame rate* setting: Console (30), the
   default, keeps each scene at its console rate; 60, 90, 120, 144, 240 or
-  Unlocked run sailing, ship and land battles, duels, dancing, town sneaking,
-  towns and menus that fast, at the game's normal speed. The F2 Debug tab can
-  set a rate per scene. These are experimental.
-- **Frame interpolation** (off by default) shows 60 frames where the game
-  runs at 30.
+  Unlocked set the target for sailing, ship and land battles, duels,
+  dancing, town sneaking, towns and menus, at the game's normal speed. The
+  F2 Debug tab can set a different rate per scene, and the frame cap and
+  VSync can hold the rate you see lower. These are experimental.
+- **Frame interpolation** (off by default): 2x shows 60 frames a second
+  where the game runs at 30; 3x and 4x are offered too.
 - **Display:** fullscreen, VSync (on by default), variable refresh rate
   (G-SYNC, FreeSync), HDR (needs Windows HDR on, with brightness and
   highlight settings), anisotropic filtering (off, 1x to 16x) and sharper
@@ -39,8 +41,9 @@ the PC version is built from it on your computer.
   screenshot and **F8** shows the frame rate.
 - **Controllers:** Xbox, PlayStation and Switch pads, with vibration
   strength from Off to 100%. Keys and buttons can be rebound.
-- **Sound fixes:** no loud noise or silence at start-up, and the tavern's
-  music in proper stereo.
+- **Sound fixes:** no more loud noise and then silence at some starts (the
+  unused reverb is off), and the tavern's music is no longer narrow and
+  pulled to one side on stereo speakers and headphones.
 
 ## Install
 
@@ -55,8 +58,8 @@ your **original Xbox** disc (see [The disc](#the-disc)).
    *More info*, then *Run anyway*.
 3. Pick your disc image (`.iso`) or a folder with the disc's files.
 4. Wait a few minutes while it builds the game from your disc. This
-   happens only once.
-5. Press **Play**.
+   happens once for each version.
+5. Press **Set Sail**, then **Play**.
 
 Nothing else needs installing: the zip carries its own compiler and tools.
 The game, your saves and `pirates.ini` go in
@@ -64,10 +67,12 @@ The game, your saves and `pirates.ini` go in
 `build.log` from that folder to an
 [issue](https://github.com/sorin-c/PirateRecomp/issues).
 
-**Updates:** from v0.4.0 on, the launcher tells you when a new version is
-out on GitHub, and **Update** downloads it, checks it and rebuilds the game
-from your disc, keeping your saves and settings. An older version needs the
-new zip downloaded by hand once.
+**Updates:** from v0.4.0 on, the launcher checks GitHub when it starts and
+tells you when a new version is out. **Update** downloads it, checks it and
+rebuilds the game from the disc image or folder you picked the first time,
+keeping your saves and settings, so keep that image where it was. Installing
+without asking is an option in the About tab, off by default. Older versions
+need the new zip downloaded by hand once.
 
 ### Option B: build it yourself
 
@@ -75,9 +80,11 @@ With Visual Studio, Git and Python. See [docs/building.md](docs/building.md).
 
 ## Playing
 
-- **Launcher** (`PirateRecomp.exe`): in the sea look, with the Jolly Roger
-  icon, and sized to Windows' display scaling. Its tabs:
-  - **Home:** Play, your version, its release notes and updates.
+- **Launcher** (`PirateRecomp.exe` in the download): in the sea look, with
+  the Jolly Roger icon, and sized to Windows' display scaling. Its tabs:
+  - **Home** (download only; a build of your own opens on Video): Play,
+    your version, and the release notes of that version or of an update
+    on offer.
   - **Video:** resolution, widescreen, fullscreen, variable refresh, VSync,
     HDR and the frame-rate counter.
   - **Graphics:** anisotropic filtering, frame rate, HUD layout, water
@@ -88,9 +95,12 @@ With Visual Studio, Git and Python. See [docs/building.md](docs/building.md).
   settings menu over the running game, with tabs Display, Game, Controls,
   About and Debug. Use the mouse, the pad or the keyboard; hold up or down
   to move through the rows. Most settings apply at once.
-- The launcher and the game share one settings file, `pirates.ini`, so a
-  change in either shows up in the other.
-- **Controllers:** Controller 1 is whichever pad you used last.
+- The launcher and the game keep their game settings in one file,
+  `pirates.ini`. The launcher reads it when it opens and saves it when you
+  press Play; the F2 menu saves each change as you make it, and the few
+  rows marked as needing a restart apply at the next start. Key and button
+  bindings are kept separately, in `%APPDATA%\xboxrecomp\input_bindings.json`.
+- **Controllers:** by default controller 1 is whichever pad you used last.
 
 ### Controls
 
@@ -111,16 +121,16 @@ With Visual Studio, Git and Python. See [docs/building.md](docs/building.md).
 
 Keyboard only: **F8** shows the frame rate, **F10** changes the frame cap,
 **F12** saves a screenshot (`screenshot_<date>_<time>.png`, the game's
-picture at full output resolution, without the F2 menu or the frame-rate
-counter) beside `pirates_recomp.exe`, **F11** saves a frame for bug
+picture at its displayed size, cropped to the picture, without the F2 menu
+or the frame-rate counter, and SDR even with HDR on) beside `pirates_recomp.exe`, **F11** saves a frame for bug
 reports (`frameNNN.bmp` with a `frameNNN.d3dcap` frame capture), and
 **Alt+Enter** switches fullscreen.
 
 Keys and buttons can be rebound in the launcher's Input tab. The pad
 columns are by position, so a PlayStation pad's Cross is A.
 
-Every setting, the controller options and how saves work are in
-[docs/settings.md](docs/settings.md).
+See [docs/settings.md](docs/settings.md) for the display, controller and
+save options.
 
 ## The disc
 
