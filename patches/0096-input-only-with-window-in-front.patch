@@ -1,0 +1,338 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 5036fc3..7e61e06 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -220,6 +220,7 @@ if(CMAKE_SOURCE_DIR STREQUAL CMAKE_CURRENT_SOURCE_DIR)
+     add_subdirectory(tests/kernel_tz_setting)   # the EEPROM time zone is the host's
+     add_subdirectory(tests/audio_dsp)           # portable: speaker fold-down, I3DL2 reverb
+     add_subdirectory(tests/input_mouse)         # portable: mouse: bindings and mouse look
++    add_subdirectory(tests/input_focus)         # portable: no input with the window behind
+     if(NOT WIN32)
+         add_subdirectory(tests/host_window)     # needs a display; run by hand
+         add_subdirectory(tests/audio_output)    # muted; skips with no device
+diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
+index b5b9b9c..b355a5f 100644
+--- a/src/hle/hle_d3d8.c
++++ b/src/hle/hle_d3d8.c
+@@ -468,6 +468,11 @@ static int shadow_menu_mouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+         tracking = 0;
+         return 0;
+     }
++    /* The pointer passing over the window, or its wheel turned there, while
++     * another window is in front is not for the menu. A click brings the
++     * window to the front before it arrives, so it still counts. */
++    if ((msg == WM_MOUSEMOVE || msg == WM_MOUSEWHEEL) && GetForegroundWindow() != hwnd)
++        return 1;
+     if (g_mouse_captured)
+         shadow_mouse_capture(hwnd, 0);
+     switch (msg) {
+@@ -851,6 +856,24 @@ static int shadow_key_down(int vk)
+     return g_shadow_hwnd && GetForegroundWindow() == g_shadow_hwnd &&
+            (GetAsyncKeyState(vk) & 0x8000) != 0;
+ }
++
++/* Whether the window is in front, for the bindings' samples
++ * (recomp_bindings_set_focus_test): a title can sample its pads hundreds of
++ * thousands of times a second, so the window manager is asked at most once
++ * every 10 ms and the answer kept between. */
++static int shadow_has_focus(void)
++{
++    static volatile LONG answer = 1;
++    static volatile ULONGLONG asked;
++    ULONGLONG now = GetTickCount64();
++
++    if (now - asked >= 10) {
++        HWND w = g_shadow_hwnd;
++        answer = w && GetForegroundWindow() == w;
++        asked = now;
++    }
++    return (int)answer;
++}
+ #define SHADOW_KEY_F8   VK_F8
+ #define SHADOW_KEY_F10  VK_F10
+ #define SHADOW_KEY_F11  VK_F11
+@@ -987,6 +1010,14 @@ static void shadow_window_close(HWND hwnd)
+     g_shadow_host = NULL;
+ }
+ 
++/* Whether the window has the focus, for the bindings' samples
++ * (recomp_bindings_set_focus_test). */
++static int shadow_has_focus(void)
++{
++    host_window *w = g_shadow_host;
++    return w && host_window_has_focus(w);
++}
++
+ /* The overlay's keys: the shell reports a press only while its window has
+  * the focus, so a key is "down" once per press. */
+ static int shadow_key_down(int key)
+@@ -1304,6 +1335,10 @@ static void shadow_create(uint32_t pp_va)
+     g_shadow_hwnd = hwnd;
+     if (!hwnd)
+         return;
++    /* Keys, pads and the mouse reach the game only while its window is in
++     * front (background_input = 1 to read them anyway). A headless run reads
++     * none of them at all; its script's presses arrive either way. */
++    recomp_bindings_set_focus_test(shadow_has_focus);
+ 
+     memset(&pp, 0, sizeof pp);
+     pp.BackBufferWidth = width;
+diff --git a/src/input/input_bindings.c b/src/input/input_bindings.c
+index 14b9529..511e3ba 100644
+--- a/src/input/input_bindings.c
++++ b/src/input/input_bindings.c
+@@ -324,6 +324,45 @@ void recomp_bindings_set_bumper_test(RecompBumperTest test)
+     g_bumper_test = test;
+ }
+ 
++/* The window's focus (recomp_bindings_set_focus_test), and whether the
++ * devices are read without it (background_input; -1: not read yet). */
++static RecompFocusTest volatile g_focus_test;
++static volatile int g_background_input = -1;
++
++void recomp_bindings_set_focus_test(RecompFocusTest test)
++{
++    g_focus_test = test;
++}
++
++static int devices_in_focus(void)
++{
++    RecompFocusTest test = g_focus_test;
++    int any = g_background_input;
++
++    if (!test)
++        return 1;
++    if (any < 0) {
++        any = recomp_config_bool("RECOMP_BACKGROUND_INPUT", "background_input", 0) ? 1 : 0;
++        g_background_input = any;
++        if (any)
++            fprintf(stderr, "[INPUT] background_input: keys and pads are read "
++                            "with the window in the background too\n");
++    }
++    if (any)
++        return 1;
++    {
++        static volatile int said = -1;
++        int in_front = test() ? 1 : 0;
++        if (in_front != said) {
++            said = in_front;
++            fprintf(stderr, "[INPUT] window %s\n", in_front
++                    ? "in front: keys, pads and the mouse are read"
++                    : "in the background: keys, pads and the mouse are not read");
++        }
++        return in_front;
++    }
++}
++
+ /* ---- defaults ---------------------------------------------------------- */
+ 
+ static void defaults_for(Controller *c, int port)
+@@ -1257,6 +1296,16 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
+         }
+         return 0;
+     }
++    /* Another window in front: the controller is still there, with nothing
++     * pressed (recomp_bindings_set_focus_test). Mouse look's motion from
++     * before is dropped, not saved up for the window's return. */
++    if (!devices_in_focus()) {
++        if (port == 0) {
++            MOUSE_TAKE(&g_mouse_dx);
++            MOUSE_TAKE(&g_mouse_dy);
++        }
++        return 1;
++    }
+     memset(&kc, 0, sizeof kc);
+     key_cache_tick();
+     memset(&pad, 0, sizeof pad);
+diff --git a/src/input/input_bindings.h b/src/input/input_bindings.h
+index 728e9c7..ebc2d86 100644
+--- a/src/input/input_bindings.h
++++ b/src/input/input_bindings.h
+@@ -52,6 +52,18 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out);
+ typedef int (*RecompBumperTest)(void);
+ void recomp_bindings_set_bumper_test(RecompBumperTest test);
+ 
++/* Whether the game's window has the focus right now, as its owner (the HLE
++ * window) answers: non-zero when it does. While it does not, a sample reads
++ * no real device -- no keys, no pad, no mouse -- and gives a neutral pad on
++ * a port that has one, so a game in the background is not played by the
++ * keyboard or the pad someone is using elsewhere. A script's input
++ * (src/hle/input_host.c) is added after the sample and still arrives.
++ * background_input = 1 (RECOMP_BACKGROUND_INPUT=1) reads the devices
++ * whatever is in front, as before. NULL, the default, is always in front.
++ * Safe from any thread. */
++typedef int (*RecompFocusTest)(void);
++void recomp_bindings_set_focus_test(RecompFocusTest test);
++
+ /* Rumble on the pad this port reads, 0..65535 per motor as XInputSetState
+  * takes it. Nothing happens for a keyboard port or a pad without motors. */
+ void recomp_bindings_rumble(unsigned port, unsigned short low, unsigned short high);
+diff --git a/tests/input_focus/CMakeLists.txt b/tests/input_focus/CMakeLists.txt
+new file mode 100644
+index 0000000..15bb141
+--- /dev/null
++++ b/tests/input_focus/CMakeLists.txt
+@@ -0,0 +1,9 @@
++# input_focus -- keys, pads and the mouse reach the game only while its
++# window is in front (recomp_bindings_set_focus_test), unless
++# background_input = 1. No window and no pad: the test answers for the
++# window and presses a mouse button, as input_mouse does.
++
++add_executable(input_focus_test test_main.c)
++target_link_libraries(input_focus_test PRIVATE xbox_input)
++add_test(NAME input_focus COMMAND input_focus_test)
++add_test(NAME input_focus_background COMMAND input_focus_test background)
+diff --git a/tests/input_focus/test_main.c b/tests/input_focus/test_main.c
+new file mode 100644
+index 0000000..d6ca032
+--- /dev/null
++++ b/tests/input_focus/test_main.c
+@@ -0,0 +1,148 @@
++/*
++ * test_main -- input only while the game's window is in front.
++ *
++ * The window (src/hle) tells the bindings whether it has the focus
++ * (recomp_bindings_set_focus_test). While another window is in front a
++ * sample reads nothing from the keyboard, the pads or the mouse: controller
++ * 1 is still there, with nothing pressed. background_input = 1
++ * (RECOMP_BACKGROUND_INPUT=1) reads them whatever is in front.
++ *
++ *   input_focus_test             the default: nothing reaches the game
++ *   input_focus_test background  RECOMP_BACKGROUND_INPUT=1: everything does
++ *
++ * The mouse stands in for every device (input_mouse feeds it the same way):
++ * a held key or pad button goes through the same sample.
++ */
++#include "input_bindings.h"
++
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#if defined(_WIN32)
++#  ifndef WIN32_LEAN_AND_MEAN
++#    define WIN32_LEAN_AND_MEAN
++#  endif
++#  include <windows.h>
++#else
++#  include <time.h>
++#endif
++
++static int failures;
++static int g_in_front;
++
++static void check(int ok, const char *what)
++{
++    if (!ok) {
++        printf("  FAIL: %s\n", what);
++        failures++;
++    }
++}
++
++static void set_env(const char *name, const char *value)
++{
++#if defined(_WIN32)
++    _putenv_s(name, value);
++#else
++    setenv(name, value, 1);
++#endif
++}
++
++static void sleep_ms(int ms)
++{
++#if defined(_WIN32)
++    Sleep((DWORD)ms);
++#else
++    struct timespec ts;
++    ts.tv_sec = ms / 1000;
++    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
++    nanosleep(&ts, NULL);
++#endif
++}
++
++static int in_front(void)
++{
++    return g_in_front;
++}
++
++static XBOX_GAMEPAD sample(void)
++{
++    XBOX_GAMEPAD pad;
++
++    check(recomp_bindings_sample(0, &pad) == 1, "controller 1 samples, in front or not");
++    return pad;
++}
++
++int main(int argc, char **argv)
++{
++    const char *path = "input_focus_test.json";
++    int background = argc > 1 && strcmp(argv[1], "background") == 0;
++    FILE *f = fopen(path, "wb");
++    XBOX_GAMEPAD pad;
++
++    printf("input_focus%s\n", background ? " (background_input = 1)" : "");
++    if (!f) {
++        printf("  FAIL: cannot write %s\n", path);
++        return 1;
++    }
++    /* Controller 1 on the keyboard, so no pad is opened, with the right
++     * trigger on the mouse's left button. */
++    fputs("{ \"version\": 1, \"controllers\": [ { \"port\": 1, \"device\": \"keyboard\",\n"
++          "  \"bindings\": { \"rtrigger\": [\"mouse:left\"] } } ] }\n", f);
++    fclose(f);
++    set_env("RECOMP_INPUT_CONFIG", path);
++    set_env("RECOMP_MOUSE_LOOK", "1");
++    set_env("RECOMP_BACKGROUND_INPUT", background ? "1" : "0");
++
++    /* No window yet: everything is read, as before there was a test. */
++    recomp_mouse_button(RECOMP_MOUSE_LEFT, 1);
++    pad = sample();
++    check(pad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] == 255, "with no window, the button is read");
++
++    /* The window in front: the same. */
++    g_in_front = 1;
++    recomp_bindings_set_focus_test(in_front);
++    pad = sample();
++    check(pad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] == 255, "in front, the button is read");
++
++    /* Another window in front. */
++    g_in_front = 0;
++    pad = sample();
++    if (background) {
++        check(pad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] == 255,
++              "background_input: in the background, the button is still read");
++    } else {
++        check(pad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] == 0,
++              "in the background, the button is not read");
++        check((recomp_bindings_present_mask() & 1u) != 0,
++              "in the background, controller 1 is still connected");
++
++        /* Mouse look's motion made in the background is not saved up for
++         * the window's return. */
++        recomp_mouse_button(RECOMP_MOUSE_LEFT, 0);
++        sleep_ms(20);
++        recomp_mouse_move(4000.0f, 0.0f);
++        sleep_ms(20);
++        pad = sample();
++        check(pad.sThumbRX == 0, "in the background, the mouse does not turn the stick");
++        g_in_front = 1;
++        sleep_ms(20);
++        pad = sample();
++        check(pad.sThumbRX == 0, "back in front, the motion from before is gone");
++    }
++
++    /* Back in front: read again. */
++    g_in_front = 1;
++    recomp_mouse_button(RECOMP_MOUSE_LEFT, 1);
++    pad = sample();
++    check(pad.bAnalogButtons[XBOX_BUTTON_RTRIGGER] == 255, "back in front, the button is read");
++    recomp_mouse_button(RECOMP_MOUSE_LEFT, 0);
++    recomp_bindings_set_focus_test(NULL);
++
++    remove(path);
++    if (failures)
++        printf("input_focus: %d failure(s)\n", failures);
++    else
++        printf("input_focus: ok\n");
++    return failures ? 1 : 0;
++}

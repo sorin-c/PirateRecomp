@@ -1124,3 +1124,24 @@ Each one, with the reason it exists:
   test (on the screen either), so a replayed capture still shows the HUD
   at its 4:3 places. Sorin reported the icons moving
   when entering a town (2026-12-04).
+
+- **0096-input-only-with-window-in-front** (`src/input/input_bindings.c`,
+  `src/input/input_bindings.h`, `src/hle/hle_d3d8.c`, `tests/input_focus`).
+  Keys, pads and the mouse reach the game only while its window is in
+  front. The keyboard was read with `GetAsyncKeyState` and the pads through
+  XInput and SDL with background events on, so a game behind another
+  window was still played by the keys and the pad being used elsewhere.
+  The window now gives the bindings a focus test
+  (`recomp_bindings_set_focus_test`; on Windows `GetForegroundWindow`,
+  asked at most every 10 ms, elsewhere `host_window_has_focus`). While it
+  says no, `recomp_bindings_sample` returns a neutral pad on a port that
+  has a device (still connected), and mouse look's motion is dropped. The
+  F2 menu's pointer ignores the mouse passing over the window and its
+  wheel while another window is in front; a click brings the window to
+  the front first, so it still counts. The overlay and menu keys (F2, F8,
+  F11, F12) were already read only in front. A script's input
+  (`RECOMP_INPUT_LIVE`, `RECOMP_INPUT_SEQ`, `RECOMP_FAKE_INPUT`) is added
+  after the sample and still arrives, and a headless run never read the
+  devices. `background_input = 1` (`RECOMP_BACKGROUND_INPUT=1`) reads them
+  whatever is in front, as before. `[INPUT] window in front` / `in the
+  background` lines log each change. Sorin asked for it (2026-12-04).
