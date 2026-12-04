@@ -1052,7 +1052,23 @@ Each one, with the reason it exists:
   Start/Back pass straight to the game. Left and right still step once per press, since most
   rows wrap. Sorin asked for held up/down to repeat (2026-12-04).
 
-- **0093-launcher-update-move-retry** (`src/launcher/launcher.c`).
+- **0093-title-icon-of-its-own** (`cmake/title_icon.cmake`,
+  `src/hle/hle_d3d8.c`, `src/host/host_sdl.c`, `src/config/recomp_window_icon.c`). The game's own executable,
+  window and taskbar button showed the toolkit's icon (the black X), while
+  the launcher already had the Jolly Roger (0085). A title can now set
+  `XBOXRECOMP_TITLE_ICON <file.ico>` and `XBOXRECOMP_TITLE_ICON_RGBA
+  <header.h>` in its top-level CMakeLists: the .ico becomes its executable's
+  icon resource (id 1, with an `OBJECT_DEPENDS` on the .ico as the
+  launcher's has) in place of the toolkit's, and off Windows the header is
+  the SDL game window's icon, served by `recomp_window_icon_rgba` from
+  `xbox_config` (built per title, so a prebuilt engine gets it too). The Win32 game window's class now loads both
+  icon sizes from that resource (`RegisterClassExA`, `LoadImageA` at the
+  system's large and small icon metrics) instead of only the large one
+  through `LoadIconA`. This game sets both to `src/icon/pirates.ico` and
+  `pirates_icon.h`, the launcher's icon from Sorin's flag. Sorin asked for
+  the game window's icon to be his Jolly Roger (2026-12-04).
+
+- **0094-launcher-update-move-retry** (`src/launcher/launcher.c`).
   The in-launcher update (0084) moves the release's folders aside and the
   new version's in with single renames, straight after unpacking a few
   thousand files. On Windows a folder cannot be renamed while any file in

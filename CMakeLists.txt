@@ -254,6 +254,12 @@ endif()
 # build as in a release, with the F2 Display tab's own lines (frame rate, HUD
 # layout, water reflections) on its Graphics tab (src/launcher_rows.h), and
 # no System Link tab (NO_SYSLINK): Sorin asked for it gone.
+# The game's own window and executable get the same Jolly Roger instead of
+# the toolkit's icon (toolkit patch 0093): the .ico as the Windows resource
+# its window class and the taskbar load, the RGBA header for an SDL window.
+set(XBOXRECOMP_TITLE_ICON "${CMAKE_CURRENT_SOURCE_DIR}/src/icon/pirates.ico")
+set(XBOXRECOMP_TITLE_ICON_RGBA "${CMAKE_CURRENT_SOURCE_DIR}/src/icon/pirates_icon.h")
+
 if(COMMAND recomp_add_launcher AND NOT ANDROID)
     recomp_add_launcher(pirates_launcher $<TARGET_FILE_NAME:${PROJECT_NAME}>
         LOOK sea

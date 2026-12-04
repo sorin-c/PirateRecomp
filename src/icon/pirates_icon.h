@@ -1,4 +1,4 @@
-/* PirateRecomp's launcher icon, 64x64 RGBA, for SDL_SetWindowIcon.
+/* PirateRecomp's icon (launcher and game), 64x64 RGBA, for SDL_SetWindowIcon.
  * Written by tools/icon/make_icon.py: edit that, not this. */
 #ifndef PIRATES_ICON_H
 #define PIRATES_ICON_H
