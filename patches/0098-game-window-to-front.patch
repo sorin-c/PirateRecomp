@@ -85,7 +85,7 @@ index a171808..cf3eb5d 100644
      argv[1] = NULL;
      posix_spawn_file_actions_init(&fa);
 diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
-index 912d1ec..0cbdcba 100644
+index 912d1ec..cce57ea 100644
 --- a/src/launcher/launcher_win32.c
 +++ b/src/launcher/launcher_win32.c
 @@ -23,6 +23,9 @@
@@ -150,8 +150,9 @@ index 912d1ec..0cbdcba 100644
  }
  
 +/* The game's window once it is shown: the one the game is drawn in (the
-+ * shadow renderer's, src/hle/hle_d3d8.c, or the video pump's), not a
-+ * debugging preview (RECOMP_FB_WINDOW). A background or headless one (off
++ * shadow renderer's, src/hle/hle_d3d8.c), not a debugging preview
++ * (RECOMP_FB_WINDOW) or the host movie player's (RECOMP_FMV_HOST), which
++ * knows nothing of background runs. A background or headless one (off
 + * screen, a tool window) counts as open too. */
 +static BOOL CALLBACK find_game_window(HWND h, LPARAM lp)
 +{
@@ -161,8 +162,7 @@ index 912d1ec..0cbdcba 100644
 +    GetWindowThreadProcessId(h, &pid);
 +    if (pid == g_game_pid && IsWindowVisible(h) && !GetWindow(h, GW_OWNER) &&
 +        GetClassNameA(h, cls, sizeof cls) &&
-+        (strcmp(cls, "xboxrecomp_hle_d3d8_shadow") == 0 ||
-+         strcmp(cls, "XboxRecompVideo") == 0)) {
++        strcmp(cls, "xboxrecomp_hle_d3d8_shadow") == 0) {
 +        *(HWND *)lp = h;
 +        return FALSE;
 +    }
