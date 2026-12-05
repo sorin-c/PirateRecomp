@@ -634,7 +634,7 @@ static int pirates_round_icons(uint32_t handle, unsigned w, unsigned h, unsigned
                                const float *proj)
 {
     float wv[16], m[16], line = 0.0f, det, scale;
-    unsigned q, i;
+    unsigned q, i, k = 1u;
     int changed = 0, turned;
 
     /* Widescreen only: at 4:3 the buffer is not stretched (the vertex edit
@@ -654,20 +654,25 @@ static int pirates_round_icons(uint32_t handle, unsigned w, unsigned h, unsigned
     /* Camera-facing quads only: x on the screen from x alone, so narrowing it
      * is moving each vertex's own x. The sea compass in the sailing view
      * behind the ship is the one turned quad (its turn is in the world
-     * matrix): flat to the screen still (w from neither x nor y), so it is
-     * narrowed too, along (m[5], -m[1]), which moves the screen's x and
-     * leaves its y; left wide, it showed oval whenever it turned and
+     * matrix): flat to the screen still, so it is narrowed too. Its quads
+     * lie in the vertex x-z plane (y is 0; the matrix takes the screen's y
+     * from z and w from y alone), so the second axis k is whichever of y
+     * and z reaches the screen. A step along (m[4k+1], -m[1]) in (x, k)
+     * moves the screen's x and leaves its y, and w must come from neither
+     * x nor k; left wide, the compass showed oval whenever it turned and
      * jumped round each time it passed straight. */
     turned = !(m[0] != 0.0f) || fabsf(m[1]) > 1e-4f * fabsf(m[0]);
     if (!turned) {
         if (fabsf(m[3]) > 1e-4f * fabsf(m[0]))
             return 0;
-        det = m[0] * m[5];                   /* only m[0] counts below */
+        det = m[0];                          /* only m[0] counts below */
     } else {
-        det = m[0] * m[5] - m[4] * m[1];
-        scale = fabsf(m[0]) + fabsf(m[1]) + fabsf(m[4]) + fabsf(m[5]);
-        if (!(scale > 0.0f) || fabsf(m[3]) > 1e-4f * scale || fabsf(m[7]) > 1e-4f * scale ||
-            !(fabsf(det) > 1e-3f * scale * scale))
+        if (fabsf(m[8]) + fabsf(m[9]) > fabsf(m[4]) + fabsf(m[5]))
+            k = 2u;                          /* the quad's other axis is z */
+        det = m[0] * m[4u * k + 1u] - m[4u * k] * m[1];
+        scale = fabsf(m[0]) + fabsf(m[1]) + fabsf(m[4u * k]) + fabsf(m[4u * k + 1u]);
+        if (!(scale > 0.0f) || fabsf(m[3]) > 1e-4f * scale ||
+            fabsf(m[4u * k + 3u]) > 1e-4f * scale || !(fabsf(det) > 1e-3f * scale * scale))
             return 0;
     }
     for (q = 0; q < count; q += 4u) {
@@ -718,14 +723,15 @@ static int pirates_round_icons(uint32_t handle, unsigned w, unsigned h, unsigned
         for (i = 0; i < 4u; i++) {
             float *v = (float *)((char *)edited + (size_t)(q + i) * stride);
             float to = cx + (sx[i] - cx) * PIRATES_ICON_SQUEEZE;
-            /* a step t along (m[5], -m[1]) moves the screen's x by
-             * 360 * t * det / w and its y not at all (m[1] 0: x alone) */
+            /* a step t along (m[4k+1], -m[1]) in (x, k) moves the screen's
+             * x by 360 * t * det / w and its y not at all (m[1] 0: x alone,
+             * by m[0]) */
             if (!turned) {
-                v[0] += (to - sx[i]) * ww[i] / (360.0f * m[0]);
+                v[0] += (to - sx[i]) * ww[i] / (360.0f * det);
             } else {
                 float t = (to - sx[i]) * ww[i] / (360.0f * det);
-                v[0] += t * m[5];
-                v[1] -= t * m[1];
+                v[0] += t * m[4u * k + 1u];
+                v[k] -= t * m[1];
             }
         }
     }
