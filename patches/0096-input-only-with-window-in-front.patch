@@ -11,32 +11,33 @@ index 5036fc3..7e61e06 100644
          add_subdirectory(tests/host_window)     # needs a display; run by hand
          add_subdirectory(tests/audio_output)    # muted; skips with no device
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
-index b5b9b9c..39c5423 100644
+index b5b9b9c..75c58ba 100644
 --- a/src/hle/hle_d3d8.c
 +++ b/src/hle/hle_d3d8.c
-@@ -401,6 +401,10 @@ static void shadow_mouse_capture(HWND hwnd, int on)
+@@ -401,6 +401,11 @@ static void shadow_mouse_capture(HWND hwnd, int on)
      }
  }
  
 +/* Whether the window is in front (shadow_has_focus): its own thread sets
 + * it from WM_ACTIVATE. */
 +static volatile LONG g_shadow_active;
++static int shadow_press_in_front(void);
 +
  /* One button, from its window message: 1 when the message was this. */
  static int shadow_mouse_button(HWND hwnd, UINT msg, WPARAM wp)
  {
-@@ -418,6 +422,10 @@ static int shadow_mouse_button(HWND hwnd, UINT msg, WPARAM wp)
+@@ -418,6 +423,10 @@ static int shadow_mouse_button(HWND hwnd, UINT msg, WPARAM wp)
      }
      down = msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN ||
             msg == WM_MBUTTONDOWN || msg == WM_XBUTTONDOWN;
 +    /* A press on a window that is not in front (one that never takes the
 +     * focus) is not the game's, and does not take the pointer. */
-+    if (down && !recomp_bindings_input_in_front())
++    if (down && !shadow_press_in_front())
 +        return 1;
      if (down && shadow_mouse_look() && !g_mouse_captured) {
          shadow_mouse_capture(hwnd, 1);
          return 1;
-@@ -468,6 +476,14 @@ static int shadow_menu_mouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
+@@ -468,6 +477,15 @@ static int shadow_menu_mouse(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp)
          tracking = 0;
          return 0;
      }
@@ -46,12 +47,13 @@ index b5b9b9c..39c5423 100644
 +     * brings it to the front before it arrives, so it still counts; a
 +     * release always arrives, so nothing stays held. */
 +    if ((msg == WM_MOUSEMOVE || msg == WM_MOUSEWHEEL || msg == WM_LBUTTONDOWN) &&
-+        !recomp_bindings_input_in_front())
++        !(msg == WM_LBUTTONDOWN ? shadow_press_in_front()
++                                : recomp_bindings_input_in_front()))
 +        return 1;
      if (g_mouse_captured)
          shadow_mouse_capture(hwnd, 0);
      switch (msg) {
-@@ -514,6 +530,10 @@ static LRESULT CALLBACK shadow_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
+@@ -514,6 +532,10 @@ static LRESULT CALLBACK shadow_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
          shadow_mouse_raw(lp);
          break;                          /* DefWindowProc cleans up after it */
      case WM_ACTIVATE:
@@ -62,7 +64,7 @@ index b5b9b9c..39c5423 100644
          /* Switched to by keyboard: take the pointer now. Clicked to the
           * front: on the click, if it lands in the window (shadow_mouse_button)
           * -- one on the title bar is someone moving the window. */
-@@ -851,6 +871,51 @@ static int shadow_key_down(int vk)
+@@ -851,6 +873,60 @@ static int shadow_key_down(int vk)
      return g_shadow_hwnd && GetForegroundWindow() == g_shadow_hwnd &&
             (GetAsyncKeyState(vk) & 0x8000) != 0;
  }
@@ -111,10 +113,19 @@ index b5b9b9c..39c5423 100644
 +    InterlockedExchange64(&g_shadow_front, (LONG64)((now << 1) | (ULONGLONG)front));
 +    return front;
 +}
++
++/* For a mouse press: the window manager asked now, not the cache, so a
++ * click that has just brought the window back is not refused on an answer
++ * from before it. */
++static int shadow_press_in_front(void)
++{
++    InterlockedExchange64(&g_shadow_front, 0);
++    return recomp_bindings_input_in_front();
++}
  #define SHADOW_KEY_F8   VK_F8
  #define SHADOW_KEY_F10  VK_F10
  #define SHADOW_KEY_F11  VK_F11
-@@ -924,9 +989,23 @@ static void shadow_host_mouse_motion(void *user, float dx, float dy)
+@@ -924,9 +1000,23 @@ static void shadow_host_mouse_motion(void *user, float dx, float dy)
      recomp_mouse_move(dx, dy);
  }
  
@@ -138,7 +149,7 @@ index b5b9b9c..39c5423 100644
      switch (button) {
      case 1: recomp_mouse_button(RECOMP_MOUSE_LEFT, down);   break;
      case 2: recomp_mouse_button(RECOMP_MOUSE_MIDDLE, down); break;
-@@ -949,6 +1028,7 @@ static HWND shadow_window(UINT width, UINT height)
+@@ -949,6 +1039,7 @@ static HWND shadow_window(UINT width, UINT height)
      cb.on_fullscreen = shadow_host_fullscreen;
      cb.on_mouse_motion = shadow_host_mouse_motion;
      cb.on_mouse_button = shadow_host_mouse_button;
@@ -146,7 +157,7 @@ index b5b9b9c..39c5423 100644
      /* The title's own name, out of its XBE certificate (UTF-8). */
      g_shadow_host = host_window_open((int)width, (int)height, xbox_XbeTitleName(), &cb);
      if (!g_shadow_host) {
-@@ -987,6 +1067,14 @@ static void shadow_window_close(HWND hwnd)
+@@ -987,6 +1078,14 @@ static void shadow_window_close(HWND hwnd)
      g_shadow_host = NULL;
  }
  
@@ -161,7 +172,7 @@ index b5b9b9c..39c5423 100644
  /* The overlay's keys: the shell reports a press only while its window has
   * the focus, so a key is "down" once per press. */
  static int shadow_key_down(int key)
-@@ -1304,6 +1392,10 @@ static void shadow_create(uint32_t pp_va)
+@@ -1304,6 +1403,10 @@ static void shadow_create(uint32_t pp_va)
      g_shadow_hwnd = hwnd;
      if (!hwnd)
          return;
@@ -221,10 +232,54 @@ index 86813d4..d399c50 100644
          unsigned b = g->buttons, pressed = b & ~g_prev_buttons;
          int a = g->analog_buttons[HOST_ANALOG_A] > 30, bb = g->analog_buttons[HOST_ANALOG_B] > 30;
 diff --git a/src/hle/input_host.c b/src/hle/input_host.c
-index 0812d71..b442082 100644
+index 0812d71..7ab4c81 100644
 --- a/src/hle/input_host.c
 +++ b/src/hle/input_host.c
-@@ -515,14 +515,47 @@ bool recomp_input_host_sample_port(unsigned port, RecompInputGamepad *gamepad)
+@@ -31,6 +31,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#if !defined(_WIN32)
++#  include <sched.h>
++#endif
+ 
+ enum {
+     XBOX_DPAD_UP = 0x0001u,
+@@ -511,18 +514,80 @@ static void record_input(const RecompInputGamepad *g)
+ /* One port, through its bindings. The bound sample arrives as the layout
+  * src/input already speaks (XBOX_GAMEPAD); the two structures are the same
+  * eight analog bytes and four axes in the same order, so this is a copy. */
++static bool sample_port(unsigned port, RecompInputGamepad *gamepad);
++
++/* Controller 1's focus bookkeeping and the settings menu's view of it run
++ * as one piece, so two threads sampling it cannot pass each other between
++ * a focus loss being seen and the menu being told (a short spin: the piece
++ * reads devices and runs no guest code). */
++static volatile long g_port0_lock;
++
+ bool recomp_input_host_sample_port(unsigned port, RecompInputGamepad *gamepad)
++{
++    bool r;
++
++    if (port != 0)
++        return sample_port(port, gamepad);
++#if defined(_WIN32)
++    while (InterlockedExchange((volatile LONG *)&g_port0_lock, 1))
++        SwitchToThread();
++#else
++    while (__atomic_exchange_n(&g_port0_lock, 1L, __ATOMIC_ACQUIRE))
++        sched_yield();
++#endif
++    r = sample_port(port, gamepad);
++#if defined(_WIN32)
++    InterlockedExchange((volatile LONG *)&g_port0_lock, 0);
++#else
++    __atomic_store_n(&g_port0_lock, 0L, __ATOMIC_RELEASE);
++#endif
++    return r;
++}
++
++static bool sample_port(unsigned port, RecompInputGamepad *gamepad)
  {
      XBOX_GAMEPAD pad;
      int i;
@@ -243,28 +298,27 @@ index 0812d71..b442082 100644
 +         * last sample or during this one), a lone one the settings menu is
 +         * holding back is dropped, not given to the game as a tap
 +         * (hle_settings_menu_cancel_tap), and one still held stays away
-+         * from the game and the menu until it is let go (suppressed). A
-+         * read with a loss in the middle of it is not trusted at all. A
-+         * script's presses, added below, are never in either. */
++         * from the game and the menu until a sample in front sees it let
++         * go (suppressed). A read with a loss in the middle of it is
++         * neutral (recomp_bindings_sample). A script's presses, added
++         * below, are never in either. */
 +        static unsigned person_buttons, losses_seen, suppressed;
-+        unsigned before = port == 0 ? recomp_bindings_focus_losses() : 0u;
 +        int got = recomp_bindings_sample(port, &pad);
 +
 +        if (port == 0) {
 +            unsigned losses = recomp_bindings_focus_losses();
-+            int lost = got == 2 || losses != losses_seen || losses != before;
++            int lost = got == 2 || losses != losses_seen;
 +
 +            losses_seen = losses;
-+            if (lost && got == 1 && losses != before)
-+                got = 2;                /* read across a focus loss */
 +            if (got != 1)
 +                memset(&pad, 0, sizeof pad);
 +            person_now = (unsigned)pad.wButtons & (XBOX_START | XBOX_BACK);
 +            if (lost) {
 +                cancel = person_buttons | person_now;
-+                suppressed |= person_now;
++                suppressed |= person_buttons | person_now;
 +            }
-+            suppressed &= person_now;   /* let go: the game's again */
++            if (got == 1)
++                suppressed &= person_now;   /* seen let go: the game's again */
 +            pad.wButtons = (uint16_t)(pad.wButtons & ~suppressed);
 +            person_now &= ~suppressed;
 +            person_buttons = person_now;
@@ -274,13 +328,22 @@ index 0812d71..b442082 100644
          gamepad->buttons = (uint16_t)pad.wButtons;
          for (i = 0; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; i++)
              gamepad->analog_buttons[i] = pad.bAnalogButtons[i];
-@@ -537,6 +570,9 @@ bool recomp_input_host_sample_port(unsigned port, RecompInputGamepad *gamepad)
+@@ -537,6 +602,18 @@ bool recomp_input_host_sample_port(unsigned port, RecompInputGamepad *gamepad)
          seq_input(gamepad);
          live_input(gamepad);
      }
-+    /* A tap to drop, but not a button a script presses in this sample. */
-+    if (cancel)
-+        hle_settings_menu_cancel_tap(cancel & ~((unsigned)gamepad->buttons & ~person_now));
++    if (port == 0) {
++        /* A tap to drop, but not one a script is pressing in this sample or
++         * whose press a script began (the menu may still hold it back). */
++        static unsigned prev_all, script_began;
++        unsigned all = (unsigned)gamepad->buttons;
++        unsigned script_now = all & ~person_now, began = script_began;
++
++        script_began = (script_began & all) | (all & ~prev_all & script_now);
++        prev_all = all;
++        if (cancel)
++            hle_settings_menu_cancel_tap(cancel & ~script_now & ~began);
++    }
      /* The in-game settings menu (hle_settings_menu.c): Start+Back opens it,
       * and while it is open the game reads nothing. */
      hle_settings_menu_input(port, gamepad);
@@ -325,7 +388,7 @@ index 2e35d9b..115affa 100644
          break;
      case SDL_EVENT_MOUSE_MOTION:
 diff --git a/src/input/input_bindings.c b/src/input/input_bindings.c
-index 14b9529..6504138 100644
+index 14b9529..f77da8a 100644
 --- a/src/input/input_bindings.c
 +++ b/src/input/input_bindings.c
 @@ -324,6 +324,84 @@ void recomp_bindings_set_bumper_test(RecompBumperTest test)
@@ -440,7 +503,15 @@ index 14b9529..6504138 100644
      if (elapsed >= LOOK_PERIOD_US) {
          float moved[2], speed;
          int i;
-@@ -1257,6 +1345,18 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
+@@ -1241,6 +1329,7 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
+     RecompPadState pad;
+     int have_pad = 0, i, black_white;
+     int axis[4] = { 0, 0, 0, 0 };
++    unsigned losses;
+ 
+     if (!out)
+         return 0;
+@@ -1257,6 +1346,19 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
          }
          return 0;
      }
@@ -456,11 +527,25 @@ index 14b9529..6504138 100644
 +        }
 +        return 2;
 +    }
++    losses = recomp_bindings_focus_losses();
      memset(&kc, 0, sizeof kc);
      key_cache_tick();
      memset(&pad, 0, sizeof pad);
+@@ -1323,6 +1425,12 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
+     /* The on-screen controls, on top of everything bound (touch_controls.h). */
+     if (port == 0)
+         recomp_touch_apply(out);
++    /* The window lost the focus while the devices were being read: what was
++     * read may be the other program's, so none of it is the game's. */
++    if (recomp_bindings_focus_losses() != losses) {
++        memset(out, 0, sizeof *out);
++        return 2;
++    }
+     return 1;
+ }
+ 
 diff --git a/src/input/input_bindings.h b/src/input/input_bindings.h
-index 728e9c7..c25ef37 100644
+index 728e9c7..d4fa29a 100644
 --- a/src/input/input_bindings.h
 +++ b/src/input/input_bindings.h
 @@ -42,7 +42,8 @@ const char *recomp_bindings_device_name(unsigned port);
@@ -473,7 +558,7 @@ index 728e9c7..c25ef37 100644
  int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out);
  
  /* With the bumpers-as-triggers defaults (recomp_title_bumpers_as_triggers),
-@@ -52,6 +53,32 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out);
+@@ -52,6 +53,34 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out);
  typedef int (*RecompBumperTest)(void);
  void recomp_bindings_set_bumper_test(RecompBumperTest test);
  
@@ -497,7 +582,9 @@ index 728e9c7..c25ef37 100644
 +/* The window lost the focus (its own thread, when it is told): mouse look
 + * lets go with nothing left of its turn, and the count below moves on. */
 +void recomp_bindings_focus_lost(void);
-+/* How many times the window has lost the focus (not counted with
++/* (recomp_bindings_sample also answers 2, neutral, for a read the window
++ * lost the focus in the middle of.)
++ * How many times the window has lost the focus (not counted with
 + * background_input, which reads the devices behind too): a sampler that saw a
 + * different count last time knows a loss came in between, even if no
 + * sample was taken while the window was behind. */
@@ -549,10 +636,10 @@ index 0000000..15bb141
 +add_test(NAME input_focus_background COMMAND input_focus_test background)
 diff --git a/tests/input_focus/test_main.c b/tests/input_focus/test_main.c
 new file mode 100644
-index 0000000..69d6111
+index 0000000..7917286
 --- /dev/null
 +++ b/tests/input_focus/test_main.c
-@@ -0,0 +1,197 @@
+@@ -0,0 +1,199 @@
 +/*
 + * test_main -- input only while the game's window is in front.
 + *
@@ -650,7 +737,9 @@ index 0000000..69d6111
 +    /* Controller 1 on the keyboard, so no pad is opened, with the right
 +     * trigger on the mouse's left button. */
 +    fputs("{ \"version\": 1, \"controllers\": [ { \"port\": 1, \"device\": \"keyboard\",\n"
-+          "  \"bindings\": { \"rtrigger\": [\"mouse:left\"] } } ] }\n", f);
++          "  \"bindings\": { \"rtrigger\": [\"mouse:left\"] } },\n"
++          "  { \"port\": 2, \"device\": \"none\" }, { \"port\": 3, \"device\": \"none\" },\n"
++          "  { \"port\": 4, \"device\": \"none\" } ] }\n", f);
 +    fclose(f);
 +    set_env("RECOMP_INPUT_CONFIG", path);
 +    set_env("RECOMP_MOUSE_LOOK", "1");
