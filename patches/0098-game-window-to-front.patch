@@ -1,38 +1,141 @@
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
-index fb0d513..e75879a 100644
+index fb0d513..73bef89 100644
 --- a/src/hle/hle_d3d8.c
 +++ b/src/hle/hle_d3d8.c
-@@ -783,6 +783,14 @@ static DWORD WINAPI shadow_window_thread(LPVOID param)
+@@ -783,6 +783,13 @@ static DWORD WINAPI shadow_window_thread(LPVOID param)
                           SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
          } else {
              ShowWindow(req->hwnd, SW_SHOW);
-+            /* Take the front: a window shown by a process the foreground
-+             * one did not start (the launcher is gone by now) opens behind
-+             * the others otherwise. Windows allows it when the launcher
-+             * passed on its right (AllowSetForegroundWindow) or the game
-+             * was started from the desktop, and refuses it quietly when
-+             * the person has since clicked elsewhere, which is right. */
++            /* Ask for the front, best effort: the launcher puts this window
++             * in front itself while it is still in front (launcher_win32.c),
++             * and passed on its right to; Windows may still refuse (the
++             * person used another window since), and then may flash the
++             * taskbar button instead. */
 +            if (GetForegroundWindow() != req->hwnd && !SetForegroundWindow(req->hwnd))
 +                fprintf(stderr, "[STARTUP] could not bring the window to the front\n");
              /* Not for a background run: covering the screen is the opposite
               * of staying out of the way. */
              if (recomp_config_bool("RECOMP_FULLSCREEN", "fullscreen", 0))
 diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
-index 912d1ec..c17503e 100644
+index 912d1ec..a9df557 100644
 --- a/src/launcher/launcher_win32.c
 +++ b/src/launcher/launcher_win32.c
-@@ -115,6 +115,14 @@ int lhost_launch(const char *exe, const char *dir)
-         MessageBoxA(NULL, msg, "Cannot start the game", MB_OK | MB_ICONERROR);
+@@ -23,6 +23,9 @@
+ #include "launcher_theme_buf.h"             /* theme_scale: the one drawing uses */
+ 
+ static HWND g_hwnd;
++static HANDLE    g_game_proc;           /* the game Play started, until its window opens */
++static DWORD     g_game_pid;
++static ULONGLONG g_handoff_until;       /* waiting for that window, until then */
+ 
+ /* ------------------------------------------------------------ the host */
+ 
+@@ -116,7 +119,35 @@ int lhost_launch(const char *exe, const char *dir)
          return 0;
      }
-+    /* The launcher closes at once, seconds before the game opens its
-+     * window, and then nothing in front has the right to give the game the
-+     * front: Windows opened it behind whatever came up when the launcher
-+     * went, and with input read only in front (patch 0096) the pad did
-+     * nothing until it was clicked. While the launcher is still the
-+     * foreground process it hands that right to the game, which takes the
-+     * front when its window opens (hle_d3d8.c). */
-+    AllowSetForegroundWindow(pi.dwProcessId);
      CloseHandle(pi.hThread);
-     CloseHandle(pi.hProcess);
+-    CloseHandle(pi.hProcess);
++    /* The game, not a new launcher (an update starts one, which waits for
++     * this one to go): followed until its window opens, see lhost_close. */
++    {
++        char self[MAX_PATH];
++        const char *a, *b;
++        DWORD n = GetModuleFileNameA(NULL, self, sizeof self);
++
++        a = strrchr(exe, '\\');
++        if (!a || strrchr(exe, '/') > a)
++            a = strrchr(exe, '/');
++        b = strrchr(self, '\\');
++        a = a ? a + 1 : exe;
++        b = b ? b + 1 : self;
++        if (g_game_proc)
++            CloseHandle(g_game_proc);
++        g_game_proc = NULL;
++        if (n == 0 || n >= sizeof self || _stricmp(a, b) != 0) {
++            g_game_proc = pi.hProcess;
++            g_game_pid = pi.dwProcessId;
++            pi.hProcess = NULL;
++            /* Also the right to take the front itself, for as long as
++             * Windows keeps it (the next input elsewhere ends it). */
++            if (!AllowSetForegroundWindow(pi.dwProcessId))
++                fprintf(stderr, "[launcher] AllowSetForegroundWindow failed (%lu)\n",
++                        GetLastError());
++        }
++    }
++    if (pi.hProcess)
++        CloseHandle(pi.hProcess);
      return 1;
+ }
+ 
+@@ -125,11 +156,59 @@ int lhost_open(const char *target)
+     return (INT_PTR)ShellExecuteA(NULL, "open", target, NULL, NULL, SW_SHOWNORMAL) > 32;
+ }
+ 
+-void lhost_close(void)
++/* The game's first shown top-level window, if it has one yet. */
++static BOOL CALLBACK find_game_window(HWND h, LPARAM lp)
++{
++    DWORD pid = 0;
++
++    GetWindowThreadProcessId(h, &pid);
++    if (pid == g_game_pid && IsWindowVisible(h) && !GetWindow(h, GW_OWNER) &&
++        !(GetWindowLongA(h, GWL_EXSTYLE) & WS_EX_TOOLWINDOW)) {
++        *(HWND *)lp = h;
++        return FALSE;
++    }
++    return TRUE;
++}
++
++/* After Play the launcher used to close at once, seconds before the game
++ * opened its window, and then nothing in front had the right to give the
++ * game the front: Windows often opened it behind whatever came up when the
++ * launcher went, and with input read only in front (patch 0096) the pad did
++ * nothing until it was clicked. So the launcher stays, out of play, until
++ * the game's window opens, and while it is still the foreground process
++ * (the person has not clicked elsewhere) it puts that window in front
++ * itself; then it closes. It gives up after 30 s or when the game exits. */
++static void game_handoff_tick(void)
+ {
++    HWND game = NULL;
++
++    EnumWindows(find_game_window, (LPARAM)&game);
++    if (game) {
++        if (GetForegroundWindow() == g_hwnd && !SetForegroundWindow(game))
++            fprintf(stderr, "[launcher] could not put the game in front (%lu)\n",
++                    GetLastError());
++    } else if (WaitForSingleObject(g_game_proc, 0) != WAIT_OBJECT_0 &&
++               GetTickCount64() < g_handoff_until) {
++        return;
++    }
++    KillTimer(g_hwnd, 1);
++    CloseHandle(g_game_proc);
++    g_game_proc = NULL;
+     PostMessage(g_hwnd, WM_CLOSE, 0, 0);
+ }
+ 
++void lhost_close(void)
++{
++    if (g_game_proc && !g_handoff_until) {
++        /* Out of play while it waits: no clicks, keys or pad reach it. */
++        g_handoff_until = GetTickCount64() + 30000;
++        EnableWindow(g_hwnd, FALSE);
++        return;
++    }
++    if (!g_handoff_until)
++        PostMessage(g_hwnd, WM_CLOSE, 0, 0);
++}
++
+ static DWORD WINAPI thread_main(LPVOID fn)
+ {
+     ((void (*)(void))fn)();
+@@ -602,6 +681,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+         return 0;
+     }
+     case WM_TIMER:
++        if (g_handoff_until) {
++            game_handoff_tick();
++            return 0;
++        }
+         launcher_tick();
+         InvalidateRect(h, NULL, FALSE);
+         return 0;
