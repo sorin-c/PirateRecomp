@@ -1,0 +1,70 @@
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index 8cbd073..e9eb623 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -602,6 +602,10 @@ static char g_user_dir[LAUNCHER_PATH];   /* where the builder builds it */
+ typedef enum { REL_READY, REL_SETUP, REL_BUILDING, REL_DONE, REL_UPDATING } RelState;
+ static RelState g_rel = REL_READY;
+ static int    g_rel_stale;              /* built, but by an older release */
++/* The release that built the game there, as build.json names it: every
++ * release on this computer builds into the same folder, so a newly
++ * downloaded one can find the game an earlier one built. */
++static char   g_rel_built[96];
+ static int    g_rel_moved;              /* built, but its files have gone */
+ static int    g_rel_relinking;          /* the job is a relink, not a build */
+ static char   g_source[LAUNCHER_PATH];  /* the disc: typed, picked or remembered */
+@@ -804,6 +808,7 @@ static void release_status(void)
+     FILE *f;
+ 
+     g_rel_stale = g_rel_moved = 0;
++    g_rel_built[0] = '\0';
+     snprintf(path, sizeof path, "%s/source.json", g_user_dir);
+     if (!g_source[0] && read_small_file(path, text, sizeof text)) {
+         json_str(text, "path", g_source, sizeof g_source);
+@@ -828,6 +833,7 @@ static void release_status(void)
+     } else {
+         g_rel = REL_SETUP;
+         g_rel_stale = 1;
++        snprintf(g_rel_built, sizeof g_rel_built, "%s", built);
+     }
+ }
+ 
+@@ -3400,11 +3406,28 @@ static void draw_setup(void)
+ {
+     ThemeRect p, r;
+     int i;
++    char stale[512];
++    int other = g_rel_stale && strcmp(g_rel_built, g_release_version) != 0;
++
++    /* Built by another release (or one whose game has gone): say which,
++     * without guessing whether this one replaced it or was downloaded
++     * beside it, since both find the same folder. */
++    if (other)
++        snprintf(stale, sizeof stale,
++                 "The game on this computer was built by %s, and this is %s, so it needs "
++                 "building again from the disc to match. That takes a minute or two; "
++                 "your saves and settings stay.", g_rel_built, g_release_version);
++    else
++        snprintf(stale, sizeof stale,
++                 "The game's program is missing from this computer. Build it again "
++                 "from the disc, which takes a minute or two; your saves and "
++                 "settings stay.");
+ 
+     p.x = 60; p.y = 104; p.w = g_cw - 120; p.h = 140;
+     theme_panel(p, 0.2);
+     r.x = p.x + 24; r.y = p.y + 18; r.w = p.w - 48; r.h = 26;
+     theme_text(r, g_rel_moved ? "The game's files have moved"
++                  : other ? "Build the game for this version"
+                   : g_rel_stale ? "Build the game again" : "Your copy of the game",
+                15, 700, THEME_TEXT, THEME_LEFT);
+     r.y += 36; r.h = 80;
+@@ -3413,8 +3436,7 @@ static void draw_setup(void)
+           "it was. Choose where it is now, or the disc image: the game is linked to "
+           "it again in a few seconds, with nothing rebuilt. Your saves stay."
+         : g_rel_stale
+-        ? "This release is newer than the game it built for you. Build it again "
+-          "from the same disc to bring it up to date; your saves and settings stay."
++        ? stale
+         : "Choose your disc image (.iso) or the folder the game's files are in. "
+           "The game is built from it once, here on this computer, which takes a "
+           "minute or two. An image is extracted to your home folder; a folder is "
