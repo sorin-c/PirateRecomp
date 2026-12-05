@@ -405,7 +405,7 @@ index 2e35d9b..115affa 100644
          break;
      case SDL_EVENT_MOUSE_MOTION:
 diff --git a/src/input/input_bindings.c b/src/input/input_bindings.c
-index 14b9529..48a0759 100644
+index 14b9529..72163eb 100644
 --- a/src/input/input_bindings.c
 +++ b/src/input/input_bindings.c
 @@ -324,6 +324,84 @@ void recomp_bindings_set_bumper_test(RecompBumperTest test)
@@ -560,7 +560,7 @@ index 14b9529..48a0759 100644
 +    /* The window lost the focus while the devices were being read, or is
 +     * behind now (asked again: its own thread may not have heard yet): what
 +     * was read may be the other program's, so none of it is the game's. */
-+    if (recomp_bindings_focus_losses() != losses || !devices_in_focus()) {
++    if (!devices_in_focus() || recomp_bindings_focus_losses() != losses) {
 +        memset(out, 0, sizeof *out);
 +        return 2;
 +    }
