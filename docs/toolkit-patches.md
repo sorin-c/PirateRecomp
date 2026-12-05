@@ -1260,15 +1260,25 @@ Each one, with the reason it exists:
   with CHANGE... (a folder dialog) and, once one is chosen, DEFAULT. The
   choice is kept in `build-folder.txt` in the toolkit's data folder and
   reaches the builder as `XBOXRECOMP_BUILD_DIR`, which the launcher sets
-  for itself and so for what it starts; one set from outside still wins
-  and the row says so. Changing it copies the game's saves (`game\UDATA`,
-  `game\TDATA`, the game's E: drive) and the build's small files (the
-  settings file, `source.json`, update choices and notes) into
-  `<folder>\<title id>`, which must be new or empty, then shows the setup
-  screen ("Build the game in its new folder") to build there from the
-  remembered disc. Nothing is switched if a copy fails, and the old folder
-  is left as it was for the player to delete. `console.ini` (the console
-  identity saves are signed with) stays in the toolkit's data folder.
+  for itself and so for what it starts, marked with
+  `XBOXRECOMP_BUILD_DIR_FROM_LAUNCHER=1`; an unmarked one was set from
+  outside, wins, and the row says so. Changing it: refused while a build
+  or an update runs (no update starts while the dialog is open), while
+  `game.partial` (a cut-short build's saves) exists, while the remembered
+  disc is gone (the new folder is built from it), and for a folder inside
+  the current build folder or the release, compared after resolving links
+  and junctions (the resolved path is what is remembered). The launcher's
+  settings are saved first; the saves (`game\UDATA`, `game\TDATA`, the
+  game's E: drive, links left out) and the build's small files (settings
+  file, `source.json`, update choices and notes) are copied into
+  `<folder>\<title id>.moving`, renamed to `<folder>\<title id>` (which
+  must be new or empty), and only then is the pointer written (a unique
+  temporary file, then a rename). Any failure removes the staging folder
+  and switches nothing. Then the setup screen says "Build the game in its
+  new folder". The old folder is left as it was. A chosen folder that is
+  gone at start (a drive unplugged) shows "The build folder can't be
+  found" with USE DEFAULT. `console.ini` (the console identity saves are
+  signed with) stays in the toolkit's data folder.
   `RECOMP_LAUNCHER_BUILD_FOLDER=<folder>` makes the change at start, for
   tests. The Home tab also says, under Play, that F2 or Start + Back
   (Select) opens the in-game settings menu.

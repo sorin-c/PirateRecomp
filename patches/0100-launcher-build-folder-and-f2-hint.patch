@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 12c482d..e1bbcac 100644
+index 12c482d..838b773 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -161,7 +161,7 @@ static const LauncherTitleRow launcher_title_rows[1];
@@ -11,11 +11,15 @@ index 12c482d..e1bbcac 100644
  
  static Row  g_gfx_rows[8 + TITLE_ROWS];
  static int  g_gfx_count;
-@@ -608,13 +608,14 @@ static int    g_rel_stale;              /* built, but by an older release */
+@@ -608,13 +608,18 @@ static int    g_rel_stale;              /* built, but by an older release */
  static char   g_rel_built[96];
  static int    g_rel_exe_errno;          /* why the game's program did not open */
  static int    g_rel_moved;              /* built, but its files have gone */
 +static int    g_bf_moved;               /* build folder just changed: say so */
++static int    g_bf_missing;             /* the chosen build folder is not there */
++static int    g_bf_col, g_bf_picking;   /* About's folder row (the build folder) */
++static char   g_bf_custom[LAUNCHER_PATH]; /* the chosen build folder; "" = default */
++static void   bf_forget_missing(void);
  static int    g_rel_relinking;          /* the job is a relink, not a build */
  static char   g_source[LAUNCHER_PATH];  /* the disc: typed, picked or remembered */
  static char   g_source_remembered[LAUNCHER_PATH]; /* as source.json had it */
@@ -27,7 +31,7 @@ index 12c482d..e1bbcac 100644
  static double g_build_progress;
  static char   g_build_label[96], g_build_detail[200];
  static int    g_build_cancelled;
-@@ -893,6 +894,7 @@ static int release_translocated_error(void)
+@@ -893,6 +898,7 @@ static int release_translocated_error(void)
  }
  #endif
  
@@ -35,7 +39,7 @@ index 12c482d..e1bbcac 100644
  static char   g_upd_error[600];      /* the last check's or update's failure */
  static int    g_upd_blocked;         /* no recovering, checking or fetching this run */
  static void upd_recover(void);
-@@ -942,6 +944,7 @@ static void release_init(void)
+@@ -942,6 +948,7 @@ static void release_init(void)
      }
      json_str(text, "home_url", g_home_url, sizeof g_home_url);
      json_str(text, "update_repo", g_update_repo, sizeof g_update_repo);
@@ -43,7 +47,36 @@ index 12c482d..e1bbcac 100644
      if (!release_user_dir(g_title_id, g_user_dir, sizeof g_user_dir)) {
          g_rel = REL_SETUP;
          snprintf(g_rel_error, sizeof g_rel_error,
-@@ -2911,13 +2914,15 @@ static void set_tab(Tab t)
+@@ -953,6 +960,8 @@ static void release_init(void)
+      * launcher's settings would never reach it. */
+     recomp_settings_set_title_dir(g_user_dir);
+     release_status();
++    if (g_bf_missing)
++        g_rel = REL_SETUP;
+ #if defined(__APPLE__)
+     release_unquarantine();
+     if (g_rel != REL_READY)
+@@ -1113,7 +1122,8 @@ static void upd_start_check(void)
+     char exe[LAUNCHER_PATH + 64];
+     const char *argv[3];
+ 
+-    if (!upd_available() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
++    if (!upd_available() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING ||
++        g_bf_picking)
+         return;
+     upd_builder(exe, sizeof exe);
+     argv[0] = exe; argv[1] = "update-check"; argv[2] = NULL;
+@@ -1130,7 +1140,8 @@ static void upd_start_fetch(void)
+     char exe[LAUNCHER_PATH + 64];
+     const char *argv[3];
+ 
+-    if (!upd_offered() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
++    if (!upd_offered() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING ||
++        g_bf_picking)
+         return;
+     if (!g_upd_has_asset) {
+         /* No archive this launcher can install: the release's page. */
+@@ -2911,13 +2922,15 @@ static void set_tab(Tab t)
      g_sel = 0;
  }
  
@@ -60,7 +93,7 @@ index 12c482d..e1bbcac 100644
      if (g_sel >= g_rows_on_tab)
          g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
  }
-@@ -2963,6 +2968,13 @@ static int g_home_sel;
+@@ -2963,6 +2976,12 @@ static int g_home_sel;
  static void home_move(int d);
  static void home_activate(int which);
  static void about_toggle(int i);
@@ -69,12 +102,11 @@ index 12c482d..e1bbcac 100644
 +static int  bf_default_shown(void);
 +static ThemeRect bf_row_rect(void);
 +static ThemeRect bf_button_rect(int col);
-+static int  g_bf_col, g_bf_picking;
 +static void bf_change(const char *dir);
  static ThemeRect upd_cancel_rect(void);
  static int  upd_can_cancel(void);
  
-@@ -2991,9 +3003,20 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+@@ -2991,9 +3010,20 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
              lhost_close();
          return;
      }
@@ -98,15 +130,15 @@ index 12c482d..e1bbcac 100644
      }
  
      if (g_tab == TAB_INPUT) {
-@@ -3374,6 +3397,7 @@ static void release_tick(void)
+@@ -3374,6 +3404,7 @@ static void release_tick(void)
          /* Built: the game's own files now name it, and the settings are
           * its; then the ordinary launcher, Play and all. */
          g_rel_stale = 0;
-+        g_bf_moved = 0;
++        g_bf_moved = g_bf_missing = 0;
          read_title();
          settings_load();
          build_rows();
-@@ -3437,8 +3461,8 @@ static void draw_setup(void)
+@@ -3437,8 +3468,8 @@ static void draw_setup(void)
      /* Built by another release (or one whose game has gone): say which,
       * without guessing whether this one replaced it or was downloaded
       * beside it, since both find the same folder. A version is a release
@@ -117,26 +149,59 @@ index 12c482d..e1bbcac 100644
      tag_short(built, sizeof built, g_rel_built, g_release_version);
      tag_short(running, sizeof running, g_release_version, g_rel_built);
      if (other)
-@@ -3459,12 +3483,16 @@ static void draw_setup(void)
+@@ -3459,12 +3490,23 @@ static void draw_setup(void)
      p.x = 60; p.y = 104; p.w = g_cw - 120; p.h = 140;
      theme_panel(p, 0.2);
      r.x = p.x + 24; r.y = p.y + 18; r.w = p.w - 48; r.h = 26;
 -    theme_text(r, g_rel_moved ? "The game's files have moved"
-+    theme_text(r, g_bf_moved ? "Build the game in its new folder"
++    theme_text(r, g_bf_missing ? "The build folder can't be found"
++                  : g_bf_moved ? "Build the game in its new folder"
 +                  : g_rel_moved ? "The game's files have moved"
                    : other ? "Build the game for this version"
                    : g_rel_stale ? "Build the game again" : "Your copy of the game",
                 15, 700, THEME_TEXT, THEME_LEFT);
      r.y += 36; r.h = 80;
 -    theme_text_wrapped(r, g_rel_moved
-+    theme_text_wrapped(r, g_bf_moved
++    if (g_bf_missing)
++        snprintf(stale, sizeof stale,
++                 "The game is built in %.200s, which is not there now. Connect the drive "
++                 "it is on and start again, or build in the default folder instead.",
++                 g_bf_custom);
++    theme_text_wrapped(r, g_bf_missing ? stale
++        : g_bf_moved
 +        ? "Your saves and settings were copied to the new build folder. Build the "
 +          "game there from the same disc, which takes a minute or two."
 +        : g_rel_moved
          ? "The game is built, but the folder it was built from is no longer where "
            "it was. Choose where it is now, or the disc image: the game is linked to "
            "it again in a few seconds, with nothing rebuilt. Your saves stay."
-@@ -3767,6 +3795,12 @@ static void setup_char(unsigned ch)
+@@ -3490,13 +3532,14 @@ static void draw_setup(void)
+     }
+     for (i = 1; i <= 3; i++) {
+         static const char *const k_labels[] = { "", "DISC IMAGE...", "FOLDER...", "BUILD" };
+-        const char *label = (i == 3 && g_rel_moved) ? "LINK AGAIN"
++        const char *label = (i == 3 && g_bf_missing) ? "USE DEFAULT"
++                          : (i == 3 && g_rel_moved) ? "LINK AGAIN"
+                           : (i == 3 && g_rel_stale) ? "BUILD AGAIN" : k_labels[i];
+ 
+         r = setup_rect(i);
+         theme_panel(r, g_setup_sel == i ? 0.9 : 0.3);
+         theme_text(r, label, 12, 700,
+-                   (i == 3 && !g_source[0]) ? THEME_TEXT_DIM : THEME_TEXT, THEME_CENTRE);
++                   (i == 3 && !g_source[0] && !g_bf_missing) ? THEME_TEXT_DIM : THEME_TEXT, THEME_CENTRE);
+     }
+ 
+     r.x = 60; r.y = 416; r.w = g_cw - 120; r.h = 290;
+@@ -3676,6 +3719,8 @@ static void setup_activate(int i)
+         if (!lhost_pick(i == 2))
+             snprintf(g_rel_note, sizeof g_rel_note,
+                      "No file dialog here: type or paste the path in the box.");
++    } else if (g_bf_missing) {
++        bf_forget_missing();
+     } else {
+         release_start_build();
+     }
+@@ -3767,6 +3812,12 @@ static void setup_char(unsigned ch)
  
  void launcher_picked(const char *path)
  {
@@ -149,7 +214,7 @@ index 12c482d..e1bbcac 100644
      if (!path) {
          snprintf(g_rel_note, sizeof g_rel_note,
                   "Nothing chosen. If no dialog appeared, type or paste the path in the box.");
-@@ -4460,6 +4494,12 @@ static void draw_home(void)
+@@ -4460,6 +4511,12 @@ static void draw_home(void)
                                "settings are kept either way.", 10, THEME_SLATE);
          r.y += 34;
      }
@@ -162,7 +227,7 @@ index 12c482d..e1bbcac 100644
      if (g_upd_error[0]) {
          int bottom = g_ch - 110;
  
-@@ -4631,6 +4671,482 @@ static void sea_updating(void)
+@@ -4631,6 +4688,701 @@ static void sea_updating(void)
  
  /* ---- the About tab's update choices ---- */
  
@@ -173,22 +238,30 @@ index 12c482d..e1bbcac 100644
 + * its settings in it. The player can choose another place for it, on the
 + * About tab: the choice is kept in build-folder.txt in the toolkit's own
 + * data folder, the one the default builds folder is in, and reaches the
-+ * builder as XBOXRECOMP_BUILD_DIR, which this launcher sets for itself and
-+ * so for everything it starts. An XBOXRECOMP_BUILD_DIR set from outside (a
-+ * script, a test) still wins, and the row says so instead of offering a
-+ * change. Changing it copies the saves and the small files that go with
-+ * the build (settings, the remembered disc, update choices) into the new
-+ * folder and builds the game there again; the old folder is left as it
-+ * was, for the player to delete. */
++ * builder as XBOXRECOMP_BUILD_DIR, which this launcher sets for itself, and
++ * so for everything it starts, with XBOXRECOMP_BUILD_DIR_FROM_LAUNCHER=1
++ * beside it. Without that mark the variable was set from outside (a script,
++ * a test): it wins, and the row says so instead of offering a change.
++ *
++ * Changing it saves the launcher's settings, then copies the saves and the
++ * small files that go with the build (settings, the remembered disc, update
++ * choices) into a staging folder beside the new one, renames that into
++ * place, and only then remembers the new folder; the game is built there
++ * again from the remembered disc. Any failure removes the staging folder
++ * and changes nothing. The old folder is left as it was, for the player to
++ * delete. It is refused while a build or an update runs, while a cut-short
++ * build may still hold saves (game.partial), and while the disc the game
++ * was built from is gone (the new folder could not be built from it). */
 +#ifdef _WIN32
 +#define LAUNCHER_SEP '\\'
 +#else
 +#define LAUNCHER_SEP '/'
 +#endif
-+static char g_bf_custom[LAUNCHER_PATH];  /* the player's choice; "" = default */
++#define BF_MARK "XBOXRECOMP_BUILD_DIR_FROM_LAUNCHER"
 +static int  g_bf_env;                    /* XBOXRECOMP_BUILD_DIR set from outside */
-+/* g_bf_col: About's folder row, 0 Change, 1 Default; g_bf_picking: the
-+ * open dialog is for that row (both declared with nav, above). */
++/* g_bf_col (About's folder row, 0 Change, 1 Default), g_bf_picking (the
++ * open dialog is for that row) and g_bf_missing (the chosen folder is not
++ * there) are declared with the setup screen's state, above. */
 +
 +/* The toolkit's data folder: where the default builds folder and
 + * build-folder.txt are. */
@@ -230,19 +303,46 @@ index 12c482d..e1bbcac 100644
 +
 +    if (!bf_base(base, sizeof base))
 +        return 0;
-+    snprintf(out, n, "%s%cbuild-folder.txt", base, LAUNCHER_SEP);
-+    return 1;
++    return (size_t)snprintf(out, n, "%s%cbuild-folder.txt", base, LAUNCHER_SEP) < n;
 +}
 +
 +static void bf_setenv(const char *dir)
 +{
 +#ifdef _WIN32
 +    _putenv_s("XBOXRECOMP_BUILD_DIR", dir ? dir : "");
++    _putenv_s(BF_MARK, dir ? "1" : "");
 +#else
-+    if (dir)
++    if (dir) {
 +        setenv("XBOXRECOMP_BUILD_DIR", dir, 1);
-+    else
++        setenv(BF_MARK, "1", 1);
++    } else {
 +        unsetenv("XBOXRECOMP_BUILD_DIR");
++        unsetenv(BF_MARK);
++    }
++#endif
++}
++
++/* What the entry is, without following a link or a junction: 1 a plain
++ * folder, 2 a plain file, 3 anything else (a link, a device), 0 not there,
++ * -1 it could not be told. */
++static int bf_kind(const char *path)
++{
++#ifdef _WIN32
++    DWORD a = GetFileAttributesA(path), err;
++
++    if (a == INVALID_FILE_ATTRIBUTES) {
++        err = GetLastError();
++        return (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) ? 0 : -1;
++    }
++    if (a & FILE_ATTRIBUTE_REPARSE_POINT)
++        return 3;
++    return (a & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 2;
++#else
++    struct stat st;
++
++    if (lstat(path, &st) != 0)
++        return (errno == ENOENT || errno == ENOTDIR) ? 0 : -1;
++    return S_ISDIR(st.st_mode) ? 1 : S_ISREG(st.st_mode) ? 2 : 3;
 +#endif
 +}
 +
@@ -251,6 +351,7 @@ index 12c482d..e1bbcac 100644
 +{
 +    char path[LAUNCHER_PATH + 32], text[LAUNCHER_PATH + 8];
 +    const char *env = getenv("XBOXRECOMP_BUILD_DIR");
++    const char *mark = getenv(BF_MARK);
 +    size_t len;
 +
 +    g_bf_custom[0] = '\0';
@@ -259,29 +360,119 @@ index 12c482d..e1bbcac 100644
 +        len = strcspn(text, "\r\n");
 +        text[len] = '\0';
 +    }
-+    if (env && *env) {
-+        /* Set by this launcher for the one it started after an update, or
-+         * by someone else: only the first is the player's choice. */
-+        if (text[0] && strcmp(env, text) == 0)
-+            snprintf(g_bf_custom, sizeof g_bf_custom, "%s", text);
-+        else
-+            g_bf_env = 1;
++    if (env && *env && !(mark && strcmp(mark, "1") == 0)) {
++        g_bf_env = 1;                   /* from outside: it wins */
 +        return;
 +    }
++    /* Set by a launcher before this one (the one an update replaced), or
++     * not at all: the file is the answer either way. */
 +    if (text[0]) {
 +        snprintf(g_bf_custom, sizeof g_bf_custom, "%s", text);
 +        bf_setenv(g_bf_custom);
++        /* A drive since disconnected, a folder since moved: said on the
++         * setup screen, which offers the default instead. */
++        g_bf_missing = bf_kind(g_bf_custom) != 1;
++    } else {
++        bf_setenv(NULL);
 +    }
 +}
 +
-+/* Copy one file, replacing nothing: 1 when copied or when there is no
-+ * such file to copy. */
-+static int bf_copy_file(const char *from, const char *to)
++/* `path` made absolute, through every link and junction in the part of
++ * it that exists, so two spellings of one place compare equal. */
++static int bf_resolve(const char *path, char *out, size_t n)
++{
++    char head[LAUNCHER_PATH], tail[LAUNCHER_PATH], real[LAUNCHER_PATH];
++    size_t len;
++    int kind;
++
++#ifdef _WIN32
++    DWORD got = GetFullPathNameA(path, sizeof head, head, NULL);
++
++    if (!got || got >= sizeof head)
++        return 0;
++#else
++    if (path[0] != '/')
++        return 0;
++    snprintf(head, sizeof head, "%s", path);
++#endif
++    tail[0] = '\0';
++    /* Up to the deepest part that is there. */
++    while ((kind = bf_kind(head)) == 0) {
++        char *cut = strrchr(head, LAUNCHER_SEP);
++        char rest[LAUNCHER_PATH];
++        int at_root = cut && (cut == head || (cut == head + 2 && head[1] == ':'));
++
++        if (!cut || !cut[1])
++            return 0;
++        /* "/x" or "D:\x": the root keeps its separator, the tail drops it. */
++        snprintf(rest, sizeof rest, "%s%s", at_root ? cut + 1 : cut, tail);
++        snprintf(tail, sizeof tail, "%s", rest);
++        cut[at_root ? 1 : 0] = '\0';
++    }
++    if (kind < 0)
++        return 0;
++#ifdef _WIN32
++    {
++        HANDLE h = CreateFileA(head, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
++                               NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
++        DWORD r;
++
++        if (h == INVALID_HANDLE_VALUE)
++            return 0;
++        r = GetFinalPathNameByHandleA(h, real, sizeof real, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
++        CloseHandle(h);
++        if (!r || r >= sizeof real)
++            return 0;
++        if (strncmp(real, "\\\\?\\UNC\\", 8) == 0)
++            memmove(real + 1, real + 7, strlen(real + 7) + 1);    /* \\server\share */
++        else if (strncmp(real, "\\\\?\\", 4) == 0)
++            memmove(real, real + 4, strlen(real + 4) + 1);
++    }
++#else
++    {
++        char *r = realpath(head, NULL);     /* sized by the C library */
++
++        if (!r)
++            return 0;
++        len = strlen(r);
++        if (len >= sizeof real) {
++            free(r);
++            return 0;
++        }
++        memcpy(real, r, len + 1);
++        free(r);
++    }
++#endif
++    len = strlen(real);
++    while (len > 1 && real[len - 1] == LAUNCHER_SEP && !(len == 3 && real[1] == ':'))
++        real[--len] = '\0';
++    return (size_t)snprintf(out, n, "%s%s", real, tail) < n;
++}
++
++/* `inner` is `outer` or inside it, case aside on Windows. */
++static int bf_within(const char *inner, const char *outer)
++{
++    size_t n = strlen(outer);
++
++    while (n > 1 && (outer[n - 1] == '/' || outer[n - 1] == '\\'))
++        n--;
++#ifdef _WIN32
++    if (_strnicmp(inner, outer, n) != 0)
++#else
++    if (strncmp(inner, outer, n) != 0)
++#endif
++        return 0;
++    return inner[n] == '\0' || inner[n] == '/' || inner[n] == '\\';
++}
++
++/* Copy one file, replacing nothing: 1 when copied, or when it was not
++ * there and `optional`. */
++static int bf_copy_file(const char *from, const char *to, int optional)
 +{
 +#ifdef _WIN32
 +    if (CopyFileA(from, to, TRUE))
 +        return 1;
-+    return GetLastError() == ERROR_FILE_NOT_FOUND;
++    return optional && GetLastError() == ERROR_FILE_NOT_FOUND;
 +#else
 +    char buf[65536];
 +    size_t got;
@@ -289,7 +480,7 @@ index 12c482d..e1bbcac 100644
 +    FILE *in = fopen(from, "rb"), *out;
 +
 +    if (!in)
-+        return errno == ENOENT;
++        return optional && errno == ENOENT;
 +    out = fopen(to, "wbx");
 +    if (!out) {
 +        fclose(in);
@@ -303,22 +494,12 @@ index 12c482d..e1bbcac 100644
 +#endif
 +}
 +
-+/* What the entry is, without following a link or a junction: 1 a plain
-+ * folder, 2 a plain file, 0 anything else (or gone). */
-+static int bf_kind(const char *path)
++static int bf_make_dir(const char *path)
 +{
 +#ifdef _WIN32
-+    DWORD a = GetFileAttributesA(path);
-+
-+    if (a == INVALID_FILE_ATTRIBUTES || (a & FILE_ATTRIBUTE_REPARSE_POINT))
-+        return 0;
-+    return (a & FILE_ATTRIBUTE_DIRECTORY) ? 1 : 2;
++    return CreateDirectoryA(path, NULL) != 0;
 +#else
-+    struct stat st;
-+
-+    if (lstat(path, &st) != 0)
-+        return 0;
-+    return S_ISDIR(st.st_mode) ? 1 : S_ISREG(st.st_mode) ? 2 : 0;
++    return mkdir(path, 0755) == 0;
 +#endif
 +}
 +
@@ -341,8 +522,9 @@ index 12c482d..e1bbcac 100644
 +    if (kind == 1)
 +        c->ok = bf_copy_tree(a, b, c->depth + 1);
 +    else if (kind == 2)
-+        c->ok = bf_copy_file(a, b);
-+    /* A link inside a save folder is not the game's: left behind. */
++        c->ok = bf_copy_file(a, b, 0);
++    else
++        c->ok = kind == 3;  /* a link is not the game's own: left behind */
 +    return c->ok;
 +}
 +
@@ -351,17 +533,39 @@ index 12c482d..e1bbcac 100644
 +{
 +    BfCopy c;
 +
-+    if (depth > 16)
++    if (depth > 16 || !bf_make_dir(to))
 +        return 0;
-+#ifdef _WIN32
-+    if (!CreateDirectoryA(to, NULL))
-+        return 0;
-+#else
-+    if (mkdir(to, 0755) != 0)
-+        return 0;
-+#endif
 +    c.from = from; c.to = to; c.ok = 1; c.depth = depth;
 +    return upd_each(from, bf_copy_entry, &c) && c.ok;
++}
++
++/* Remove a folder this launcher made, and all in it. */
++static int bf_rm_entry(const char *name, void *ctx);
++
++static int bf_rmtree(const char *path)
++{
++    int kind = bf_kind(path);
++
++    if (kind == 0)
++        return 1;
++    if (kind == 1) {
++        upd_each(path, bf_rm_entry, (void *)path);
++#ifdef _WIN32
++        return RemoveDirectoryA(path) != 0;
++#else
++        return rmdir(path) == 0;
++#endif
++    }
++    return upd_remove(path);
++}
++
++static int bf_rm_entry(const char *name, void *ctx)
++{
++    char p[LAUNCHER_PATH];
++
++    if ((size_t)snprintf(p, sizeof p, "%s%c%s", (const char *)ctx, LAUNCHER_SEP, name) < sizeof p)
++        bf_rmtree(p);
++    return 1;
 +}
 +
 +/* The game's save folders, as the builder's is_save_dir names them. */
@@ -388,6 +592,7 @@ index 12c482d..e1bbcac 100644
 +{
 +    BfSaves *s = (BfSaves *)ctx;
 +    char a[LAUNCHER_PATH], b[LAUNCHER_PATH];
++    int kind;
 +
 +    if (!bf_save_dir(name))
 +        return 1;
@@ -396,39 +601,28 @@ index 12c482d..e1bbcac 100644
 +        s->ok = 0;
 +        return 0;
 +    }
-+    if (bf_kind(a) == 1)
++    kind = bf_kind(a);
++    if (kind == 1)
 +        s->ok = bf_copy_tree(a, b, 0);
++    else
++        s->ok = kind == 2 || kind == 3;     /* not a save folder: not copied */
 +    return s->ok;
 +}
 +
-+/* Whether a folder has anything in it; 0 when it is not there. */
++typedef struct { int found; } BfAny;
++
 +static int bf_has_any(const char *name, void *ctx)
 +{
 +    (void)name;
-+    *(int *)ctx = 1;
++    ((BfAny *)ctx)->found = 1;
 +    return 0;
 +}
 +
-+/* `inner` is `outer` or inside it, case aside on Windows. */
-+static int bf_within(const char *inner, const char *outer)
-+{
-+    size_t n = strlen(outer);
-+
-+    while (n > 1 && (outer[n - 1] == '/' || outer[n - 1] == '\\'))
-+        n--;
-+#ifdef _WIN32
-+    if (_strnicmp(inner, outer, n) != 0)
-+#else
-+    if (strncmp(inner, outer, n) != 0)
-+#endif
-+        return 0;
-+    return inner[n] == '\0' || inner[n] == '/' || inner[n] == '\\';
-+}
-+
-+/* Write (or, for the default, remove) build-folder.txt, whole or not at all. */
++/* Write (or, for the default, remove) build-folder.txt, whole or not at
++ * all, through a file of this launcher's own. */
 +static int bf_save_pointer(const char *dir)
 +{
-+    char path[LAUNCHER_PATH + 32], tmp[LAUNCHER_PATH + 40], base[LAUNCHER_PATH];
++    char path[LAUNCHER_PATH + 32], tmp[LAUNCHER_PATH + 64], base[LAUNCHER_PATH];
 +    FILE *f;
 +    int ok;
 +
@@ -437,8 +631,12 @@ index 12c482d..e1bbcac 100644
 +    if (!dir)
 +        return upd_remove(path);
 +    upd_mkdir(base);
-+    snprintf(tmp, sizeof tmp, "%s.tmp", path);
-+    f = fopen(tmp, "wb");
++#ifdef _WIN32
++    snprintf(tmp, sizeof tmp, "%s.%lu.tmp", path, (unsigned long)GetCurrentProcessId());
++#else
++    snprintf(tmp, sizeof tmp, "%s.%lu.tmp", path, (unsigned long)getpid());
++#endif
++    f = fopen(tmp, "wbx");      /* never one that is there already */
 +    if (!f)
 +        return 0;
 +    ok = fprintf(f, "%s\n", dir) > 0;
@@ -453,68 +651,148 @@ index 12c482d..e1bbcac 100644
 +    return ok;
 +}
 +
-+/* Build in `dir` from now on (NULL: the default folder). The saves and the
-+ * build's small files are copied first; nothing of the old folder is
-+ * changed, and on any failure nothing is switched. */
++/* From now on, build in `next` (resolved), as `dir` (NULL: the default). */
++static void bf_switch(const char *dir, const char *next)
++{
++    snprintf(g_bf_custom, sizeof g_bf_custom, "%s", dir ? dir : "");
++    bf_setenv(dir);
++    g_bf_missing = 0;
++    snprintf(g_user_dir, sizeof g_user_dir, "%s", next);
++    recomp_settings_set_title_dir(g_user_dir);
++    settings_load();
++    build_rows();
++    g_source[0] = '\0';
++    g_source_remembered[0] = '\0';
++    g_source_chosen = 0;
++    g_rel_error[0] = '\0';
++    release_status();
++}
++
++/* The chosen folder has gone (a drive unplugged): back to the default,
++ * with nothing to copy, since nothing there can be reached. */
++static void bf_forget_missing(void)
++{
++    char base[LAUNCHER_PATH], next[LAUNCHER_PATH + 32];
++
++    if (!bf_base(base, sizeof base) || !bf_save_pointer(NULL)) {
++        snprintf(g_rel_error, sizeof g_rel_error,
++                 "The default build folder could not be set up (%s).", g_user_dir);
++        return;
++    }
++    snprintf(next, sizeof next, "%s%cbuilds%c%08X", base, LAUNCHER_SEP, LAUNCHER_SEP, g_title_id);
++    bf_switch(NULL, next);
++}
++
++/* Build in `dir` from now on (NULL: the default folder): see above. */
 +static void bf_change(const char *dir)
 +{
 +    static const char *const k_files[] = {
 +        "source.json", "update.json", "update.txt",
 +        "notes-installed.txt", "notes-latest.txt",
 +    };
-+    char base[LAUNCHER_PATH], next[LAUNCHER_PATH], a[LAUNCHER_PATH + 64],
-+         b[LAUNCHER_PATH + 64], old[LAUNCHER_PATH], settings[LAUNCHER_PATH];
-+    const char *settings_name;
++    char base[LAUNCHER_PATH], root[LAUNCHER_PATH], next[LAUNCHER_PATH], stage[LAUNCHER_PATH],
++         old[LAUNCHER_PATH], rel[LAUNCHER_PATH], a[LAUNCHER_PATH + 64], b[LAUNCHER_PATH + 64],
++         settings[LAUNCHER_PATH];
++    const char *settings_name = NULL;
 +    BfSaves s;
-+    int any = 0;
++    BfAny any = { 0 };
++    int kind, listed;
 +    size_t i;
 +
 +    g_save_error[0] = '\0';
 +    if (g_bf_env)
 +        return;
++    if (g_rel != REL_READY || g_upd_job != UPD_IDLE) {
++        snprintf(g_save_error, sizeof g_save_error,
++                 "The build folder can't change while a build or an update runs.");
++        return;
++    }
++    /* Where the new one goes, and where the old one and this release are,
++     * each as the file system has it. */
 +    if (dir) {
 +        while (*dir == ' ')
 +            dir++;
-+        if (!*dir)
-+            return;
-+        if ((size_t)snprintf(next, sizeof next, "%s%c%08X", dir, LAUNCHER_SEP, g_title_id)
-+                >= sizeof next - 300) {
-+            snprintf(g_save_error, sizeof g_save_error, "That folder's path is too long.");
++        if (!*dir || !bf_resolve(dir, root, sizeof root)) {
++            snprintf(g_save_error, sizeof g_save_error, "That folder can't be used.");
 +            return;
 +        }
 +    } else {
-+        if (!bf_base(base, sizeof base))
++        if (!bf_base(base, sizeof base)) {
 +            return;
-+        snprintf(next, sizeof next, "%s%cbuilds%c%08X", base, LAUNCHER_SEP, LAUNCHER_SEP,
-+                 g_title_id);
++        }
++        upd_mkdir(base);
++        snprintf(a, sizeof a, "%s%cbuilds", base, LAUNCHER_SEP);
++        upd_mkdir(a);
++        if (!bf_resolve(a, root, sizeof root))
++            return;
 +    }
-+    if (bf_within(next, g_user_dir) || bf_within(g_user_dir, next)) {
-+        snprintf(g_save_error, sizeof g_save_error, bf_within(g_user_dir, next) &&
-+                 bf_within(next, g_user_dir) ? "The game is already built there."
-+                 : "Choose a folder outside the one the game is built in now.");
++    if ((size_t)snprintf(next, sizeof next, "%s%c%08X", root, LAUNCHER_SEP, g_title_id)
++            >= sizeof next - 300 ||
++        !bf_resolve(g_user_dir, old, sizeof old) || !bf_resolve(g_release_dir, rel, sizeof rel)) {
++        snprintf(g_save_error, sizeof g_save_error, "That folder's path is too long.");
 +        return;
 +    }
-+    upd_each(next, bf_has_any, &any);
-+    if (any) {
++    if (bf_within(next, old) && bf_within(old, next)) {
++        snprintf(g_save_error, sizeof g_save_error, "The game is already built there.");
++        return;
++    }
++    if (bf_within(next, old) || bf_within(old, next) || bf_within(next, rel)) {
 +        snprintf(g_save_error, sizeof g_save_error,
-+                 "%.120s already has things in it. Choose another folder, or empty "
-+                 "that one first.", next);
++                 "Choose a folder outside the one the game is built in now, and outside "
++                 "this release's own folder.");
++        return;
++    }
++    /* Saves a cut-short build moved aside are put back by the next build,
++     * in the old folder: not left there unseen. */
++    snprintf(a, sizeof a, "%s%cgame.partial", old, LAUNCHER_SEP);
++    if (bf_kind(a) != 0) {
++        snprintf(g_save_error, sizeof g_save_error,
++                 "A build was cut short here. Build the game once (Home, or start "
++                 "again) before moving it.");
++        return;
++    }
++    /* The new folder is built from the same disc, so it must still be there. */
++    if (!g_source_remembered[0] || bf_kind(g_source_remembered) <= 0) {
++        snprintf(g_save_error, sizeof g_save_error,
++                 "The disc the game was built from (%.150s) is not there any more, and the "
++                 "new folder would be built from it. Put it back first.",
++                 g_source_remembered[0] ? g_source_remembered : "none remembered");
++        return;
++    }
++    kind = bf_kind(next);
++    if (kind == 1) {
++        listed = upd_each(next, bf_has_any, &any);
++        if (!listed && !any.found)
++            kind = -1;
++    }
++    if (kind < 0 || kind > 1 || any.found) {
++        snprintf(g_save_error, sizeof g_save_error,
++                 "%.150s is already there with things in it. Choose another folder, or "
++                 "empty that one first.", next);
++        return;
++    }
++    /* What is chosen but not yet written goes too. */
++    if (!settings_save()) {
++        snprintf(g_save_error, sizeof g_save_error,
++                 "Your settings could not be saved, so the game stays where it is.");
++        return;
++    }
++    snprintf(stage, sizeof stage, "%s.moving", next);
++    if (bf_kind(stage) != 0) {
++        snprintf(g_save_error, sizeof g_save_error,
++                 "%.150s is in the way: delete it, then try again.", stage);
 +        return;
 +    }
 +    if (dir)
-+        upd_mkdir(dir);
-+    snprintf(a, sizeof a, "%s%cgame", next, LAUNCHER_SEP);
-+    if (!upd_mkdir(next) || !upd_mkdir(a)) {
-+        snprintf(g_save_error, sizeof g_save_error, "%.120s cannot be created there.", next);
-+        return;
-+    }
++        upd_mkdir(root);
++    s.ok = bf_make_dir(stage);
++    snprintf(b, sizeof b, "%s%cgame", stage, LAUNCHER_SEP);
++    s.ok = s.ok && bf_make_dir(b);
 +    /* The saves: the game's E: drive is its game folder. */
-+    snprintf(a, sizeof a, "%s%cgame", g_user_dir, LAUNCHER_SEP);
-+    snprintf(b, sizeof b, "%s%cgame", next, LAUNCHER_SEP);
-+    s.from = a; s.to = b; s.ok = 1;
-+    upd_each(a, bf_copy_save, &s);
++    snprintf(a, sizeof a, "%s%cgame", old, LAUNCHER_SEP);
++    s.from = a; s.to = b;
++    s.ok = s.ok && upd_each(a, bf_copy_save, &s) && s.ok;
 +    /* The settings, the remembered disc and the update choices. */
-+    settings_name = NULL;
 +    if (recomp_settings_path(g_title_id, settings, sizeof settings)) {
 +        const char *s1 = strrchr(settings, '/'), *s2 = strrchr(settings, '\\');
 +
@@ -526,35 +804,41 @@ index 12c482d..e1bbcac 100644
 +
 +        if (!name || !*name)
 +            continue;
-+        snprintf(a, sizeof a, "%s%c%s", g_user_dir, LAUNCHER_SEP, name);
-+        snprintf(b, sizeof b, "%s%c%s", next, LAUNCHER_SEP, name);
-+        s.ok = bf_copy_file(a, b);
++        snprintf(a, sizeof a, "%s%c%s", old, LAUNCHER_SEP, name);
++        snprintf(b, sizeof b, "%s%c%s", stage, LAUNCHER_SEP, name);
++        s.ok = bf_copy_file(a, b, 1);
 +    }
++    /* Into place: an empty folder of that name gives way. */
++    if (s.ok && kind == 1) {
++#ifdef _WIN32
++        s.ok = RemoveDirectoryA(next) != 0;
++#else
++        s.ok = rmdir(next) == 0;
++#endif
++    }
++#ifdef _WIN32
++    s.ok = s.ok && MoveFileExA(stage, next, MOVEFILE_WRITE_THROUGH);
++#else
++    s.ok = s.ok && rename(stage, next) == 0;
++#endif
 +    if (!s.ok) {
++        bf_rmtree(stage);
 +        snprintf(g_save_error, sizeof g_save_error,
-+                 "Your saves and settings could not all be copied to %.120s, so the "
++                 "Your saves and settings could not all be copied to %.150s, so the "
 +                 "game stays where it is.", next);
 +        return;
 +    }
-+    if (!bf_save_pointer(dir)) {
++    if (!bf_save_pointer(dir ? root : NULL)) {
++        bf_rmtree(next);
 +        snprintf(g_save_error, sizeof g_save_error,
 +                 "The new build folder could not be remembered, so the game stays "
 +                 "where it is.");
 +        return;
 +    }
-+    snprintf(g_bf_custom, sizeof g_bf_custom, "%s", dir ? dir : "");
-+    bf_setenv(dir);
-+    snprintf(old, sizeof old, "%s", g_user_dir);
-+    snprintf(g_user_dir, sizeof g_user_dir, "%s", next);
-+    recomp_settings_set_title_dir(g_user_dir);
-+    settings_load();
-+    build_rows();
-+    g_source[0] = '\0';
-+    g_source_chosen = 0;
-+    release_status();
++    bf_switch(dir ? root : NULL, next);
 +    g_bf_moved = g_rel != REL_READY;
 +    snprintf(g_rel_note, sizeof g_rel_note,
-+             "The old folder is left as it was: %.130s. Delete it once the game "
++             "The old folder is left as it was: %.200s. Delete it once the game "
 +             "runs from the new one.", old);
 +}
 +
@@ -645,7 +929,7 @@ index 12c482d..e1bbcac 100644
  static ThemeRect about_toggle_rect(int i)
  {
      ThemeRect r;
-@@ -4653,8 +5169,9 @@ static void draw_about_updates(void)
+@@ -4653,8 +5405,9 @@ static void draw_about_updates(void)
      for (i = 0; i < 2; i++) {
          ThemeRect row = about_toggle_rect(i), box, label;
          int on = i == 0 ? g_upd_on_start : g_upd_auto;
@@ -656,7 +940,7 @@ index 12c482d..e1bbcac 100644
          box.x = row.x + 18; box.y = row.y + 11; box.w = 18; box.h = 18;
          theme_fill(box, 3.0, THEME_BRASS, 1.0);
          if (!on) {
-@@ -4663,7 +5180,7 @@ static void draw_about_updates(void)
+@@ -4663,7 +5416,7 @@ static void draw_about_updates(void)
              theme_fill(in, 2.0, THEME_NAVY, 1.0);
          }
          label = row; label.x += 50; label.w -= 60;
@@ -665,7 +949,7 @@ index 12c482d..e1bbcac 100644
      }
      r.y = about_toggle_rect(1).y + 52; r.h = 40;
      if (g_upd_when) {
-@@ -4972,6 +5489,8 @@ static void draw(void)
+@@ -4972,6 +5725,8 @@ static void draw(void)
              "A native build of an Xbox game, not an emulator. Settings "
              "chosen here are written to a file the game reads when it starts.",
              11, THEME_TEXT_DIM);
@@ -674,7 +958,7 @@ index 12c482d..e1bbcac 100644
          if (upd_available())
              draw_about_updates();
      }
-@@ -5091,6 +5610,11 @@ void launcher_init(void)
+@@ -5091,6 +5846,11 @@ void launcher_init(void)
                  release_start_build();
          }
      }
@@ -686,7 +970,7 @@ index 12c482d..e1bbcac 100644
      /* RECOMP_LAUNCHER_BUILD=<image or folder>: build from it straight away,
       * for a front end that already knows where the disc is, and for a
       * script checking the whole path. */
-@@ -5205,10 +5729,21 @@ void launcher_click(int mx, int my)
+@@ -5205,10 +5965,21 @@ void launcher_click(int mx, int my)
          }
          return;
      }
@@ -709,7 +993,7 @@ index 12c482d..e1bbcac 100644
                  about_toggle(i);
                  return;
              }
-@@ -5278,10 +5813,19 @@ void launcher_hover(int mx, int my)
+@@ -5278,10 +6049,19 @@ void launcher_hover(int mx, int my)
                  g_home_sel = i;
          return;
      }
