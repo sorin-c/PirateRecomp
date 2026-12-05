@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 12c482d..edbfe13 100644
+index 12c482d..022707c 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -39,6 +39,7 @@
@@ -156,7 +156,23 @@ index 12c482d..edbfe13 100644
      }
  
      if (g_tab == TAB_INPUT) {
-@@ -3374,6 +3410,7 @@ static void release_tick(void)
+@@ -3251,6 +3287,15 @@ static void release_start_build(void)
+     char exe[LAUNCHER_PATH + 64];
+     const char *argv[5];
+ 
++    /* Not into a chosen build folder that has gone: it would be made
++     * afresh, without the saves that went with it. */
++    if (g_bf_missing) {
++        snprintf(g_rel_note, sizeof g_rel_note,
++                 "Connect the drive the build folder is on and start again, or use "
++                 "the default folder.");
++        return;
++    }
++
+     if (!g_source[0]) {
+         snprintf(g_rel_note, sizeof g_rel_note,
+                  "Choose the disc image or the game's folder first.");
+@@ -3374,6 +3419,7 @@ static void release_tick(void)
          /* Built: the game's own files now name it, and the settings are
           * its; then the ordinary launcher, Play and all. */
          g_rel_stale = 0;
@@ -164,7 +180,7 @@ index 12c482d..edbfe13 100644
          read_title();
          settings_load();
          build_rows();
-@@ -3437,8 +3474,8 @@ static void draw_setup(void)
+@@ -3437,8 +3483,8 @@ static void draw_setup(void)
      /* Built by another release (or one whose game has gone): say which,
       * without guessing whether this one replaced it or was downloaded
       * beside it, since both find the same folder. A version is a release
@@ -175,7 +191,7 @@ index 12c482d..edbfe13 100644
      tag_short(built, sizeof built, g_rel_built, g_release_version);
      tag_short(running, sizeof running, g_release_version, g_rel_built);
      if (other)
-@@ -3459,12 +3496,23 @@ static void draw_setup(void)
+@@ -3459,12 +3505,23 @@ static void draw_setup(void)
      p.x = 60; p.y = 104; p.w = g_cw - 120; p.h = 140;
      theme_panel(p, 0.2);
      r.x = p.x + 24; r.y = p.y + 18; r.w = p.w - 48; r.h = 26;
@@ -201,7 +217,7 @@ index 12c482d..edbfe13 100644
          ? "The game is built, but the folder it was built from is no longer where "
            "it was. Choose where it is now, or the disc image: the game is linked to "
            "it again in a few seconds, with nothing rebuilt. Your saves stay."
-@@ -3490,13 +3538,14 @@ static void draw_setup(void)
+@@ -3490,13 +3547,14 @@ static void draw_setup(void)
      }
      for (i = 1; i <= 3; i++) {
          static const char *const k_labels[] = { "", "DISC IMAGE...", "FOLDER...", "BUILD" };
@@ -218,7 +234,14 @@ index 12c482d..edbfe13 100644
      }
  
      r.x = 60; r.y = 416; r.w = g_cw - 120; r.h = 290;
-@@ -3676,6 +3725,8 @@ static void setup_activate(int i)
+@@ -3672,10 +3730,14 @@ static void done_ok(void)
+ 
+ static void setup_activate(int i)
+ {
+-    if (i == 1 || i == 2) {
++    if ((i == 1 || i == 2) && g_bf_missing) {
++        release_start_build();          /* says why not */
++    } else if (i == 1 || i == 2) {
          if (!lhost_pick(i == 2))
              snprintf(g_rel_note, sizeof g_rel_note,
                       "No file dialog here: type or paste the path in the box.");
@@ -227,7 +250,7 @@ index 12c482d..edbfe13 100644
      } else {
          release_start_build();
      }
-@@ -3767,6 +3818,12 @@ static void setup_char(unsigned ch)
+@@ -3767,6 +3829,12 @@ static void setup_char(unsigned ch)
  
  void launcher_picked(const char *path)
  {
@@ -240,7 +263,7 @@ index 12c482d..edbfe13 100644
      if (!path) {
          snprintf(g_rel_note, sizeof g_rel_note,
                   "Nothing chosen. If no dialog appeared, type or paste the path in the box.");
-@@ -4460,6 +4517,12 @@ static void draw_home(void)
+@@ -4460,6 +4528,12 @@ static void draw_home(void)
                                "settings are kept either way.", 10, THEME_SLATE);
          r.y += 34;
      }
@@ -253,7 +276,7 @@ index 12c482d..edbfe13 100644
      if (g_upd_error[0]) {
          int bottom = g_ch - 110;
  
-@@ -4631,6 +4694,788 @@ static void sea_updating(void)
+@@ -4631,6 +4705,813 @@ static void sea_updating(void)
  
  /* ---- the About tab's update choices ---- */
  
@@ -722,61 +745,61 @@ index 12c482d..edbfe13 100644
 +    for (;;) {
 +        const char *leaf = strrchr(up, LAUNCHER_SEP);
 +
++#ifdef _WIN32
++        if (leaf && _stricmp(leaf + 1, ".update") == 0)
++#else
 +        if (leaf && strcmp(leaf + 1, ".update") == 0)
++#endif
 +            return 1;
-+        snprintf(probe, sizeof probe, "%s%crelease.json", up, LAUNCHER_SEP);
++        if (up[0] && up[strlen(up) - 1] == LAUNCHER_SEP)
++            snprintf(probe, sizeof probe, "%srelease.json", up);
++        else
++            snprintf(probe, sizeof probe, "%s%crelease.json", up, LAUNCHER_SEP);
 +        if (bf_kind(probe) != 0)
 +            return 1;
 +        cut = strrchr(up, LAUNCHER_SEP);
-+        if (!cut || cut == up || (cut == up + 2 && up[1] == ':'))
-+            return 0;
-+        *cut = '\0';
++        if (!cut || !cut[1])
++            return 0;                   /* the root, probed above */
++        /* "/a" -> "/", "D:\\a" -> "D:\\": the root keeps its separator. */
++        cut[(cut == up || (cut == up + 2 && up[1] == ':')) ? 1 : 0] = '\0';
 +    }
 +}
 +
 +/* The builder's own lock on a build folder (tools/builder BuildLock):
-+ * held while the saves are read, so no build moves them meanwhile. */
-+static int bf_alive(unsigned long pid)
-+{
-+#ifdef _WIN32
-+    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
-+    int alive;
-+
-+    if (!h)
-+        return GetLastError() == ERROR_ACCESS_DENIED;
-+    alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
-+    CloseHandle(h);
-+    return alive;
-+#else
-+    return kill((pid_t)pid, 0) == 0 || errno == EPERM;
-+#endif
-+}
-+
++ * held while the saves are read, so no build moves them meanwhile. The
++ * lock appears whole, our pid already in it (written to a file of our
++ * own, then put in place by a move that never replaces), so the builder
++ * never reads it half-written and takes it for a dead build's. One that
++ * is there already is never taken over here: a build is running, or one
++ * died and the next build clears it. */
 +static int bf_lock(const char *dir, char *path, size_t n)
 +{
-+    char text[64];
++    char tmp[LAUNCHER_PATH + 48];
++    unsigned long pid;
 +    FILE *f;
-+    int tries;
++    int ok;
 +
++#ifdef _WIN32
++    pid = (unsigned long)GetCurrentProcessId();
++#else
++    pid = (unsigned long)getpid();
++#endif
 +    snprintf(path, n, "%s%cbuild.lock", dir, LAUNCHER_SEP);
-+    for (tries = 0; ; tries++) {
-+        f = fopen(path, "wbx");
-+        if (f || tries)
-+            break;
-+        /* Left by a build that died, as the builder itself judges it. */
-+        if (!read_small_file(path, text, sizeof text) || bf_alive(strtoul(text, NULL, 10)))
-+            return 0;
-+        remove(path);
-+    }
++    snprintf(tmp, sizeof tmp, "%s%cbuild.lock.%lu.tmp", dir, LAUNCHER_SEP, pid);
++    f = fopen(tmp, "wbx");
 +    if (!f)
 +        return 0;
++    ok = fprintf(f, "%lu", pid) > 0;
++    ok = (fclose(f) == 0) && ok;
 +#ifdef _WIN32
-+    fprintf(f, "%lu", (unsigned long)GetCurrentProcessId());
++    ok = ok && MoveFileExA(tmp, path, 0);
++    if (!ok)
++        remove(tmp);
 +#else
-+    fprintf(f, "%lu", (unsigned long)getpid());
++    ok = ok && link(tmp, path) == 0;
++    remove(tmp);
 +#endif
-+    fclose(f);
-+    return 1;
++    return ok;
 +}
 +
 +/* Build in `dir` from now on (NULL: the default folder): see above. */
@@ -860,9 +883,27 @@ index 12c482d..edbfe13 100644
 +    /* From here to the end, no build in the old folder. */
 +    if (!bf_lock(old, lock, sizeof lock)) {
 +        snprintf(g_save_error, sizeof g_save_error,
-+                 "The game is being built in another window. Try again once that is done.");
++                 "The game is being built in another window, or a build stopped part "
++                 "way. Build the game once, then try again.");
 +        return;
 +    }
++#ifdef _WIN32
++    /* A game running from the old folder would go on saving there, after
++     * the copy. Its program, while it runs, cannot be opened unshared. */
++    {
++        HANDLE h;
++
++        snprintf(a, sizeof a, "%s%c%s", old, LAUNCHER_SEP, g_release_exe);
++        h = CreateFileA(a, GENERIC_READ, 0, NULL, OPEN_EXISTING, 0, NULL);
++        if (h != INVALID_HANDLE_VALUE) {
++            CloseHandle(h);
++        } else if (GetLastError() == ERROR_SHARING_VIOLATION) {
++            snprintf(g_save_error, sizeof g_save_error,
++                     "The game is running. Quit it first, then change the build folder.");
++            goto done;
++        }
++    }
++#endif
 +    /* Saves a cut-short build moved aside are put back by the next build,
 +     * in the old folder: not left there unseen. */
 +    snprintf(a, sizeof a, "%s%cgame.partial", old, LAUNCHER_SEP);
@@ -877,6 +918,13 @@ index 12c482d..edbfe13 100644
 +    snprintf(a, sizeof a, "%s%csource.json", old, LAUNCHER_SEP);
 +    if (read_small_file(a, text, sizeof text))
 +        json_str(text, "path", disc, sizeof disc);
++    if (disc[0] && bf_kind(disc) > 0 && bf_resolve(disc, a, sizeof a) && bf_within(a, old)) {
++        snprintf(g_save_error, sizeof g_save_error,
++                 "The game's files are inside the build folder (%.150s), which would be "
++                 "left behind. Move them out, choose them again, then change the folder.",
++                 disc);
++        goto done;
++    }
 +    if (!disc[0] || bf_kind(disc) <= 0) {
 +        snprintf(g_save_error, sizeof g_save_error,
 +                 "The disc the game was built from (%.150s) is not there any more, and the "
@@ -1042,7 +1090,7 @@ index 12c482d..edbfe13 100644
  static ThemeRect about_toggle_rect(int i)
  {
      ThemeRect r;
-@@ -4653,8 +5498,9 @@ static void draw_about_updates(void)
+@@ -4653,8 +5534,9 @@ static void draw_about_updates(void)
      for (i = 0; i < 2; i++) {
          ThemeRect row = about_toggle_rect(i), box, label;
          int on = i == 0 ? g_upd_on_start : g_upd_auto;
@@ -1053,7 +1101,7 @@ index 12c482d..edbfe13 100644
          box.x = row.x + 18; box.y = row.y + 11; box.w = 18; box.h = 18;
          theme_fill(box, 3.0, THEME_BRASS, 1.0);
          if (!on) {
-@@ -4663,7 +5509,7 @@ static void draw_about_updates(void)
+@@ -4663,7 +5545,7 @@ static void draw_about_updates(void)
              theme_fill(in, 2.0, THEME_NAVY, 1.0);
          }
          label = row; label.x += 50; label.w -= 60;
@@ -1062,7 +1110,7 @@ index 12c482d..edbfe13 100644
      }
      r.y = about_toggle_rect(1).y + 52; r.h = 40;
      if (g_upd_when) {
-@@ -4972,6 +5818,8 @@ static void draw(void)
+@@ -4972,6 +5854,8 @@ static void draw(void)
              "A native build of an Xbox game, not an emulator. Settings "
              "chosen here are written to a file the game reads when it starts.",
              11, THEME_TEXT_DIM);
@@ -1071,7 +1119,7 @@ index 12c482d..edbfe13 100644
          if (upd_available())
              draw_about_updates();
      }
-@@ -5091,6 +5939,11 @@ void launcher_init(void)
+@@ -5091,6 +5975,11 @@ void launcher_init(void)
                  release_start_build();
          }
      }
@@ -1083,7 +1131,7 @@ index 12c482d..edbfe13 100644
      /* RECOMP_LAUNCHER_BUILD=<image or folder>: build from it straight away,
       * for a front end that already knows where the disc is, and for a
       * script checking the whole path. */
-@@ -5205,10 +6058,21 @@ void launcher_click(int mx, int my)
+@@ -5205,10 +6094,21 @@ void launcher_click(int mx, int my)
          }
          return;
      }
@@ -1106,7 +1154,7 @@ index 12c482d..edbfe13 100644
                  about_toggle(i);
                  return;
              }
-@@ -5278,10 +6142,19 @@ void launcher_hover(int mx, int my)
+@@ -5278,10 +6178,19 @@ void launcher_hover(int mx, int my)
                  g_home_sel = i;
          return;
      }
