@@ -1247,5 +1247,8 @@ Each one, with the reason it exists:
   code); saves, settings and the remembered disc carry over as before. The
   screen's title is "Build the game for this version"; when build.json
   names this same version but the game's program is gone, it says that
-  instead, under "Build the game again". Sorin hit it with v0.5.0
+  instead, under "Build the game again" (and when the program is there
+  but cannot be opened, the error, suggesting closing whatever holds it
+  first). A version longer than 24 characters is cut short with "...", so
+  the text stays inside its panel. Sorin hit it with v0.5.0
   (2026-12-05).
