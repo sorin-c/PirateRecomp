@@ -379,10 +379,10 @@ index d9e509e..0910700 100644
      }
  }
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index 51f6f59..3f10632 100644
+index 51f6f59..d2bd7cd 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -574,12 +574,110 @@ fn rescue_saves(partial: &Path, game: &Path) -> Result<(), Failure> {
+@@ -574,12 +574,111 @@ fn rescue_saves(partial: &Path, game: &Path) -> Result<(), Failure> {
      Ok(())
  }
  
@@ -448,7 +448,8 @@ index 51f6f59..3f10632 100644
 +            fs::rename(&old, &game)
 +                .or_else(|e| fail(format!("cannot put {} back: {e}", old.display())))?;
 +        } else {
-+            remove_owned(&old)?;
++            // Best effort: publish_game clears it when it needs the name.
++            let _ = remove_owned(&old);
 +        }
 +    }
 +    Ok(())
@@ -496,7 +497,7 @@ index 51f6f59..3f10632 100644
      let record = SourceRecord {
          path: source.display().to_string(),
          size: if meta.is_file() { meta.len() } else { 0 },
-@@ -588,14 +686,14 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -588,14 +687,14 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
  
      if meta.is_file() {
          // Extracted already, from this same file: keep it.
@@ -513,7 +514,7 @@ index 51f6f59..3f10632 100644
              }
          }
          let partial = user.join("game.partial");
-@@ -607,9 +705,8 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -607,9 +706,8 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
              return fail(format!("{} has no default.xbe: it is not a game disc", source.display()));
          }
          carry_saves(&game, &partial)?;
@@ -525,7 +526,7 @@ index 51f6f59..3f10632 100644
      } else {
          if !source.join("default.xbe").is_file() {
              return fail(format!("{} has no default.xbe: choose the folder the game's \
-@@ -620,12 +717,11 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -620,12 +718,11 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
          remove_owned(&partial)?;
          mirror_folder(source, &partial)?;
          carry_saves(&game, &partial)?;
@@ -541,7 +542,7 @@ index 51f6f59..3f10632 100644
  }
  
  // ── 2. the check ────────────────────────────────────────────────────────────
-@@ -1148,15 +1244,20 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1148,15 +1245,20 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
      let user = user_dir(&release.title_id)?;
      fs::create_dir_all(&user).or_else(|e| fail(format!("cannot create {}: {e}", user.display())))?;
      let _lock = BuildLock::take(&user)?;
@@ -565,7 +566,7 @@ index 51f6f59..3f10632 100644
      let log = user.join("build.log");
      let _ = fs::write(&log, format!("xboxrecomp-build {} for {} {}\n",
                                      env!("CARGO_PKG_VERSION"), release.title_name, release.version));
-@@ -1356,6 +1457,82 @@ mod tests {
+@@ -1356,6 +1458,82 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
