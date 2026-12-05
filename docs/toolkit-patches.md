@@ -1178,11 +1178,12 @@ Each one, with the reason it exists:
   went, and with input read only in front (0096) the pad did nothing until
   the window was clicked. Now, after Play, the Windows launcher stays open
   but disabled (no clicks, keys or pad, `launcher_tick` not run) until the
-  game shows its first top-level window, and if the launcher is still the
+  game shows the window it is drawn in (by class: the renderer's or the
+  movie player's, not a `RECOMP_FB_WINDOW` preview), and if the launcher is still the
   foreground process then (the person has not clicked elsewhere) it puts
   that window in front itself, unless the window is `WS_EX_NOACTIVATE` (a
   background run), then closes; it gives up after 30 s or when the game
-  exits. It also passes the game `AllowSetForegroundWindow`, and the game
+  exits, destroying its own window from that timer. It also passes the game `AllowSetForegroundWindow`, and the game
   asks for the front after showing its window (best effort; not in a
   background or headless run). `lhost_launch` takes a `game` flag: a new
   launcher started by an update is not waited for (it waits for this one
