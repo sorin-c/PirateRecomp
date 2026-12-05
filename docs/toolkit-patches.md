@@ -1253,3 +1253,22 @@ Each one, with the reason it exists:
   "..." (or its first 24, when the two ends match), so the text stays
   inside its panel. Sorin hit it with v0.5.0
   (2026-12-05).
+- **0100-launcher-build-folder-and-f2-hint** (`src/launcher/launcher.c`,
+  `launcher.h`, `launcher_win32.c`). Two launcher additions Sorin asked for
+  (2026-12-05). The About tab gets a BUILD FOLDER row: where every release
+  on this computer builds the game (default `%LOCALAPPDATA%\xboxrecomp\builds`),
+  with CHANGE... (a folder dialog) and, once one is chosen, DEFAULT. The
+  choice is kept in `build-folder.txt` in the toolkit's data folder and
+  reaches the builder as `XBOXRECOMP_BUILD_DIR`, which the launcher sets
+  for itself and so for what it starts; one set from outside still wins
+  and the row says so. Changing it copies the game's saves (`game\UDATA`,
+  `game\TDATA`, the game's E: drive) and the build's small files (the
+  settings file, `source.json`, update choices and notes) into
+  `<folder>\<title id>`, which must be new or empty, then shows the setup
+  screen ("Build the game in its new folder") to build there from the
+  remembered disc. Nothing is switched if a copy fails, and the old folder
+  is left as it was for the player to delete. `console.ini` (the console
+  identity saves are signed with) stays in the toolkit's data folder.
+  `RECOMP_LAUNCHER_BUILD_FOLDER=<folder>` makes the change at start, for
+  tests. The Home tab also says, under Play, that F2 or Start + Back
+  (Select) opens the in-game settings menu.
