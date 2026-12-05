@@ -1176,9 +1176,11 @@ Each one, with the reason it exists:
   which is deleted afterwards, so a disc image kept beside the launcher went
   with it, and the rebuild every update starts then failed on the remembered
   path (Sorin, v0.4.3 to v0.4.4). Now only the entries the new release also
-  has go aside: the same name as the host compares names, or another
+  has go aside: the very same name, or another
   spelling only when the volume itself resolves the new name to it (a
-  case-insensitive volume on macOS or Linux), and a swap stops before
+  case-insensitive volume; on an NTFS folder made case-sensitive or a
+  case-sensitive Linux volume, readme.txt beside a new README.txt stays),
+  and a swap stops before
   moving anything if something else already sits where a new entry goes.
   Anything else stays where it is, including an entry an older release
   shipped and the new one dropped. A new release with an entry named `end`
@@ -1200,13 +1202,15 @@ Each one, with the reason it exists:
   stopped run, game.partial still there means the folder is the old one
   (source.json), gone means it is the next one, so neither is taken for
   the other's extraction and neither is lost. A build settles such a record
-  first (settle_source), before anything touches game.partial. Left open:
+  first (settle_source), before anything touches game.partial, and puts a
+  whole game.partial in place when the old game folder was already gone.
+  The launcher passes `--source` only for a disc the player chose (or a
+  relink); a build from the remembered disc, as after an update, leaves the
+  choice to the builder's settled record. Left open:
   on POSIX a file another program creates in the release folder between
   the swap's check and its move is replaced (no atomic no-replace rename
   yet); on a case-insensitive Linux/macOS volume, a crash mid-swap where
   the new release renames an entry by case alone may need the player to
-  finish by hand; and the launcher passes source.json's path, so a crash
-  inside the builder's rename window followed by deleting the new image
-  asks for the disc once.
+  finish by hand.
   The fix takes effect for updates made by a launcher that has it: the
   update to the release that brings it still runs the old swap.
