@@ -1272,8 +1272,8 @@ Each one, with the reason it exists:
   launcher's settings are saved first, and the builder's own
   `build.lock` is taken in the old folder until the move is done (written
   whole under another name, then moved into place without replacing; one
-  already there is never taken over); on Windows a running game (its
-  program cannot be opened unshared) also refuses it, and so does a disc
+  already there is never taken over); on Windows a running game (a process
+  whose image path is the old folder's game program) also refuses it, and so does a disc
   folder inside the old build folder; the saves (`game\UDATA`, `game\TDATA`, the
   game's E: drive, links left out) and the build's small files (settings
   file, `source.json`, update choices and notes) are copied into
