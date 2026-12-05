@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index d9e509e..e90317c 100644
+index d9e509e..0910700 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -16,6 +16,7 @@
@@ -10,15 +10,16 @@ index d9e509e..e90317c 100644
  #include <math.h>
  #include <stdio.h>
  #include <stdlib.h>
-@@ -604,6 +605,7 @@ static int    g_rel_stale;              /* built, but by an older release */
+@@ -604,6 +605,8 @@ static int    g_rel_stale;              /* built, but by an older release */
  static int    g_rel_moved;              /* built, but its files have gone */
  static int    g_rel_relinking;          /* the job is a relink, not a build */
  static char   g_source[LAUNCHER_PATH];  /* the disc: typed, picked or remembered */
 +static char   g_source_remembered[LAUNCHER_PATH]; /* as source.json had it */
++static int    g_source_chosen;          /* typed, pasted or picked by the player */
  static char   g_rel_error[2048];
  static int    g_rel_unsupported;
  static char   g_rel_note[200];
-@@ -802,8 +804,10 @@ static void release_status(void)
+@@ -802,8 +805,10 @@ static void release_status(void)
  
      g_rel_stale = g_rel_moved = 0;
      snprintf(path, sizeof path, "%s/source.json", g_user_dir);
@@ -30,7 +31,7 @@ index d9e509e..e90317c 100644
      snprintf(path, sizeof path, "%s/build.json", g_user_dir);
      if (!read_small_file(path, text, sizeof text) ||
          !json_str(text, "release_version", built, sizeof built)) {
-@@ -1340,16 +1344,38 @@ static int upd_mkdir(const char *path)
+@@ -1340,16 +1345,38 @@ static int upd_mkdir(const char *path)
  typedef struct {
      const char *from, *to;           /* folders */
      const char *skip;                /* an entry left where it is */
@@ -69,7 +70,7 @@ index d9e509e..e90317c 100644
      if (m->count == UPD_MAX_ENTRIES || strlen(name) >= sizeof m->names[0])
          return 0;
      snprintf(m->names[m->count++], sizeof m->names[0], "%s", name);
-@@ -1416,7 +1442,7 @@ static int upd_move_all(const UpdMoves *m, int first, int n, int back, const cha
+@@ -1416,7 +1443,7 @@ static int upd_move_all(const UpdMoves *m, int first, int n, int back, const cha
  /* What the journal is about: the staged release, and the release's
   * entries as they were before the swap. */
  static char g_swap_staged[LAUNCHER_PATH + 300];
@@ -78,7 +79,7 @@ index d9e509e..e90317c 100644
  static char g_swap_phase[8];        /* the phase the journal on disk says */
  
  static int upd_exists(const char *path);
-@@ -1513,16 +1539,90 @@ static int upd_swap(void)
+@@ -1513,16 +1540,90 @@ static int upd_swap(void)
      in.from = staged; in.to = g_release_dir;
      memset(&out, 0, sizeof out);
      out.from = g_release_dir; out.to = old; out.skip = ".update";
@@ -172,7 +173,7 @@ index d9e509e..e90317c 100644
      g_swap_phase[0] = '\0';
      /* The launcher goes out last and the new one in first, so that while
       * the other moves run (and wait out anything holding a file) there is
-@@ -1609,8 +1709,9 @@ static int upd_swap(void)
+@@ -1609,8 +1710,9 @@ static int upd_swap(void)
  
  /* The swap's journal, .update/swap.txt: its phase ("out" moving the old
   * entries aside, "in" moving the new ones in, "undo" putting the old ones
@@ -184,7 +185,7 @@ index d9e509e..e90317c 100644
   * 0 when it cannot be written. */
  static int upd_journal(const char *phase)
  {
-@@ -1632,6 +1733,11 @@ static int upd_journal(const char *phase)
+@@ -1632,6 +1734,11 @@ static int upd_journal(const char *phase)
      ok = fprintf(f, "%s\n%s\n", phase, g_swap_staged) > 0;
      for (i = 0; g_swap_out && i < g_swap_out->count; i++)
          ok = ok && fprintf(f, "%s\n", g_swap_out->names[i]) > 0;
@@ -196,7 +197,7 @@ index d9e509e..e90317c 100644
      ok = ok && fprintf(f, "end\n") > 0 && fflush(f) == 0;
  #ifdef _WIN32
      ok = ok && FlushFileBuffers((HANDLE)_get_osfhandle(_fileno(f)));
-@@ -1679,20 +1785,22 @@ static int upd_exists(const char *path)
+@@ -1679,20 +1786,22 @@ static int upd_exists(const char *path)
  }
  
  /* Finish or undo the swap the journal describes. "in": the staged entries
@@ -224,7 +225,7 @@ index d9e509e..e90317c 100644
  
      snprintf(journal, sizeof journal, "%s/.update/swap.txt", g_release_dir);
      {
-@@ -1722,18 +1830,42 @@ static int upd_recover_run(void)
+@@ -1722,18 +1831,42 @@ static int upd_recover_run(void)
          return 0;
      *nl = '\0';
      snprintf(staged, sizeof staged, "%s", line);
@@ -269,7 +270,7 @@ index d9e509e..e90317c 100644
      snprintf(old, sizeof old, "%s/.update/old", g_release_dir);
  
      if (forward) {
-@@ -1749,10 +1881,31 @@ static int upd_recover_run(void)
+@@ -1749,10 +1882,31 @@ static int upd_recover_run(void)
                  failed = 1;
          }
      } else {
@@ -305,7 +306,7 @@ index d9e509e..e90317c 100644
          upd_mkdir(staged);
          /* The launcher first, as a pair, so the player has one to start
           * again while the other moves run: the new one back to staged and
-@@ -1790,17 +1943,26 @@ static int upd_recover_run(void)
+@@ -1790,17 +1944,26 @@ static int upd_recover_run(void)
                      return 0;
              }
          }
@@ -339,7 +340,7 @@ index d9e509e..e90317c 100644
              if (upd_exists(b) || !upd_move(a, b))
                  failed = 1;
          }
-@@ -3095,6 +3257,13 @@ static void release_start_build(void)
+@@ -3095,6 +3258,13 @@ static void release_start_build(void)
      argv[0] = exe; argv[1] = g_rel_relinking ? "relink" : "build";
      argv[2] = "--source"; argv[3] = g_source;
      argv[4] = NULL;
@@ -347,17 +348,41 @@ index d9e509e..e90317c 100644
 +     * it settles what a stopped build left before reading its record, and
 +     * builds from the game it extracted when the image is gone. A disc the
 +     * player chose (or a relink, which needs one) is passed. */
-+    if (!g_rel_relinking && g_source_remembered[0] &&
++    if (!g_rel_relinking && !g_source_chosen && g_source_remembered[0] &&
 +        strcmp(g_source, g_source_remembered) == 0)
 +        argv[2] = NULL;
      g_rel_error[0] = g_rel_note[0] = '\0';
      g_rel_unsupported = g_build_cancelled = 0;
      g_build_progress = 0.0;
+@@ -3535,6 +3705,7 @@ static void setup_char(unsigned ch)
+     } else {
+         return;
+     }
++    g_source_chosen = 1;
+     g_setup_sel = 0;
+     g_rel_note[0] = '\0';
+ }
+@@ -3547,6 +3718,7 @@ void launcher_picked(const char *path)
+         return;
+     }
+     snprintf(g_source, sizeof g_source, "%s", path);
++    g_source_chosen = 1;
+     release_start_build();
+ }
+ 
+@@ -4870,6 +5042,7 @@ void launcher_init(void)
+     build = getenv("RECOMP_LAUNCHER_BUILD");
+     if (g_release && build && *build && g_rel == REL_SETUP) {
+         snprintf(g_source, sizeof g_source, "%s", build);
++        g_source_chosen = 1;
+         release_start_build();
+     }
+ }
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index 51f6f59..bad1f4c 100644
+index 51f6f59..9fa31a4 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -574,12 +574,77 @@ fn rescue_saves(partial: &Path, game: &Path) -> Result<(), Failure> {
+@@ -574,12 +574,106 @@ fn rescue_saves(partial: &Path, game: &Path) -> Result<(), Failure> {
      Ok(())
  }
  
@@ -405,18 +430,47 @@ index 51f6f59..bad1f4c 100644
 +/// and is dropped if the old game folder is still there.
 +fn settle_source(user: &Path) -> Result<(), Failure> {
 +    let next_path = user.join("source.next.json");
-+    let Some(next) = read_json::<SourceRecord>(&next_path) else { return Ok(()) };
-+    let (partial, game) = (user.join("game.partial"), user.join("game"));
-+    if fs::symlink_metadata(&partial).is_err() {
-+        return commit_source(user, &next);
++    let (partial, game, old) = (user.join("game.partial"), user.join("game"), user.join("game.old"));
++    if let Some(next) = read_json::<SourceRecord>(&next_path) {
++        if fs::symlink_metadata(&partial).is_err() {
++            commit_source(user, &next)?;
++        } else if fs::symlink_metadata(&game).is_err() && partial.join("default.xbe").is_file() {
++            publish_game(user, &next, "game folder")?;
++        } else {
++            fs::remove_file(&next_path)
++                .or_else(|e| fail(format!("cannot remove {}: {e}", next_path.display())))?;
++        }
 +    }
-+    if fs::symlink_metadata(&game).is_err() && partial.join("default.xbe").is_file() {
-+        fs::rename(&partial, &game)
-+            .or_else(|e| fail(format!("cannot move {} into place: {e}", partial.display())))?;
-+        return commit_source(user, &next);
++    // The old folder a stopped publish set aside: back in place if there is
++    // no game folder, else no longer needed.
++    if fs::symlink_metadata(&old).is_ok() {
++        if fs::symlink_metadata(&game).is_err() {
++            fs::rename(&old, &game)
++                .or_else(|e| fail(format!("cannot put {} back: {e}", old.display())))?;
++        } else {
++            remove_owned(&old)?;
++        }
 +    }
-+    fs::remove_file(&next_path)
-+        .or_else(|e| fail(format!("cannot remove {}: {e}", next_path.display())))
++    Ok(())
++}
++
++/// Put the whole game.partial in place of the game folder. The old folder
++/// is renamed aside first, so the game folder is only ever a whole one or
++/// absent (never half deleted), and removed once the new one and its
++/// record are in.
++fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Failure> {
++    let (partial, game, old) = (user.join("game.partial"), user.join("game"), user.join("game.old"));
++    remove_owned(&old)?;
++    if fs::symlink_metadata(&game).is_ok() {
++        fs::rename(&game, &old)
++            .or_else(|e| fail(format!("cannot move the old game folder aside: {e}")))?;
++    }
++    if let Err(e) = fs::rename(&partial, &game) {
++        let _ = fs::rename(&old, &game);
++        return fail(format!("cannot move the {what} into place: {e}"));
++    }
++    commit_source(user, record)?;
++    remove_owned(&old)
 +}
 +
  fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
@@ -438,7 +492,7 @@ index 51f6f59..bad1f4c 100644
      let record = SourceRecord {
          path: source.display().to_string(),
          size: if meta.is_file() { meta.len() } else { 0 },
-@@ -588,14 +653,14 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -588,14 +682,14 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
  
      if meta.is_file() {
          // Extracted already, from this same file: keep it.
@@ -455,22 +509,27 @@ index 51f6f59..bad1f4c 100644
              }
          }
          let partial = user.join("game.partial");
-@@ -607,6 +672,7 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -607,9 +701,8 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
              return fail(format!("{} has no default.xbe: it is not a game disc", source.display()));
          }
          carry_saves(&game, &partial)?;
+-        remove_owned(&game)?;
+-        fs::rename(&partial, &game)
+-            .or_else(|e| fail(format!("cannot move the extracted game into place: {e}")))?;
 +        write_json(&user.join("source.next.json"), &record)?;
-         remove_owned(&game)?;
-         fs::rename(&partial, &game)
-             .or_else(|e| fail(format!("cannot move the extracted game into place: {e}")))?;
-@@ -620,12 +686,13 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
++        publish_game(user, &record, "extracted game")?;
+     } else {
+         if !source.join("default.xbe").is_file() {
+             return fail(format!("{} has no default.xbe: choose the folder the game's \
+@@ -620,12 +713,11 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
          remove_owned(&partial)?;
          mirror_folder(source, &partial)?;
          carry_saves(&game, &partial)?;
+-        remove_owned(&game)?;
+-        fs::rename(&partial, &game)
+-            .or_else(|e| fail(format!("cannot move the game folder into place: {e}")))?;
 +        write_json(&user.join("source.next.json"), &record)?;
-         remove_owned(&game)?;
-         fs::rename(&partial, &game)
-             .or_else(|e| fail(format!("cannot move the game folder into place: {e}")))?;
++        publish_game(user, &record, "game folder")?;
          progress("game", 1, 1, "");
      }
 -    write_json(&record_path, &record)
@@ -478,7 +537,7 @@ index 51f6f59..bad1f4c 100644
  }
  
  // ── 2. the check ────────────────────────────────────────────────────────────
-@@ -1148,15 +1215,20 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1148,15 +1240,20 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
      let user = user_dir(&release.title_id)?;
      fs::create_dir_all(&user).or_else(|e| fail(format!("cannot create {}: {e}", user.display())))?;
      let _lock = BuildLock::take(&user)?;
@@ -502,7 +561,7 @@ index 51f6f59..bad1f4c 100644
      let log = user.join("build.log");
      let _ = fs::write(&log, format!("xboxrecomp-build {} for {} {}\n",
                                      env!("CARGO_PKG_VERSION"), release.title_name, release.version));
-@@ -1356,6 +1428,68 @@ mod tests {
+@@ -1356,6 +1453,76 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
@@ -565,6 +624,14 @@ index 51f6f59..bad1f4c 100644
 +        assert!(!user.join("game.partial").exists() && !user.join("source.next.json").exists());
 +        assert_eq!(fs::read(user.join("game").join("default.xbe")).unwrap(), b"xbe-b");
 +        assert!(extracted_from(&other, &user));
++        // Stopped with the old folder set aside and no next record: it goes
++        // back; with a game folder in place, it is removed.
++        fs::rename(user.join("game"), user.join("game.old")).unwrap();
++        settle_source(&user).unwrap();
++        assert!(user.join("game").join("default.xbe").is_file() && !user.join("game.old").exists());
++        fs::create_dir_all(user.join("game.old")).unwrap();
++        settle_source(&user).unwrap();
++        assert!(!user.join("game.old").exists() && extracted_from(&other, &user));
 +        let _ = fs::remove_dir_all(&d);
 +    }
 +

@@ -1204,8 +1204,10 @@ Each one, with the reason it exists:
   the other's extraction and neither is lost. A build settles such a record
   first (settle_source), before anything touches game.partial, and puts a
   whole game.partial in place when the old game folder was already gone.
-  The launcher passes `--source` only for a disc the player chose (or a
-  relink); a build from the remembered disc, as after an update, leaves the
+  A new game folder replaces the old one by renaming the old one to
+  game.old first (put back, or removed, by the next settle), so the game
+  folder is never half deleted. The launcher passes `--source` only for a
+  disc the player typed, pasted or picked (or a relink); a build from the remembered disc, as after an update, leaves the
   choice to the builder's settled record. Left open:
   on POSIX a file another program creates in the release folder between
   the swap's check and its move is replaced (no atomic no-replace rename
