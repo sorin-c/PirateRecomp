@@ -1169,3 +1169,50 @@ Each one, with the reason it exists:
   (`RECOMP_BACKGROUND_INPUT=1`) reads them whatever is in front, as before.
   `[INPUT] window in front` / `in the background` lines log each change.
   Sorin asked for it (2026-12-04).
+- **0097-update-keeps-player-files** (`src/launcher/launcher.c`,
+  `tools/builder/src/main.rs`).
+  An in-launcher update leaves the player's own files in the release folder
+  alone. The swap used to move every entry of the folder to `.update/old`,
+  which is deleted afterwards, so a disc image kept beside the launcher went
+  with it, and the rebuild every update starts then failed on the remembered
+  path (Sorin, v0.4.3 to v0.4.4). Now only the entries the new release also
+  has go aside: the very same name, or another
+  spelling only when the volume itself resolves the new name to it (a
+  case-insensitive volume; on an NTFS folder made case-sensitive or a
+  case-sensitive Linux volume, readme.txt beside a new README.txt stays),
+  and a swap stops before
+  moving anything if something else already sits where a new entry goes.
+  Anything else stays where it is, including an entry an older release
+  shipped and the new one dropped. A new release with an entry named `end`
+  (the journal's list terminator) or with a line break in a name or in the
+  release folder's path is refused. The journal lists the new
+  release's entries after the first `end`, so undoing a swap (or recovering
+  one a crash cut short) moves back to staged only those and never the
+  player's files; a journal written by an older launcher, without that
+  list, is read as before. Recovery looks only at the entries the journal
+  names, so any number of the player's files can sit beside the release,
+  and a list of exactly 128 entries reads back whole. The builder also builds from the game folder it
+  extracted when the image recorded in source.json is gone (same path, an
+  image rather than a folder, `game/default.xbe` there): an image is
+  extracted whole into place once, and the disc check still reads its
+  default.xbe, so a moved or deleted image no longer needs choosing again.
+  Only a missing image falls back (any other error is reported). A new
+  game folder's record goes to source.next.json before game.partial is
+  renamed into place and to source.json after; with a next record left by a
+  stopped run, game.partial still there means the folder is the old one
+  (source.json), gone means it is the next one, so neither is taken for
+  the other's extraction and neither is lost. A build settles such a record
+  first (settle_source), before anything touches game.partial, and puts a
+  whole game.partial in place when the old game folder was already gone.
+  A new game folder replaces the old one by renaming the old one to
+  game.old first (put back, or removed, by the next settle), so the game
+  folder is never half deleted. The launcher passes `--source` only for a
+  disc the player typed, pasted or picked (or a relink); a build from the remembered disc, as after an update, leaves the
+  choice to the builder's settled record. Left open:
+  on POSIX a file another program creates in the release folder between
+  the swap's check and its move is replaced (no atomic no-replace rename
+  yet); on a case-insensitive Linux/macOS volume, a crash mid-swap where
+  the new release renames an entry by case alone may need the player to
+  finish by hand.
+  The fix takes effect for updates made by a launcher that has it: the
+  update to the release that brings it still runs the old swap.
