@@ -1172,14 +1172,17 @@ Each one, with the reason it exists:
 - **0098-game-window-to-front** (`src/launcher/launcher_win32.c`,
   `src/hle/hle_d3d8.c`).
   The game opens in front when Play is pressed in the launcher. The
-  launcher closes straight after starting the game, seconds before the
-  game's window opens, so nothing in front had the right to give it the
+  launcher closed straight after starting the game, seconds before the
+  game's window opened, so nothing in front had the right to give it the
   front: Windows often opened it behind whatever came up when the launcher
   went, and with input read only in front (0096) the pad did nothing until
-  the window was clicked. `lhost_launch` now calls
-  `AllowSetForegroundWindow` for the new process while the launcher is
-  still in front, and the game's window calls `SetForegroundWindow` after
-  it is shown (not in a background or headless run). Windows still refuses
-  it, quietly, if the person has clicked elsewhere since; a refusal is
-  logged as `[STARTUP] could not bring the window to the front`. Sorin
-  asked for it (2026-12-05).
+  the window was clicked. Now, after Play, the Windows launcher stays open
+  but disabled (no clicks, keys or pad, `launcher_tick` not run) until the
+  game shows its first top-level window, and if the launcher is still the
+  foreground process then (the person has not clicked elsewhere) it puts
+  that window in front itself, then closes; it gives up after 30 s or when
+  the game exits. It also passes the game `AllowSetForegroundWindow`, and
+  the game asks for the front after showing its window (best effort; not
+  in a background or headless run). A new launcher started by an update is
+  not waited for (it waits for this one to go). Sorin asked for it
+  (2026-12-05).
