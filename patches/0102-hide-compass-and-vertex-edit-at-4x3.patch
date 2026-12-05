@@ -1,0 +1,43 @@
+diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
+index e1db544..16b6249 100644
+--- a/src/d3d/d3d8_device.c
++++ b/src/d3d/d3d8_device.c
+@@ -2125,7 +2125,6 @@ const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
+                                 vertices == g_vertex_edit_ahead_out))
+         return g_vertex_edit_ahead_out;      /* decided already, once a draw */
+     if (!g_vertex_edit || !vertices || !stride || edge_target_scale() == 0.0f ||
+-        !d3d8_display_wide_now() ||
+         !up_vertices_are_quads(type, count, indices, index_size, index_count))
+         return vertices;
+     bytes = (size_t)stride * count;
+diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
+index 9dbb0ef..84e7b66 100644
+--- a/src/d3d/d3d8_xbox.h
++++ b/src/d3d/d3d8_xbox.h
+@@ -1376,8 +1376,10 @@ void xbox_D3D8SetEdgeTestTarget(UINT width, UINT height);
+  * its 4:3 shapes (an anamorphic 720x480 buffer: a round icon square in the
+  * buffer, so wide on the 16:9 screen) where a viewport cannot put a piece
+  * right, because the piece is one quad among others in a draw (Pirates!
+- * draws its button icons as letters of its font, inside the text). In
+- * widescreen, on the screen or the offscreen target the edge test also sees
++ * draws its button icons as letters of its font, inside the text), or to
++ * hide a piece of its HUD. At 4:3 and in widescreen alike (the title asks
++ * d3d8_display_wide_now for which), on the screen or the offscreen target
++ * the edge test also sees
+  * (xbox_D3D8SetEdgeTestTarget), before a DrawPrimitiveUP or
+  * DrawIndexedPrimitiveUP whose vertices come four to a quad (a quad list, one
+  * quad as a strip or fan, or indexed triangles each pair of which uses one
+diff --git a/src/hle/hle_settings_menu.c b/src/hle/hle_settings_menu.c
+index d399c50..509d963 100644
+--- a/src/hle/hle_settings_menu.c
++++ b/src/hle/hle_settings_menu.c
+@@ -231,6 +231,9 @@ static const Item ITEMS[] = {
+     { TAB_GAME, "Start-up", "Legal screen", "skip_legal", "RECOMP_PIRATES_SKIP_LEGAL", LIVE_NONE, 1, 0, 2,
+       { "1", "0" }, { "Skip", "Show" },
+       "The copyright, ESRB and middleware notice shown when the game starts." },
++    { TAB_GAME, "HUD", "Hide compass", "hide_compass", "RECOMP_PIRATES_HIDE_COMPASS", LIVE_TITLE, 1, 0, 2,
++      { "0", "1" }, { "Off", "On" },
++      "Hides the compass and its needle in the corner of the screen while sailing." },
+     { TAB_GAME, "Sound", "Sound", "mute", "RECOMP_MUTE", LIVE_NONE, 1, 0, 2,
+       { "0", "1" }, { "On", "Off" },
+       "Turns all of the game's sound off." },

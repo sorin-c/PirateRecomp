@@ -34,6 +34,11 @@ static const struct {
       "# centered keeps them where the console draws them, in the middle 4:3\n"
       "# of the picture. No effect at 4:3. Applies at once from the F2 menu.\n"
       "#                                         [RECOMP_PIRATES_HUD_LAYOUT]\n" },
+    { "hide_compass", "0",
+      "# 1 hides the compass (and its needle) in the corner of the screen\n"
+      "# while sailing; 0, the default, shows it. Applies at once from the F2\n"
+      "# menu (Game > Hide compass).\n"
+      "#                                       [RECOMP_PIRATES_HIDE_COMPASS]\n" },
     { "game_fps", "30",
       "# Experimental: the game's frame rate, in every scene, at the game's own\n"
       "# speed: 30 or console (the default) runs each scene at the console's\n"
