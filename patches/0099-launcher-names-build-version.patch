@@ -1,0 +1,117 @@
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index 8cbd073..12c482d 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -602,6 +602,11 @@ static char g_user_dir[LAUNCHER_PATH];   /* where the builder builds it */
+ typedef enum { REL_READY, REL_SETUP, REL_BUILDING, REL_DONE, REL_UPDATING } RelState;
+ static RelState g_rel = REL_READY;
+ static int    g_rel_stale;              /* built, but by an older release */
++/* The release that built the game there, as build.json names it: every
++ * release on this computer builds into the same folder, so a newly
++ * downloaded one can find the game an earlier one built. */
++static char   g_rel_built[96];
++static int    g_rel_exe_errno;          /* why the game's program did not open */
+ static int    g_rel_moved;              /* built, but its files have gone */
+ static int    g_rel_relinking;          /* the job is a relink, not a build */
+ static char   g_source[LAUNCHER_PATH];  /* the disc: typed, picked or remembered */
+@@ -804,6 +809,8 @@ static void release_status(void)
+     FILE *f;
+ 
+     g_rel_stale = g_rel_moved = 0;
++    g_rel_built[0] = '\0';
++    g_rel_exe_errno = 0;
+     snprintf(path, sizeof path, "%s/source.json", g_user_dir);
+     if (!g_source[0] && read_small_file(path, text, sizeof text)) {
+         json_str(text, "path", g_source, sizeof g_source);
+@@ -816,9 +823,12 @@ static void release_status(void)
+         return;
+     }
+     snprintf(exe, sizeof exe, "%s/%s", g_user_dir, g_release_exe);
++    errno = 0;
+     f = fopen(exe, "rb");
+     if (f)
+         fclose(f);
++    else
++        g_rel_exe_errno = errno;
+     if (f && strcmp(built, g_release_version) == 0) {
+         g_rel = REL_READY;
+         if (!game_intact()) {
+@@ -828,6 +838,7 @@ static void release_status(void)
+     } else {
+         g_rel = REL_SETUP;
+         g_rel_stale = 1;
++        snprintf(g_rel_built, sizeof g_rel_built, "%s", built);
+     }
+ }
+ 
+@@ -3396,15 +3407,60 @@ static void release_tick(void)
+     }
+ }
+ 
++/* A version tag as draw_setup shows it beside `other`, the one it is
++ * compared with: whole up to 24 characters; past that, the 24 around
++ * where the two first differ, with "..." for what is left out, so two
++ * different versions never read the same. */
++static void tag_short(char *out, size_t n, const char *tag, const char *other)
++{
++    size_t len = strlen(tag), d = 0, start;
++
++    if (len <= 24) {
++        snprintf(out, n, "%s", tag);
++        return;
++    }
++    while (tag[d] && tag[d] == other[d])
++        d++;
++    /* Both tags from the same place, so the difference is in both. */
++    start = d > 8 ? d - 8 : 0;
++    snprintf(out, n, "%s%.24s%s", start ? "..." : "", tag + start,
++             start + 24 < len ? "..." : "");
++}
++
+ static void draw_setup(void)
+ {
+     ThemeRect p, r;
+     int i;
++    char stale[512], built[40], running[40];
++    int other = g_rel_stale && strcmp(g_rel_built, g_release_version) != 0;
++
++    /* Built by another release (or one whose game has gone): say which,
++     * without guessing whether this one replaced it or was downloaded
++     * beside it, since both find the same folder. A version is a release
++     * tag (v0.5.0); a longer one keeps its end, where tags of one day's
++     * builds differ, so the text stays short enough for its panel. */
++    tag_short(built, sizeof built, g_rel_built, g_release_version);
++    tag_short(running, sizeof running, g_release_version, g_rel_built);
++    if (other)
++        snprintf(stale, sizeof stale,
++                 "The game here was built by %s; this is %s. Build it again from "
++                 "the disc to match. Your saves and settings stay.", built, running);
++    else if (g_rel_exe_errno && g_rel_exe_errno != ENOENT)
++        snprintf(stale, sizeof stale,
++                 "The game's program could not be opened (%.40s). Close anything "
++                 "using it and start again, or build it again from the disc.",
++                 strerror(g_rel_exe_errno));
++    else
++        snprintf(stale, sizeof stale,
++                 "The game's program is missing from this computer. Build it again "
++                 "from the disc, which takes a minute or two; your saves and "
++                 "settings stay.");
+ 
+     p.x = 60; p.y = 104; p.w = g_cw - 120; p.h = 140;
+     theme_panel(p, 0.2);
+     r.x = p.x + 24; r.y = p.y + 18; r.w = p.w - 48; r.h = 26;
+     theme_text(r, g_rel_moved ? "The game's files have moved"
++                  : other ? "Build the game for this version"
+                   : g_rel_stale ? "Build the game again" : "Your copy of the game",
+                15, 700, THEME_TEXT, THEME_LEFT);
+     r.y += 36; r.h = 80;
+@@ -3413,8 +3469,7 @@ static void draw_setup(void)
+           "it was. Choose where it is now, or the disc image: the game is linked to "
+           "it again in a few seconds, with nothing rebuilt. Your saves stay."
+         : g_rel_stale
+-        ? "This release is newer than the game it built for you. Build it again "
+-          "from the same disc to bring it up to date; your saves and settings stay."
++        ? stale
+         : "Choose your disc image (.iso) or the folder the game's files are in. "
+           "The game is built from it once, here on this computer, which takes a "
+           "minute or two. An image is extracted to your home folder; a folder is "

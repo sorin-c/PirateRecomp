@@ -1236,3 +1236,20 @@ Each one, with the reason it exists:
   launcher started by an update is not waited for (it waits for this one
   to go). Notes go to `OutputDebugString` and stderr. Sorin asked for it
   (2026-12-05).
+- **0099-launcher-names-build-version** (`src/launcher/launcher.c`).
+  The launcher's rebuild screen names the version that built the game and
+  the version that is running, instead of saying "This release is newer
+  than the game it built for you". Every release on a PC builds into the
+  same folder (`%LOCALAPPDATA%\xboxrecomp\builds\<title id>`), so a release
+  downloaded fresh into a new folder finds the game an earlier release (or
+  a test build) left there, and the old text read as if this download had
+  built it. Rebuilding is still needed (that game is the older version's
+  code); saves, settings and the remembered disc carry over as before. The
+  screen's title is "Build the game for this version"; when build.json
+  names this same version but the game's program is gone, it says that
+  instead, under "Build the game again" (and when the program is there
+  but cannot be opened, the error, suggesting closing whatever holds it
+  first). A version longer than 24 characters shows the 24 around where
+  the two versions first differ, with "..." for the rest, so the text
+  stays inside its panel and two versions never read the same. Sorin hit it with v0.5.0
+  (2026-12-05).
