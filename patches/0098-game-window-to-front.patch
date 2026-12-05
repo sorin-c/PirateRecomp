@@ -1,0 +1,38 @@
+diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
+index fb0d513..e75879a 100644
+--- a/src/hle/hle_d3d8.c
++++ b/src/hle/hle_d3d8.c
+@@ -783,6 +783,14 @@ static DWORD WINAPI shadow_window_thread(LPVOID param)
+                          SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE);
+         } else {
+             ShowWindow(req->hwnd, SW_SHOW);
++            /* Take the front: a window shown by a process the foreground
++             * one did not start (the launcher is gone by now) opens behind
++             * the others otherwise. Windows allows it when the launcher
++             * passed on its right (AllowSetForegroundWindow) or the game
++             * was started from the desktop, and refuses it quietly when
++             * the person has since clicked elsewhere, which is right. */
++            if (GetForegroundWindow() != req->hwnd && !SetForegroundWindow(req->hwnd))
++                fprintf(stderr, "[STARTUP] could not bring the window to the front\n");
+             /* Not for a background run: covering the screen is the opposite
+              * of staying out of the way. */
+             if (recomp_config_bool("RECOMP_FULLSCREEN", "fullscreen", 0))
+diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
+index 912d1ec..c17503e 100644
+--- a/src/launcher/launcher_win32.c
++++ b/src/launcher/launcher_win32.c
+@@ -115,6 +115,14 @@ int lhost_launch(const char *exe, const char *dir)
+         MessageBoxA(NULL, msg, "Cannot start the game", MB_OK | MB_ICONERROR);
+         return 0;
+     }
++    /* The launcher closes at once, seconds before the game opens its
++     * window, and then nothing in front has the right to give the game the
++     * front: Windows opened it behind whatever came up when the launcher
++     * went, and with input read only in front (patch 0096) the pad did
++     * nothing until it was clicked. While the launcher is still the
++     * foreground process it hands that right to the game, which takes the
++     * front when its window opens (hle_d3d8.c). */
++    AllowSetForegroundWindow(pi.dwProcessId);
+     CloseHandle(pi.hThread);
+     CloseHandle(pi.hProcess);
+     return 1;
