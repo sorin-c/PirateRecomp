@@ -1,0 +1,13 @@
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index 5a9a8db..6430b2a 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -4532,7 +4532,7 @@ static void draw_home(void)
+     /* Where the settings are once the game runs: the in-game menu
+      * (hle_settings_menu.c), which this launcher's tabs share a file with. */
+     r.h = 40;
+-    theme_text_wrapped(r, "In the game, press F2 or Start + Back (Select) on a pad "
++    theme_text_wrapped(r, "In the game, press F2 or Select + Start on a gamepad "
+                           "to open the settings menu.", 10, THEME_SLATE);
+     r.y += 40;
+     if (g_upd_error[0]) {

@@ -1291,3 +1291,6 @@ Each one, with the reason it exists:
   `RECOMP_LAUNCHER_BUILD_FOLDER=<folder>` makes the change at start, for
   tests. The Home tab also says, under Play, that F2 or Start + Back
   (Select) opens the in-game settings menu.
+- **0101-launcher-f2-hint-wording** (`src/launcher/launcher.c`). The Home
+  tab's hint from 0100 reads "In the game, press F2 or Select + Start on a
+  gamepad to open the settings menu." (Sorin's wording, 2026-12-05).
