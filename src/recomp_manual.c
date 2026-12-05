@@ -510,12 +510,19 @@ static int pirates_hud_edge(uint32_t handle, unsigned w, unsigned h, unsigned fm
      * (599, 411 in the buffer: its four pieces, 566..632 x 378..444,
      * 572..626 x 400..420, 576..623 x 387..434, 589..611 x 366..456). A
      * town's name is drawn in one call, 4 vertices a letter, so never as a
-     * single quad, and would also have to sit exactly on that middle. */
+     * single quad, and would also have to sit exactly on that middle.
+     * In the sailing view behind the ship the compass turns with it: each
+     * piece is the same quad turned about that middle, so its box grows to
+     * 93 pixels either way at 45 degrees (the ring, 66 square; the 22x90
+     * piece) while its middle stays put. A box test on the unturned sizes
+     * left the turned pieces behind in the 4:3 place, the ring on one side
+     * and the needle on the other. So any turn: the middle as before, and
+     * every corner within 50 pixels of it either way. */
     if (lo_y >= 30.0f && lo_y <= 47.0f && hi_y >= 65.0f && hi_y <= 84.0f && count <= 16u &&
         hi_x - lo_x <= 130.0f)               /* top band: crew, food */
         return cx < 240.0f ? PIRATES_HUD_DX_LEFT : cx > 480.0f ? PIRATES_HUD_DX_RIGHT : 0;
     if (count == 4u && cx > 596.0f && cx < 603.0f && cy > 407.0f && cy < 414.0f &&
-        lo_x >= 560.0f && hi_x <= 640.0f && lo_y >= 360.0f && hi_y <= 462.0f)
+        hi_x - lo_x <= 100.0f && hi_y - lo_y <= 100.0f)
         return PIRATES_HUD_DX_COMPASS;       /* bottom right: the compass */
     return 0;
 }
