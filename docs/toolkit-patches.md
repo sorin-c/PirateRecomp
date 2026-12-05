@@ -1176,23 +1176,28 @@ Each one, with the reason it exists:
   which is deleted afterwards, so a disc image kept beside the launcher went
   with it, and the rebuild every update starts then failed on the remembered
   path (Sorin, v0.4.3 to v0.4.4). Now only the entries the new release also
-  has go aside (names compared case aside on every host, so a
-  case-insensitive volume cannot let a new entry replace an unsaved one);
-  anything else stays where it is, including an entry an older release
-  shipped and the new one dropped, and a new release with an entry named
-  `end` (the journal's list terminator) is refused. The journal lists the new
+  has go aside: the same name as the host compares names, or another
+  spelling only when the volume itself resolves the new name to it (a
+  case-insensitive volume on macOS or Linux), and a swap stops before
+  moving anything if something else already sits where a new entry goes.
+  Anything else stays where it is, including an entry an older release
+  shipped and the new one dropped. A new release with an entry named `end`
+  (the journal's list terminator) or with a line break in a name is refused. The journal lists the new
   release's entries after the first `end`, so undoing a swap (or recovering
   one a crash cut short) moves back to staged only those and never the
   player's files; a journal written by an older launcher, without that
-  list, is read as before. Recovery collects only entries the journal
+  list, is read as before. Recovery looks only at the entries the journal
   names, so any number of the player's files can sit beside the release,
   and a list of exactly 128 entries reads back whole. The builder also builds from the game folder it
   extracted when the image recorded in source.json is gone (same path, an
   image rather than a folder, `game/default.xbe` there): an image is
   extracted whole into place once, and the disc check still reads its
   default.xbe, so a moved or deleted image no longer needs choosing again.
-  Only a missing image falls back (any other error is reported), and
-  source.json is removed before a new game folder goes into place, so a run
-  stopped in between cannot leave one image's game recorded as another's.
+  Only a missing image falls back (any other error is reported). A new
+  game folder's record goes to source.next.json before game.partial is
+  renamed into place and to source.json after; with a next record left by a
+  stopped run, game.partial still there means the folder is the old one
+  (source.json), gone means it is the next one, so neither is taken for
+  the other's extraction and neither is lost.
   The fix takes effect for updates made by a launcher that has it: the
   update to the release that brings it still runs the old swap.
