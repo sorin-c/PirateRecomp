@@ -239,7 +239,7 @@ index 86813d4..d399c50 100644
          unsigned b = g->buttons, pressed = b & ~g_prev_buttons;
          int a = g->analog_buttons[HOST_ANALOG_A] > 30, bb = g->analog_buttons[HOST_ANALOG_B] > 30;
 diff --git a/src/hle/input_host.c b/src/hle/input_host.c
-index 0812d71..0821988 100644
+index 0812d71..04da334 100644
 --- a/src/hle/input_host.c
 +++ b/src/hle/input_host.c
 @@ -31,6 +31,9 @@
@@ -337,13 +337,13 @@ index 0812d71..0821988 100644
          gamepad->buttons = (uint16_t)pad.wButtons;
          for (i = 0; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; i++)
              gamepad->analog_buttons[i] = pad.bAnalogButtons[i];
-@@ -532,10 +599,24 @@ bool recomp_input_host_sample_port(unsigned port, RecompInputGamepad *gamepad)
+@@ -532,10 +599,26 @@ bool recomp_input_host_sample_port(unsigned port, RecompInputGamepad *gamepad)
          gamepad->thumb_ry = (int16_t)pad.sThumbRY;
      }
      if (port == 0) {
 +        /* The scripts add their buttons to none of the person's, so what
 +         * they press is known apart, then the two are put together. */
-+        static unsigned script_began;   /* down since a script pressed it */
++        static unsigned script_began, prev_all;   /* a press a script began */
 +        unsigned person = (unsigned)gamepad->buttons, script_now, began;
 +
          record_input(gamepad);      /* the person, before any script adds to it */
@@ -356,7 +356,9 @@ index 0812d71..0821988 100644
 +        /* A tap to drop, but not one a script is pressing in this sample or
 +         * whose press a script began (the menu may still hold it back). */
 +        began = script_began;   /* as of the last sample: covers the tap's release */
-+        script_began = (script_began & (person | script_now)) | script_now;
++        script_began = (script_began & (person | script_now)) |
++                       (script_now & ~prev_all);   /* a new press only */
++        prev_all = person | script_now;
 +        if (cancel)
 +            hle_settings_menu_cancel_tap(cancel & ~script_now & ~began);
      }
@@ -403,7 +405,7 @@ index 2e35d9b..115affa 100644
          break;
      case SDL_EVENT_MOUSE_MOTION:
 diff --git a/src/input/input_bindings.c b/src/input/input_bindings.c
-index 14b9529..625f292 100644
+index 14b9529..48a0759 100644
 --- a/src/input/input_bindings.c
 +++ b/src/input/input_bindings.c
 @@ -324,6 +324,84 @@ void recomp_bindings_set_bumper_test(RecompBumperTest test)
@@ -551,13 +553,14 @@ index 14b9529..625f292 100644
      memset(&kc, 0, sizeof kc);
      key_cache_tick();
      memset(&pad, 0, sizeof pad);
-@@ -1323,6 +1427,12 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
+@@ -1323,6 +1427,13 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
      /* The on-screen controls, on top of everything bound (touch_controls.h). */
      if (port == 0)
          recomp_touch_apply(out);
-+    /* The window lost the focus while the devices were being read: what was
-+     * read may be the other program's, so none of it is the game's. */
-+    if (recomp_bindings_focus_losses() != losses) {
++    /* The window lost the focus while the devices were being read, or is
++     * behind now (asked again: its own thread may not have heard yet): what
++     * was read may be the other program's, so none of it is the game's. */
++    if (recomp_bindings_focus_losses() != losses || !devices_in_focus()) {
 +        memset(out, 0, sizeof *out);
 +        return 2;
 +    }
