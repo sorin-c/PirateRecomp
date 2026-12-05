@@ -1216,3 +1216,23 @@ Each one, with the reason it exists:
   finish by hand.
   The fix takes effect for updates made by a launcher that has it: the
   update to the release that brings it still runs the old swap.
+- **0098-game-window-to-front** (`src/launcher/launcher_win32.c`,
+  `src/launcher/launcher.c`, `launcher.h`, `launcher_sdl.c`, `src/hle/hle_d3d8.c`).
+  The game opens in front when Play is pressed in the launcher. The
+  launcher closed straight after starting the game, seconds before the
+  game's window opened, so nothing in front had the right to give it the
+  front: Windows often opened it behind whatever came up when the launcher
+  went, and with input read only in front (0096) the pad did nothing until
+  the window was clicked. Now, after Play, the Windows launcher stays open
+  but disabled (no clicks, keys or pad, `launcher_tick` not run) until the
+  game shows the window it is drawn in (by class: the renderer's, not a
+  `RECOMP_FB_WINDOW` preview or a `RECOMP_FMV_HOST` movie window), and if the launcher is still the
+  foreground process then (the person has not clicked elsewhere) it puts
+  that window in front itself, unless the window is `WS_EX_NOACTIVATE` (a
+  background run), then closes; it gives up after 30 s or when the game
+  exits, destroying its own window from that timer. It also passes the game `AllowSetForegroundWindow`, and the game
+  asks for the front after showing its window (best effort; not in a
+  background or headless run). `lhost_launch` takes a `game` flag: a new
+  launcher started by an update is not waited for (it waits for this one
+  to go). Notes go to `OutputDebugString` and stderr. Sorin asked for it
+  (2026-12-05).
