@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 8cbd073..11ae957 100644
+index 8cbd073..b9ff843 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -602,6 +602,11 @@ static char g_user_dir[LAUNCHER_PATH];   /* where the builder builds it */
@@ -44,30 +44,50 @@ index 8cbd073..11ae957 100644
      }
  }
  
-@@ -3400,11 +3411,38 @@ static void draw_setup(void)
+@@ -3396,15 +3407,58 @@ static void release_tick(void)
+     }
+ }
+ 
++/* A version tag as draw_setup shows it beside `other`, the one it is
++ * compared with: whole up to 24 characters; past that its last 24 after
++ * "...", where tags of one day's builds differ, or its first 24 before
++ * "..." when the two ends are the same. */
++static void tag_short(char *out, size_t n, const char *tag, const char *other)
++{
++    size_t len = strlen(tag), olen = strlen(other);
++    const char *tail = len > 24 ? tag + len - 24 : tag;
++    const char *otail = olen > 24 ? other + olen - 24 : other;
++
++    if (len <= 24)
++        snprintf(out, n, "%s", tag);
++    else if (strcmp(tail, otail) != 0)
++        snprintf(out, n, "...%s", tail);
++    else
++        snprintf(out, n, "%.24s...", tag);
++}
++
+ static void draw_setup(void)
  {
      ThemeRect p, r;
      int i;
-+    char stale[512];
++    char stale[512], built[32], running[32];
 +    int other = g_rel_stale && strcmp(g_rel_built, g_release_version) != 0;
 +
 +    /* Built by another release (or one whose game has gone): say which,
 +     * without guessing whether this one replaced it or was downloaded
 +     * beside it, since both find the same folder. A version is a release
-+     * tag (v0.5.0); a longer one is cut short rather than pushing the
-+     * rest of the text out of its panel. */
++     * tag (v0.5.0); a longer one keeps its end, where tags of one day's
++     * builds differ, so the text stays short enough for its panel. */
++    tag_short(built, sizeof built, g_rel_built, g_release_version);
++    tag_short(running, sizeof running, g_release_version, g_rel_built);
 +    if (other)
 +        snprintf(stale, sizeof stale,
-+                 "The game on this computer was built by %.24s%s, and this is %.24s%s, so "
-+                 "it needs building again from the disc to match. That takes a minute "
-+                 "or two; your saves and settings stay.",
-+                 g_rel_built, strlen(g_rel_built) > 24 ? "..." : "",
-+                 g_release_version, strlen(g_release_version) > 24 ? "..." : "");
++                 "The game here was built by %s; this is %s. Build it again from "
++                 "the disc to match. Your saves and settings stay.", built, running);
 +    else if (g_rel_exe_errno && g_rel_exe_errno != ENOENT)
 +        snprintf(stale, sizeof stale,
-+                 "The game's program could not be opened (%.60s). If another program "
-+                 "is using or blocking it, close that and start again; otherwise "
-+                 "build it again from the disc. Your saves and settings stay.",
++                 "The game's program could not be opened (%.40s). Close anything "
++                 "using it and start again, or build it again from the disc.",
 +                 strerror(g_rel_exe_errno));
 +    else
 +        snprintf(stale, sizeof stale,
@@ -83,7 +103,7 @@ index 8cbd073..11ae957 100644
                    : g_rel_stale ? "Build the game again" : "Your copy of the game",
                 15, 700, THEME_TEXT, THEME_LEFT);
      r.y += 36; r.h = 80;
-@@ -3413,8 +3451,7 @@ static void draw_setup(void)
+@@ -3413,8 +3467,7 @@ static void draw_setup(void)
            "it was. Choose where it is now, or the disc image: the game is linked to "
            "it again in a few seconds, with nothing rebuilt. Your saves stay."
          : g_rel_stale
