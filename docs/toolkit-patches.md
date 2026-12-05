@@ -1266,18 +1266,23 @@ Each one, with the reason it exists:
   or an update runs (no update starts while the dialog is open), while
   `game.partial` (a cut-short build's saves) exists, while the remembered
   disc is gone (the new folder is built from it), and for a folder inside
-  the current build folder or the release, compared after resolving links
-  and junctions (the resolved path is what is remembered). The launcher's
-  settings are saved first; the saves (`game\UDATA`, `game\TDATA`, the
+  the current build folder or any release's folder (an ancestor with a
+  `release.json`, or an `.update` workspace), compared after resolving
+  links and junctions (the resolved path is what is remembered). The
+  launcher's settings are saved first, and the builder's own
+  `build.lock` is taken in the old folder (a dead holder's is cleared)
+  until the move is done; the saves (`game\UDATA`, `game\TDATA`, the
   game's E: drive, links left out) and the build's small files (settings
   file, `source.json`, update choices and notes) are copied into
-  `<folder>\<title id>.moving`, renamed to `<folder>\<title id>` (which
+  `<folder>\<title id>.moving-<pid>`, renamed to `<folder>\<title id>` (which
   must be new or empty), and only then is the pointer written (a unique
   temporary file, then a rename). Any failure removes the staging folder
   and switches nothing. Then the setup screen says "Build the game in its
   new folder". The old folder is left as it was. A chosen folder that is
   gone at start (a drive unplugged) shows "The build folder can't be
-  found" with USE DEFAULT. `console.ini` (the console identity saves are
+  found" with USE DEFAULT, and no update check runs meanwhile. Also
+  `upd_each` on POSIX now tells a `readdir` error from the end of the
+  folder. `console.ini` (the console identity saves are
   signed with) stays in the toolkit's data folder.
   `RECOMP_LAUNCHER_BUILD_FOLDER=<folder>` makes the change at start, for
   tests. The Home tab also says, under Play, that F2 or Start + Back

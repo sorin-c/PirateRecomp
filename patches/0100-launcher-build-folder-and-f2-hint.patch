@@ -1,8 +1,16 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 12c482d..838b773 100644
+index 12c482d..edbfe13 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
-@@ -161,7 +161,7 @@ static const LauncherTitleRow launcher_title_rows[1];
+@@ -39,6 +39,7 @@
+ #include <unistd.h>
+ #include <sys/stat.h>
+ #include <sys/file.h>       /* flock: one launcher at a time updates */
++#include <signal.h>         /* kill: whether a build lock's holder lives */
+ #endif
+ #if defined(__APPLE__)
+ #include <ftw.h>
+@@ -161,7 +162,7 @@ static const LauncherTitleRow launcher_title_rows[1];
  #define TITLE_ROWS 0
  #endif
  static int g_title_index[TITLE_ROWS + 1], g_title_edited[TITLE_ROWS + 1];
@@ -11,7 +19,7 @@ index 12c482d..838b773 100644
  
  static Row  g_gfx_rows[8 + TITLE_ROWS];
  static int  g_gfx_count;
-@@ -608,13 +608,18 @@ static int    g_rel_stale;              /* built, but by an older release */
+@@ -608,13 +609,18 @@ static int    g_rel_stale;              /* built, but by an older release */
  static char   g_rel_built[96];
  static int    g_rel_exe_errno;          /* why the game's program did not open */
  static int    g_rel_moved;              /* built, but its files have gone */
@@ -31,7 +39,7 @@ index 12c482d..838b773 100644
  static double g_build_progress;
  static char   g_build_label[96], g_build_detail[200];
  static int    g_build_cancelled;
-@@ -893,6 +898,7 @@ static int release_translocated_error(void)
+@@ -893,6 +899,7 @@ static int release_translocated_error(void)
  }
  #endif
  
@@ -39,7 +47,7 @@ index 12c482d..838b773 100644
  static char   g_upd_error[600];      /* the last check's or update's failure */
  static int    g_upd_blocked;         /* no recovering, checking or fetching this run */
  static void upd_recover(void);
-@@ -942,6 +948,7 @@ static void release_init(void)
+@@ -942,6 +949,7 @@ static void release_init(void)
      }
      json_str(text, "home_url", g_home_url, sizeof g_home_url);
      json_str(text, "update_repo", g_update_repo, sizeof g_update_repo);
@@ -47,7 +55,7 @@ index 12c482d..838b773 100644
      if (!release_user_dir(g_title_id, g_user_dir, sizeof g_user_dir)) {
          g_rel = REL_SETUP;
          snprintf(g_rel_error, sizeof g_rel_error,
-@@ -953,6 +960,8 @@ static void release_init(void)
+@@ -953,6 +961,8 @@ static void release_init(void)
       * launcher's settings would never reach it. */
      recomp_settings_set_title_dir(g_user_dir);
      release_status();
@@ -56,27 +64,45 @@ index 12c482d..838b773 100644
  #if defined(__APPLE__)
      release_unquarantine();
      if (g_rel != REL_READY)
-@@ -1113,7 +1122,8 @@ static void upd_start_check(void)
+@@ -1113,7 +1123,8 @@ static void upd_start_check(void)
      char exe[LAUNCHER_PATH + 64];
      const char *argv[3];
  
 -    if (!upd_available() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
 +    if (!upd_available() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING ||
-+        g_bf_picking)
++        g_bf_picking || g_bf_missing)
          return;
      upd_builder(exe, sizeof exe);
      argv[0] = exe; argv[1] = "update-check"; argv[2] = NULL;
-@@ -1130,7 +1140,8 @@ static void upd_start_fetch(void)
+@@ -1130,7 +1141,8 @@ static void upd_start_fetch(void)
      char exe[LAUNCHER_PATH + 64];
      const char *argv[3];
  
 -    if (!upd_offered() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING)
 +    if (!upd_offered() || g_upd_blocked || g_upd_job != UPD_IDLE || g_rel == REL_BUILDING ||
-+        g_bf_picking)
++        g_bf_picking || g_bf_missing)
          return;
      if (!g_upd_has_asset) {
          /* No archive this launcher can install: the release's page. */
-@@ -2911,13 +2922,15 @@ static void set_tab(Tab t)
+@@ -1220,11 +1232,16 @@ static int upd_each(const char *dir, int (*fn)(const char *name, void *ctx), voi
+ 
+     if (!d)
+         return 0;
+-    while ((e = readdir(d)) != NULL)
++    /* readdir's NULL is the end or an error: only errno tells them apart. */
++    for (errno = 0; (e = readdir(d)) != NULL; errno = 0)
+         if (strcmp(e->d_name, ".") && strcmp(e->d_name, "..") && !fn(e->d_name, ctx)) {
+             closedir(d);
+             return 0;
+         }
++    if (errno) {
++        closedir(d);
++        return 0;
++    }
+     closedir(d);
+     return 1;
+ #endif
+@@ -2911,13 +2928,15 @@ static void set_tab(Tab t)
      g_sel = 0;
  }
  
@@ -93,7 +119,7 @@ index 12c482d..838b773 100644
      if (g_sel >= g_rows_on_tab)
          g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
  }
-@@ -2963,6 +2976,12 @@ static int g_home_sel;
+@@ -2963,6 +2982,12 @@ static int g_home_sel;
  static void home_move(int d);
  static void home_activate(int which);
  static void about_toggle(int i);
@@ -106,7 +132,7 @@ index 12c482d..838b773 100644
  static ThemeRect upd_cancel_rect(void);
  static int  upd_can_cancel(void);
  
-@@ -2991,9 +3010,20 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
+@@ -2991,9 +3016,20 @@ static void nav(int dx, int dy, int accept, int cancel, int tabdelta)
              lhost_close();
          return;
      }
@@ -130,7 +156,7 @@ index 12c482d..838b773 100644
      }
  
      if (g_tab == TAB_INPUT) {
-@@ -3374,6 +3404,7 @@ static void release_tick(void)
+@@ -3374,6 +3410,7 @@ static void release_tick(void)
          /* Built: the game's own files now name it, and the settings are
           * its; then the ordinary launcher, Play and all. */
          g_rel_stale = 0;
@@ -138,7 +164,7 @@ index 12c482d..838b773 100644
          read_title();
          settings_load();
          build_rows();
-@@ -3437,8 +3468,8 @@ static void draw_setup(void)
+@@ -3437,8 +3474,8 @@ static void draw_setup(void)
      /* Built by another release (or one whose game has gone): say which,
       * without guessing whether this one replaced it or was downloaded
       * beside it, since both find the same folder. A version is a release
@@ -149,7 +175,7 @@ index 12c482d..838b773 100644
      tag_short(built, sizeof built, g_rel_built, g_release_version);
      tag_short(running, sizeof running, g_release_version, g_rel_built);
      if (other)
-@@ -3459,12 +3490,23 @@ static void draw_setup(void)
+@@ -3459,12 +3496,23 @@ static void draw_setup(void)
      p.x = 60; p.y = 104; p.w = g_cw - 120; p.h = 140;
      theme_panel(p, 0.2);
      r.x = p.x + 24; r.y = p.y + 18; r.w = p.w - 48; r.h = 26;
@@ -175,7 +201,7 @@ index 12c482d..838b773 100644
          ? "The game is built, but the folder it was built from is no longer where "
            "it was. Choose where it is now, or the disc image: the game is linked to "
            "it again in a few seconds, with nothing rebuilt. Your saves stay."
-@@ -3490,13 +3532,14 @@ static void draw_setup(void)
+@@ -3490,13 +3538,14 @@ static void draw_setup(void)
      }
      for (i = 1; i <= 3; i++) {
          static const char *const k_labels[] = { "", "DISC IMAGE...", "FOLDER...", "BUILD" };
@@ -192,7 +218,7 @@ index 12c482d..838b773 100644
      }
  
      r.x = 60; r.y = 416; r.w = g_cw - 120; r.h = 290;
-@@ -3676,6 +3719,8 @@ static void setup_activate(int i)
+@@ -3676,6 +3725,8 @@ static void setup_activate(int i)
          if (!lhost_pick(i == 2))
              snprintf(g_rel_note, sizeof g_rel_note,
                       "No file dialog here: type or paste the path in the box.");
@@ -201,7 +227,7 @@ index 12c482d..838b773 100644
      } else {
          release_start_build();
      }
-@@ -3767,6 +3812,12 @@ static void setup_char(unsigned ch)
+@@ -3767,6 +3818,12 @@ static void setup_char(unsigned ch)
  
  void launcher_picked(const char *path)
  {
@@ -214,7 +240,7 @@ index 12c482d..838b773 100644
      if (!path) {
          snprintf(g_rel_note, sizeof g_rel_note,
                   "Nothing chosen. If no dialog appeared, type or paste the path in the box.");
-@@ -4460,6 +4511,12 @@ static void draw_home(void)
+@@ -4460,6 +4517,12 @@ static void draw_home(void)
                                "settings are kept either way.", 10, THEME_SLATE);
          r.y += 34;
      }
@@ -227,7 +253,7 @@ index 12c482d..838b773 100644
      if (g_upd_error[0]) {
          int bottom = g_ch - 110;
  
-@@ -4631,6 +4688,701 @@ static void sea_updating(void)
+@@ -4631,6 +4694,788 @@ static void sea_updating(void)
  
  /* ---- the About tab's update choices ---- */
  
@@ -683,6 +709,76 @@ index 12c482d..838b773 100644
 +    bf_switch(NULL, next);
 +}
 +
++/* Whether `path` (resolved) is in a release's folder: one of its
++ * ancestors holds a release.json, or is an update's workspace (.update).
++ * Any release's updater may clear its own workspace, so no build goes in
++ * there, nor beside a release's files. */
++static int bf_in_release(const char *path)
++{
++    char up[LAUNCHER_PATH], probe[LAUNCHER_PATH + 32];
++    char *cut;
++
++    snprintf(up, sizeof up, "%s", path);
++    for (;;) {
++        const char *leaf = strrchr(up, LAUNCHER_SEP);
++
++        if (leaf && strcmp(leaf + 1, ".update") == 0)
++            return 1;
++        snprintf(probe, sizeof probe, "%s%crelease.json", up, LAUNCHER_SEP);
++        if (bf_kind(probe) != 0)
++            return 1;
++        cut = strrchr(up, LAUNCHER_SEP);
++        if (!cut || cut == up || (cut == up + 2 && up[1] == ':'))
++            return 0;
++        *cut = '\0';
++    }
++}
++
++/* The builder's own lock on a build folder (tools/builder BuildLock):
++ * held while the saves are read, so no build moves them meanwhile. */
++static int bf_alive(unsigned long pid)
++{
++#ifdef _WIN32
++    HANDLE h = OpenProcess(SYNCHRONIZE, FALSE, (DWORD)pid);
++    int alive;
++
++    if (!h)
++        return GetLastError() == ERROR_ACCESS_DENIED;
++    alive = WaitForSingleObject(h, 0) == WAIT_TIMEOUT;
++    CloseHandle(h);
++    return alive;
++#else
++    return kill((pid_t)pid, 0) == 0 || errno == EPERM;
++#endif
++}
++
++static int bf_lock(const char *dir, char *path, size_t n)
++{
++    char text[64];
++    FILE *f;
++    int tries;
++
++    snprintf(path, n, "%s%cbuild.lock", dir, LAUNCHER_SEP);
++    for (tries = 0; ; tries++) {
++        f = fopen(path, "wbx");
++        if (f || tries)
++            break;
++        /* Left by a build that died, as the builder itself judges it. */
++        if (!read_small_file(path, text, sizeof text) || bf_alive(strtoul(text, NULL, 10)))
++            return 0;
++        remove(path);
++    }
++    if (!f)
++        return 0;
++#ifdef _WIN32
++    fprintf(f, "%lu", (unsigned long)GetCurrentProcessId());
++#else
++    fprintf(f, "%lu", (unsigned long)getpid());
++#endif
++    fclose(f);
++    return 1;
++}
++
 +/* Build in `dir` from now on (NULL: the default folder): see above. */
 +static void bf_change(const char *dir)
 +{
@@ -692,11 +788,12 @@ index 12c482d..838b773 100644
 +    };
 +    char base[LAUNCHER_PATH], root[LAUNCHER_PATH], next[LAUNCHER_PATH], stage[LAUNCHER_PATH],
 +         old[LAUNCHER_PATH], rel[LAUNCHER_PATH], a[LAUNCHER_PATH + 64], b[LAUNCHER_PATH + 64],
-+         settings[LAUNCHER_PATH];
++         settings[LAUNCHER_PATH], lock[LAUNCHER_PATH + 32], disc[LAUNCHER_PATH],
++         text[4096];
 +    const char *settings_name = NULL;
 +    BfSaves s;
 +    BfAny any = { 0 };
-+    int kind, listed;
++    int kind, listed, staged = 0;
 +    size_t i;
 +
 +    g_save_error[0] = '\0';
@@ -717,9 +814,8 @@ index 12c482d..838b773 100644
 +            return;
 +        }
 +    } else {
-+        if (!bf_base(base, sizeof base)) {
++        if (!bf_base(base, sizeof base))
 +            return;
-+        }
 +        upd_mkdir(base);
 +        snprintf(a, sizeof a, "%s%cbuilds", base, LAUNCHER_SEP);
 +        upd_mkdir(a);
@@ -736,27 +832,11 @@ index 12c482d..838b773 100644
 +        snprintf(g_save_error, sizeof g_save_error, "The game is already built there.");
 +        return;
 +    }
-+    if (bf_within(next, old) || bf_within(old, next) || bf_within(next, rel)) {
++    if (bf_within(next, old) || bf_within(old, next) || bf_within(next, rel) ||
++        bf_in_release(next)) {
 +        snprintf(g_save_error, sizeof g_save_error,
 +                 "Choose a folder outside the one the game is built in now, and outside "
-+                 "this release's own folder.");
-+        return;
-+    }
-+    /* Saves a cut-short build moved aside are put back by the next build,
-+     * in the old folder: not left there unseen. */
-+    snprintf(a, sizeof a, "%s%cgame.partial", old, LAUNCHER_SEP);
-+    if (bf_kind(a) != 0) {
-+        snprintf(g_save_error, sizeof g_save_error,
-+                 "A build was cut short here. Build the game once (Home, or start "
-+                 "again) before moving it.");
-+        return;
-+    }
-+    /* The new folder is built from the same disc, so it must still be there. */
-+    if (!g_source_remembered[0] || bf_kind(g_source_remembered) <= 0) {
-+        snprintf(g_save_error, sizeof g_save_error,
-+                 "The disc the game was built from (%.150s) is not there any more, and the "
-+                 "new folder would be built from it. Put it back first.",
-+                 g_source_remembered[0] ? g_source_remembered : "none remembered");
++                 "any release's own folder.");
 +        return;
 +    }
 +    kind = bf_kind(next);
@@ -777,15 +857,42 @@ index 12c482d..838b773 100644
 +                 "Your settings could not be saved, so the game stays where it is.");
 +        return;
 +    }
-+    snprintf(stage, sizeof stage, "%s.moving", next);
-+    if (bf_kind(stage) != 0) {
++    /* From here to the end, no build in the old folder. */
++    if (!bf_lock(old, lock, sizeof lock)) {
 +        snprintf(g_save_error, sizeof g_save_error,
-+                 "%.150s is in the way: delete it, then try again.", stage);
++                 "The game is being built in another window. Try again once that is done.");
 +        return;
++    }
++    /* Saves a cut-short build moved aside are put back by the next build,
++     * in the old folder: not left there unseen. */
++    snprintf(a, sizeof a, "%s%cgame.partial", old, LAUNCHER_SEP);
++    if (bf_kind(a) != 0) {
++        snprintf(g_save_error, sizeof g_save_error,
++                 "A build was cut short here. Build the game once before moving it.");
++        goto done;
++    }
++    /* The new folder is built from the same disc, so it must still be
++     * there: as the old folder's source.json names it now. */
++    disc[0] = '\0';
++    snprintf(a, sizeof a, "%s%csource.json", old, LAUNCHER_SEP);
++    if (read_small_file(a, text, sizeof text))
++        json_str(text, "path", disc, sizeof disc);
++    if (!disc[0] || bf_kind(disc) <= 0) {
++        snprintf(g_save_error, sizeof g_save_error,
++                 "The disc the game was built from (%.150s) is not there any more, and the "
++                 "new folder would be built from it. Put it back first.",
++                 disc[0] ? disc : "none remembered");
++        goto done;
 +    }
 +    if (dir)
 +        upd_mkdir(root);
-+    s.ok = bf_make_dir(stage);
++    /* A staging folder of this attempt's own, removed only by it. */
++#ifdef _WIN32
++    snprintf(stage, sizeof stage, "%s.moving-%lu", next, (unsigned long)GetCurrentProcessId());
++#else
++    snprintf(stage, sizeof stage, "%s.moving-%lu", next, (unsigned long)getpid());
++#endif
++    s.ok = staged = bf_make_dir(stage);
 +    snprintf(b, sizeof b, "%s%cgame", stage, LAUNCHER_SEP);
 +    s.ok = s.ok && bf_make_dir(b);
 +    /* The saves: the game's E: drive is its game folder. */
@@ -808,8 +915,9 @@ index 12c482d..838b773 100644
 +        snprintf(b, sizeof b, "%s%c%s", stage, LAUNCHER_SEP, name);
 +        s.ok = bf_copy_file(a, b, 1);
 +    }
-+    /* Into place: an empty folder of that name gives way. */
-+    if (s.ok && kind == 1) {
++    /* Into place: an empty folder of that name gives way; one that is not
++     * empty (made meanwhile) stops the rename. */
++    if (s.ok && bf_kind(next) == 1) {
 +#ifdef _WIN32
 +        s.ok = RemoveDirectoryA(next) != 0;
 +#else
@@ -819,27 +927,32 @@ index 12c482d..838b773 100644
 +#ifdef _WIN32
 +    s.ok = s.ok && MoveFileExA(stage, next, MOVEFILE_WRITE_THROUGH);
 +#else
-+    s.ok = s.ok && rename(stage, next) == 0;
++    s.ok = s.ok && bf_kind(next) == 0 && rename(stage, next) == 0;
 +#endif
 +    if (!s.ok) {
-+        bf_rmtree(stage);
++        if (staged)
++            bf_rmtree(stage);
 +        snprintf(g_save_error, sizeof g_save_error,
 +                 "Your saves and settings could not all be copied to %.150s, so the "
 +                 "game stays where it is.", next);
-+        return;
++        goto done;
 +    }
 +    if (!bf_save_pointer(dir ? root : NULL)) {
 +        bf_rmtree(next);
 +        snprintf(g_save_error, sizeof g_save_error,
 +                 "The new build folder could not be remembered, so the game stays "
 +                 "where it is.");
-+        return;
++        goto done;
 +    }
++    remove(lock);
 +    bf_switch(dir ? root : NULL, next);
 +    g_bf_moved = g_rel != REL_READY;
 +    snprintf(g_rel_note, sizeof g_rel_note,
 +             "The old folder is left as it was: %.200s. Delete it once the game "
 +             "runs from the new one.", old);
++    return;
++done:
++    remove(lock);
 +}
 +
 +static int about_folder_row(void)   /* the About tab's row index for it, or -1 */
@@ -929,7 +1042,7 @@ index 12c482d..838b773 100644
  static ThemeRect about_toggle_rect(int i)
  {
      ThemeRect r;
-@@ -4653,8 +5405,9 @@ static void draw_about_updates(void)
+@@ -4653,8 +5498,9 @@ static void draw_about_updates(void)
      for (i = 0; i < 2; i++) {
          ThemeRect row = about_toggle_rect(i), box, label;
          int on = i == 0 ? g_upd_on_start : g_upd_auto;
@@ -940,7 +1053,7 @@ index 12c482d..838b773 100644
          box.x = row.x + 18; box.y = row.y + 11; box.w = 18; box.h = 18;
          theme_fill(box, 3.0, THEME_BRASS, 1.0);
          if (!on) {
-@@ -4663,7 +5416,7 @@ static void draw_about_updates(void)
+@@ -4663,7 +5509,7 @@ static void draw_about_updates(void)
              theme_fill(in, 2.0, THEME_NAVY, 1.0);
          }
          label = row; label.x += 50; label.w -= 60;
@@ -949,7 +1062,7 @@ index 12c482d..838b773 100644
      }
      r.y = about_toggle_rect(1).y + 52; r.h = 40;
      if (g_upd_when) {
-@@ -4972,6 +5725,8 @@ static void draw(void)
+@@ -4972,6 +5818,8 @@ static void draw(void)
              "A native build of an Xbox game, not an emulator. Settings "
              "chosen here are written to a file the game reads when it starts.",
              11, THEME_TEXT_DIM);
@@ -958,7 +1071,7 @@ index 12c482d..838b773 100644
          if (upd_available())
              draw_about_updates();
      }
-@@ -5091,6 +5846,11 @@ void launcher_init(void)
+@@ -5091,6 +5939,11 @@ void launcher_init(void)
                  release_start_build();
          }
      }
@@ -970,7 +1083,7 @@ index 12c482d..838b773 100644
      /* RECOMP_LAUNCHER_BUILD=<image or folder>: build from it straight away,
       * for a front end that already knows where the disc is, and for a
       * script checking the whole path. */
-@@ -5205,10 +5965,21 @@ void launcher_click(int mx, int my)
+@@ -5205,10 +6058,21 @@ void launcher_click(int mx, int my)
          }
          return;
      }
@@ -993,7 +1106,7 @@ index 12c482d..838b773 100644
                  about_toggle(i);
                  return;
              }
-@@ -5278,10 +6049,19 @@ void launcher_hover(int mx, int my)
+@@ -5278,10 +6142,19 @@ void launcher_hover(int mx, int my)
                  g_home_sel = i;
          return;
      }
