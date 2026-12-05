@@ -1249,7 +1249,7 @@ Each one, with the reason it exists:
   names this same version but the game's program is gone, it says that
   instead, under "Build the game again" (and when the program is there
   but cannot be opened, the error, suggesting closing whatever holds it
-  first). A version longer than 24 characters shows its last 24 after
-  "..." (or its first 24, when the two ends match), so the text stays
-  inside its panel. Sorin hit it with v0.5.0
+  first). A version longer than 24 characters shows the 24 around where
+  the two versions first differ, with "..." for the rest, so the text
+  stays inside its panel and two versions never read the same. Sorin hit it with v0.5.0
   (2026-12-05).

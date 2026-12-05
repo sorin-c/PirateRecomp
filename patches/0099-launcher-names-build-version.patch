@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 8cbd073..b9ff843 100644
+index 8cbd073..2db9f57 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -602,6 +602,11 @@ static char g_user_dir[LAUNCHER_PATH];   /* where the builder builds it */
@@ -44,33 +44,36 @@ index 8cbd073..b9ff843 100644
      }
  }
  
-@@ -3396,15 +3407,58 @@ static void release_tick(void)
+@@ -3396,15 +3407,61 @@ static void release_tick(void)
      }
  }
  
 +/* A version tag as draw_setup shows it beside `other`, the one it is
-+ * compared with: whole up to 24 characters; past that its last 24 after
-+ * "...", where tags of one day's builds differ, or its first 24 before
-+ * "..." when the two ends are the same. */
++ * compared with: whole up to 24 characters; past that, the 24 around
++ * where the two first differ, with "..." for what is left out, so two
++ * different versions never read the same. */
 +static void tag_short(char *out, size_t n, const char *tag, const char *other)
 +{
-+    size_t len = strlen(tag), olen = strlen(other);
-+    const char *tail = len > 24 ? tag + len - 24 : tag;
-+    const char *otail = olen > 24 ? other + olen - 24 : other;
++    size_t len = strlen(tag), d = 0, start;
 +
-+    if (len <= 24)
++    if (len <= 24) {
 +        snprintf(out, n, "%s", tag);
-+    else if (strcmp(tail, otail) != 0)
-+        snprintf(out, n, "...%s", tail);
-+    else
-+        snprintf(out, n, "%.24s...", tag);
++        return;
++    }
++    while (tag[d] && tag[d] == other[d])
++        d++;
++    start = d > 8 ? d - 8 : 0;
++    if (start + 24 > len)
++        start = len - 24;
++    snprintf(out, n, "%s%.24s%s", start ? "..." : "", tag + start,
++             start + 24 < len ? "..." : "");
 +}
 +
  static void draw_setup(void)
  {
      ThemeRect p, r;
      int i;
-+    char stale[512], built[32], running[32];
++    char stale[512], built[40], running[40];
 +    int other = g_rel_stale && strcmp(g_rel_built, g_release_version) != 0;
 +
 +    /* Built by another release (or one whose game has gone): say which,
@@ -103,7 +106,7 @@ index 8cbd073..b9ff843 100644
                    : g_rel_stale ? "Build the game again" : "Your copy of the game",
                 15, 700, THEME_TEXT, THEME_LEFT);
      r.y += 36; r.h = 80;
-@@ -3413,8 +3467,7 @@ static void draw_setup(void)
+@@ -3413,8 +3470,7 @@ static void draw_setup(void)
            "it was. Choose where it is now, or the disc image: the game is linked to "
            "it again in a few seconds, with nothing rebuilt. Your saves stay."
          : g_rel_stale
