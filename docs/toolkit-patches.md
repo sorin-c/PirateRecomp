@@ -1182,7 +1182,8 @@ Each one, with the reason it exists:
   moving anything if something else already sits where a new entry goes.
   Anything else stays where it is, including an entry an older release
   shipped and the new one dropped. A new release with an entry named `end`
-  (the journal's list terminator) or with a line break in a name is refused. The journal lists the new
+  (the journal's list terminator) or with a line break in a name or in the
+  release folder's path is refused. The journal lists the new
   release's entries after the first `end`, so undoing a swap (or recovering
   one a crash cut short) moves back to staged only those and never the
   player's files; a journal written by an older launcher, without that
@@ -1198,6 +1199,14 @@ Each one, with the reason it exists:
   renamed into place and to source.json after; with a next record left by a
   stopped run, game.partial still there means the folder is the old one
   (source.json), gone means it is the next one, so neither is taken for
-  the other's extraction and neither is lost.
+  the other's extraction and neither is lost. A build settles such a record
+  first (settle_source), before anything touches game.partial. Left open:
+  on POSIX a file another program creates in the release folder between
+  the swap's check and its move is replaced (no atomic no-replace rename
+  yet); on a case-insensitive Linux/macOS volume, a crash mid-swap where
+  the new release renames an entry by case alone may need the player to
+  finish by hand; and the launcher passes source.json's path, so a crash
+  inside the builder's rename window followed by deleting the new image
+  asks for the disc once.
   The fix takes effect for updates made by a launcher that has it: the
   update to the release that brings it still runs the old swap.

@@ -1,5 +1,5 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index d9e509e..7876a8c 100644
+index d9e509e..5158c5f 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -16,6 +16,7 @@
@@ -58,16 +58,16 @@ index d9e509e..7876a8c 100644
  static char g_swap_phase[8];        /* the phase the journal on disk says */
  
  static int upd_exists(const char *path);
-@@ -1513,16 +1536,84 @@ static int upd_swap(void)
+@@ -1513,16 +1536,89 @@ static int upd_swap(void)
      in.from = staged; in.to = g_release_dir;
      memset(&out, 0, sizeof out);
      out.from = g_release_dir; out.to = old; out.skip = ".update";
 -    if (!upd_mkdir(old) || !upd_each(staged, upd_collect, &in) ||
 -        !upd_each(g_release_dir, upd_collect, &out)) {
 +    if (!upd_mkdir(old) || !upd_each(staged, upd_collect, &in)) {
-+        snprintf(g_upd_error, sizeof g_upd_error, "The release folder could not be read (%s).", g_release_dir);
-+        return 0;
-+    }
+         snprintf(g_upd_error, sizeof g_upd_error, "The release folder could not be read (%s).", g_release_dir);
+         return 0;
+     }
 +    /* Only what the new release replaces goes aside (and is deleted with
 +     * .update/old later): anything else in the folder is the player's, such
 +     * as the disc image they keep beside the launcher, and stays where it
@@ -87,11 +87,16 @@ index d9e509e..7876a8c 100644
 +        }
 +        out.only = in_names;
 +        out.only_count = in.count;
++        /* The staged folder's path is a journal line too. */
++        if (strpbrk(staged, "\r\n")) {
++            snprintf(g_upd_error, sizeof g_upd_error, "The release folder's path has a line break in it, which the update cannot journal (%s).", g_release_dir);
++            return 0;
++        }
 +    }
 +    if (!upd_each(g_release_dir, upd_collect, &out)) {
-         snprintf(g_upd_error, sizeof g_upd_error, "The release folder could not be read (%s).", g_release_dir);
-         return 0;
-     }
++        snprintf(g_upd_error, sizeof g_upd_error, "The release folder could not be read (%s).", g_release_dir);
++        return 0;
++    }
 +    /* Collected case aside; kept are the entries a new one replaces: the
 +     * same name (as this host compares names), or another spelling only
 +     * when the volume itself takes the new name for it (case-insensitive).
@@ -146,7 +151,7 @@ index d9e509e..7876a8c 100644
      g_swap_phase[0] = '\0';
      /* The launcher goes out last and the new one in first, so that while
       * the other moves run (and wait out anything holding a file) there is
-@@ -1609,8 +1700,9 @@ static int upd_swap(void)
+@@ -1609,8 +1705,9 @@ static int upd_swap(void)
  
  /* The swap's journal, .update/swap.txt: its phase ("out" moving the old
   * entries aside, "in" moving the new ones in, "undo" putting the old ones
@@ -158,7 +163,7 @@ index d9e509e..7876a8c 100644
   * 0 when it cannot be written. */
  static int upd_journal(const char *phase)
  {
-@@ -1632,6 +1724,11 @@ static int upd_journal(const char *phase)
+@@ -1632,6 +1729,11 @@ static int upd_journal(const char *phase)
      ok = fprintf(f, "%s\n%s\n", phase, g_swap_staged) > 0;
      for (i = 0; g_swap_out && i < g_swap_out->count; i++)
          ok = ok && fprintf(f, "%s\n", g_swap_out->names[i]) > 0;
@@ -170,7 +175,7 @@ index d9e509e..7876a8c 100644
      ok = ok && fprintf(f, "end\n") > 0 && fflush(f) == 0;
  #ifdef _WIN32
      ok = ok && FlushFileBuffers((HANDLE)_get_osfhandle(_fileno(f)));
-@@ -1679,20 +1776,22 @@ static int upd_exists(const char *path)
+@@ -1679,20 +1781,22 @@ static int upd_exists(const char *path)
  }
  
  /* Finish or undo the swap the journal describes. "in": the staged entries
@@ -198,7 +203,7 @@ index d9e509e..7876a8c 100644
  
      snprintf(journal, sizeof journal, "%s/.update/swap.txt", g_release_dir);
      {
-@@ -1722,18 +1821,42 @@ static int upd_recover_run(void)
+@@ -1722,18 +1826,42 @@ static int upd_recover_run(void)
          return 0;
      *nl = '\0';
      snprintf(staged, sizeof staged, "%s", line);
@@ -243,7 +248,7 @@ index d9e509e..7876a8c 100644
      snprintf(old, sizeof old, "%s/.update/old", g_release_dir);
  
      if (forward) {
-@@ -1749,10 +1872,31 @@ static int upd_recover_run(void)
+@@ -1749,10 +1877,31 @@ static int upd_recover_run(void)
                  failed = 1;
          }
      } else {
@@ -279,7 +284,7 @@ index d9e509e..7876a8c 100644
          upd_mkdir(staged);
          /* The launcher first, as a pair, so the player has one to start
           * again while the other moves run: the new one back to staged and
-@@ -1790,17 +1934,26 @@ static int upd_recover_run(void)
+@@ -1790,17 +1939,26 @@ static int upd_recover_run(void)
                      return 0;
              }
          }
@@ -314,10 +319,10 @@ index d9e509e..7876a8c 100644
                  failed = 1;
          }
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index 51f6f59..eb2b0df 100644
+index 51f6f59..5bc5ee0 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -574,12 +574,55 @@ fn rescue_saves(partial: &Path, game: &Path) -> Result<(), Failure> {
+@@ -574,12 +574,69 @@ fn rescue_saves(partial: &Path, game: &Path) -> Result<(), Failure> {
      Ok(())
  }
  
@@ -358,9 +363,23 @@ index 51f6f59..eb2b0df 100644
 +    }
 +}
 +
++/// Settle what a stopped run left, before anything touches game.partial:
++/// its next record becomes source.json if its game.partial went into
++/// place, and is dropped if it did not.
++fn settle_source(user: &Path) -> Result<(), Failure> {
++    let next_path = user.join("source.next.json");
++    let Some(next) = read_json::<SourceRecord>(&next_path) else { return Ok(()) };
++    if fs::symlink_metadata(user.join("game.partial")).is_err() {
++        return commit_source(user, &next);
++    }
++    fs::remove_file(&next_path)
++        .or_else(|e| fail(format!("cannot remove {}: {e}", next_path.display())))
++}
++
  fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
      let game = user.join("game");
 -    let record_path = user.join("source.json");
++    settle_source(user)?;
      rescue_saves(&user.join("game.partial"), &game)?;
 -    let meta = fs::metadata(source)
 -        .or_else(|e| fail(format!("cannot open {}: {e}", source.display())))?;
@@ -376,7 +395,7 @@ index 51f6f59..eb2b0df 100644
      let record = SourceRecord {
          path: source.display().to_string(),
          size: if meta.is_file() { meta.len() } else { 0 },
-@@ -588,14 +631,14 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -588,14 +645,14 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
  
      if meta.is_file() {
          // Extracted already, from this same file: keep it.
@@ -393,7 +412,7 @@ index 51f6f59..eb2b0df 100644
              }
          }
          let partial = user.join("game.partial");
-@@ -607,6 +650,7 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -607,6 +664,7 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
              return fail(format!("{} has no default.xbe: it is not a game disc", source.display()));
          }
          carry_saves(&game, &partial)?;
@@ -401,7 +420,7 @@ index 51f6f59..eb2b0df 100644
          remove_owned(&game)?;
          fs::rename(&partial, &game)
              .or_else(|e| fail(format!("cannot move the extracted game into place: {e}")))?;
-@@ -620,12 +664,13 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -620,12 +678,13 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
          remove_owned(&partial)?;
          mirror_folder(source, &partial)?;
          carry_saves(&game, &partial)?;
@@ -416,8 +435,11 @@ index 51f6f59..eb2b0df 100644
  }
  
  // ── 2. the check ────────────────────────────────────────────────────────────
-@@ -1150,13 +1195,17 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1148,15 +1207,20 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+     let user = user_dir(&release.title_id)?;
+     fs::create_dir_all(&user).or_else(|e| fail(format!("cannot create {}: {e}", user.display())))?;
      let _lock = BuildLock::take(&user)?;
++    settle_source(&user)?;
      let source = match source {
          Some(s) => s,
 -        None => match read_json::<SourceRecord>(&user.join("source.json")) {
@@ -437,7 +459,7 @@ index 51f6f59..eb2b0df 100644
      let log = user.join("build.log");
      let _ = fs::write(&log, format!("xboxrecomp-build {} for {} {}\n",
                                      env!("CARGO_PKG_VERSION"), release.title_name, release.version));
-@@ -1356,6 +1405,45 @@ mod tests {
+@@ -1356,6 +1420,57 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
@@ -474,9 +496,21 @@ index 51f6f59..eb2b0df 100644
 +        // game.partial gone: the rename happened, game is B's.
 +        fs::remove_dir_all(user.join("game.partial")).unwrap();
 +        assert!(!extracted_from(&iso, &user) && extracted_from(&other, &user));
++        // Settled: the next record becomes source.json.
++        settle_source(&user).unwrap();
++        assert!(!user.join("source.next.json").exists() && extracted_from(&other, &user));
 +        // Committing a record clears the next one.
 +        commit_source(&user, &record).unwrap();
 +        assert!(!user.join("source.next.json").exists() && extracted_from(&iso, &user));
++        // A stopped run's next record with its game.partial left is dropped
++        // before a retry (with another image) can remove that game.partial.
++        write_json(&user.join("source.next.json"),
++                   &SourceRecord { path: other.display().to_string(), size: 9, mtime: 2 }).unwrap();
++        fs::create_dir_all(user.join("game.partial")).unwrap();
++        assert!(prepare_game(&d.join("c.iso"), &user).is_err());
++        assert!(!user.join("source.next.json").exists());
++        fs::remove_dir_all(user.join("game.partial")).unwrap();
++        assert!(extracted_from(&iso, &user) && !extracted_from(&other, &user));
 +        let _ = fs::remove_dir_all(&d);
 +    }
 +
