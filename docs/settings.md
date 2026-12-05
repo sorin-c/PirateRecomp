@@ -257,6 +257,7 @@ defaults. Every line names the environment variable that overrides it, so a
 | `hdr_peak` | `auto` | HDR: highlights go up to this many nits (`auto` the monitor's peak, `off` none). |
 | `pad_follow_input` | `1` | Controller 1 is the pad used last. |
 | `pad_directinput` | `0` | SDL's DirectInput back end. |
+| `background_input` | `0` | `1` lets the keyboard, the pads and the mouse reach the game with another window in front. By default the game reads them only while its window has the focus (the F2 menu and the F-keys included). |
 | `skip_intro` | `1` | `1` skips every movie, `intro` only the logos and title movie, `0` plays all. |
 | `skip_legal` | `1` | `1` skips the legal screen at boot (the copyright lines, the ESRB notice, the Bink and Miles logos), `0` shows it as the disc does. |
 | `sea_map_snap` | `0` | `1` keeps the console's sea map (BLACK at sea): it moves in whole map cells, a jump about twice a second when sailing fast. `0` scrolls it smoothly with the ship, by part of a pixel each frame if needed. |

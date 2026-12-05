@@ -103,6 +103,10 @@ static const struct {
       "#                                        [RECOMP_PIRATES_TEST_PROBE]\n" },
     { "mute", "0",
       "# Play with no sound (the game still runs its audio).  [RECOMP_MUTE]\n" },
+    { "background_input", "0",
+      "# 1 lets the keyboard, the pads and the mouse reach the game while\n"
+      "# another window is in front; 0 reads them only while the game's\n"
+      "# window has the focus.                     [RECOMP_BACKGROUND_INPUT]\n" },
     { "guest_lock", "1",
       "# ---- Debugging: leave these alone unless asked ----\n"
       "#\n"
