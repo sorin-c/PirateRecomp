@@ -1295,3 +1295,10 @@ Each one, with the reason it exists:
   tab's hint from 0100 reads "In the game, press F2 or Select + Start on a
   gamepad to open the settings menu." (Sorin's wording, 2026-12-05), with
   4 more units of height so it never clips at small scales.
+- **0102-hide-compass-and-vertex-edit-at-4x3** (`src/hle/hle_settings_menu.c`,
+  `src/d3d/d3d8_device.c`, `src/d3d/d3d8_xbox.h`). The F2 Game tab gets a
+  "HUD" group with "Hide compass" (`hide_compass`, Off by default, applies
+  at once: the title reads it). The title's vertex edit
+  (`xbox_D3D8SetVertexEdit`, 0090) is now asked at 4:3 too, not only in
+  widescreen, so the title can hide the compass at either shape; the title
+  checks `d3d8_display_wide_now` itself for the round icons.

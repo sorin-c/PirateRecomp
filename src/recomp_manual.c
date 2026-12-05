@@ -450,6 +450,15 @@ static int pirates_hud_centered(void)
     return centered;
 }
 
+/* A piece of the sea's compass, by its box in the 720x480 buffer at its
+ * 4:3 place (pirates_hud_edge below says why these numbers): its middle on
+ * the compass's, and no more than 100 pixels either way at any turn. */
+static int pirates_sea_compass_box(float cx, float cy, float bw, float bh)
+{
+    return cx > 596.0f && cx < 603.0f && cy > 407.0f && cy < 414.0f &&
+           bw <= 100.0f && bh <= 100.0f;
+}
+
 static int pirates_hud_edge(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                             const void *vertices, unsigned stride, unsigned count,
                             const float *world, const float *view, const float *proj)
@@ -522,8 +531,7 @@ static int pirates_hud_edge(uint32_t handle, unsigned w, unsigned h, unsigned fm
     if (lo_y >= 30.0f && lo_y <= 47.0f && hi_y >= 65.0f && hi_y <= 84.0f && count <= 16u &&
         hi_x - lo_x <= 130.0f)               /* top band: crew, food */
         return cx < 240.0f ? PIRATES_HUD_DX_LEFT : cx > 480.0f ? PIRATES_HUD_DX_RIGHT : 0;
-    if (count == 4u && cx > 596.0f && cx < 603.0f && cy > 407.0f && cy < 414.0f &&
-        hi_x - lo_x <= 100.0f && hi_y - lo_y <= 100.0f)
+    if (count == 4u && pirates_sea_compass_box(cx, cy, hi_x - lo_x, hi_y - lo_y))
         return PIRATES_HUD_DX_COMPASS;       /* bottom right: the compass */
     return 0;
 }
@@ -605,6 +613,8 @@ static int pirates_panel_piece(unsigned w, unsigned h, unsigned fmt,
     return 0;
 }
 
+extern int d3d8_display_wide_now(void);   /* this frame's shape: 16:9 or 4:3 */
+
 static int pirates_round_icons_on(void)
 {
     static int on = -1;
@@ -623,10 +633,14 @@ static int pirates_round_icons(uint32_t handle, unsigned w, unsigned h, unsigned
                                unsigned count, const float *world, const float *view,
                                const float *proj)
 {
-    float wv[16], m[16], line = 0.0f;
+    float wv[16], m[16], line = 0.0f, det, scale;
     unsigned q, i;
-    int changed = 0;
+    int changed = 0, turned;
 
+    /* Widescreen only: at 4:3 the buffer is not stretched (the vertex edit
+     * runs at 4:3 too, for the hidden compass). */
+    if (!d3d8_display_wide_now())
+        return 0;
     /* The UI's quads: position, colour, one texture coordinate pair. */
     if (handle != 0x142u || stride < 24u || count < 4u || (count & 3u) || !w || !h ||
         (w == 128u && h == 64u && fmt == 0x06u))
@@ -638,9 +652,24 @@ static int pirates_round_icons(uint32_t handle, unsigned w, unsigned h, unsigned
     pirates_mat_mul(wv, world, view);
     pirates_mat_mul(m, wv, proj);
     /* Camera-facing quads only: x on the screen from x alone, so narrowing it
-     * is moving each vertex's own x. */
-    if (!(m[0] != 0.0f) || fabs(m[1]) > 1e-4f * fabs(m[0]) || fabs(m[3]) > 1e-4f * fabs(m[0]))
-        return 0;
+     * is moving each vertex's own x. The sea compass in the sailing view
+     * behind the ship is the one turned quad (its turn is in the world
+     * matrix): flat to the screen still (w from neither x nor y), so it is
+     * narrowed too, along (m[5], -m[1]), which moves the screen's x and
+     * leaves its y; left wide, it showed oval whenever it turned and
+     * jumped round each time it passed straight. */
+    turned = !(m[0] != 0.0f) || fabsf(m[1]) > 1e-4f * fabsf(m[0]);
+    if (!turned) {
+        if (fabsf(m[3]) > 1e-4f * fabsf(m[0]))
+            return 0;
+        det = m[0] * m[5];                   /* only m[0] counts below */
+    } else {
+        det = m[0] * m[5] - m[4] * m[1];
+        scale = fabsf(m[0]) + fabsf(m[1]) + fabsf(m[4]) + fabsf(m[5]);
+        if (!(scale > 0.0f) || fabsf(m[3]) > 1e-4f * scale || fabsf(m[7]) > 1e-4f * scale ||
+            !(fabsf(det) > 1e-3f * scale * scale))
+            return 0;
+    }
     for (q = 0; q < count; q += 4u) {
         float sx[4], ww[4], lo_x = 1e9f, hi_x = -1e9f, lo_y = 1e9f, hi_y = -1e9f;
         float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, cx;
@@ -668,6 +697,11 @@ static int pirates_round_icons(uint32_t handle, unsigned w, unsigned h, unsigned
         }
         if (skip || hi_x - lo_x > PIRATES_ICON_MAX || hi_y - lo_y > PIRATES_ICON_MAX)
             continue;
+        if (turned && !(count == 4u && w == 256u && h == 256u && fmt == 0x0Eu &&
+                        pirates_hud_scene() &&
+                        pirates_sea_compass_box((lo_x + hi_x) * 0.5f, (lo_y + hi_y) * 0.5f,
+                                                hi_x - lo_x, hi_y - lo_y)))
+            continue;                        /* turned, and not the compass */
         if (line != 0.0f && fabsf(v1 - v0 - line) <= PIRATES_FONT_ROW_SLACK) {
             if (v0 < PIRATES_FONT_BUTTONS)
                 continue;                    /* a letter or a digit */
@@ -684,8 +718,15 @@ static int pirates_round_icons(uint32_t handle, unsigned w, unsigned h, unsigned
         for (i = 0; i < 4u; i++) {
             float *v = (float *)((char *)edited + (size_t)(q + i) * stride);
             float to = cx + (sx[i] - cx) * PIRATES_ICON_SQUEEZE;
-            /* screen x moves 360 * m[0] / w per unit of x */
-            v[0] += (to - sx[i]) * ww[i] / (360.0f * m[0]);
+            /* a step t along (m[5], -m[1]) moves the screen's x by
+             * 360 * t * det / w and its y not at all (m[1] 0: x alone) */
+            if (!turned) {
+                v[0] += (to - sx[i]) * ww[i] / (360.0f * m[0]);
+            } else {
+                float t = (to - sx[i]) * ww[i] / (360.0f * det);
+                v[0] += t * m[5];
+                v[1] -= t * m[1];
+            }
         }
     }
     return changed;
@@ -695,6 +736,81 @@ typedef int (*pirates_vertex_edit_t)(uint32_t handle, unsigned w, unsigned h, un
                                      unsigned count, const float *world, const float *view,
                                      const float *proj);
 extern void xbox_D3D8SetVertexEdit(pirates_vertex_edit_t edit);
+
+/* hide_compass (RECOMP_PIRATES_HIDE_COMPASS, F2 Game "Hide compass", off by
+ * default, live): at sea, the compass's four pieces (the ring, the needle,
+ * its glass and the fleur-de-lis; pirates_sea_compass_box) are drawn with
+ * all four corners on one point, so nothing shows, in either HUD layout and
+ * in the sailing view behind the ship. Read at most four times a second, as
+ * hud_layout; the vertex edit runs on the D3D8 draw thread only. */
+static int pirates_hide_compass_on(void)
+{
+    static int on = -1;
+    static uint32_t read_ms;
+    uint32_t now = pirates_host_ms();
+
+    if (on < 0 || now - read_ms >= 250u) {
+        const char *v = recomp_config_lookup("RECOMP_PIRATES_HIDE_COMPASS", "hide_compass");
+        int o = v && (strcmp(v, "1") == 0 || strcmp(v, "on") == 0 || strcmp(v, "true") == 0);
+        read_ms = now;
+        if (o != on) {
+            if (on >= 0 || o)
+                fprintf(stderr, "[PIRATES] compass %s\n", o ? "hidden" : "shown");
+            on = o;
+        }
+    }
+    return on;
+}
+
+static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
+                                const void *vertices, void *edited, unsigned stride,
+                                unsigned count, const float *world, const float *view,
+                                const float *proj)
+{
+    float wv[16], m[16], lo_x = 1e9f, hi_x = -1e9f, lo_y = 1e9f, hi_y = -1e9f;
+    unsigned i;
+
+    if (handle != 0x142u || count != 4u || stride < 12u || w != 256u || h != 256u ||
+        fmt != 0x0Eu || !pirates_hud_scene() || pirates_hud_battle() || !pirates_hide_compass_on())
+        return 0;
+    pirates_mat_mul(wv, world, view);
+    pirates_mat_mul(m, wv, proj);
+    for (i = 0; i < 4u; i++) {
+        const float *v = (const float *)((const char *)vertices + (size_t)i * stride);
+        float x = v[0] * m[0] + v[1] * m[4] + v[2] * m[8]  + m[12];
+        float y = v[0] * m[1] + v[1] * m[5] + v[2] * m[9]  + m[13];
+        float ww = v[0] * m[3] + v[1] * m[7] + v[2] * m[11] + m[15];
+        if (!(ww > 1e-6f))
+            return 0;
+        x = (x / ww * 0.5f + 0.5f) * 720.0f;
+        y = (0.5f - y / ww * 0.5f) * 480.0f;
+        if (x < lo_x) lo_x = x;
+        if (x > hi_x) hi_x = x;
+        if (y < lo_y) lo_y = y;
+        if (y > hi_y) hi_y = y;
+    }
+    if (!pirates_sea_compass_box((lo_x + hi_x) * 0.5f, (lo_y + hi_y) * 0.5f,
+                                 hi_x - lo_x, hi_y - lo_y))
+        return 0;
+    memcpy(edited, vertices, (size_t)stride * count);
+    for (i = 1; i < 4u; i++)
+        memcpy((char *)edited + (size_t)i * stride, edited, 12u);   /* x, y, z of the first */
+    return 1;
+}
+
+/* The vertex edit: the hidden compass first, then the round icons. */
+static int pirates_vertex_edit(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
+                               const void *vertices, void *edited, unsigned stride,
+                               unsigned count, const float *world, const float *view,
+                               const float *proj)
+{
+    if (pirates_hide_compass(handle, w, h, fmt, vertices, edited, stride, count,
+                             world, view, proj))
+        return 1;
+    return pirates_round_icons_on() &&
+           pirates_round_icons(handle, w, h, fmt, vertices, edited, stride, count,
+                               world, view, proj);
+}
 
 /* LB and RB at sea. The game's default bindings give the bumpers to the
  * triggers (RECOMP_TITLE_BUMPERS_AS_TRIGGERS, patch 0040), which the pause
@@ -732,7 +848,8 @@ static void pirates_front_end(int on)
         g_pirates_front = on;
         xbox_D3D8SetEdgeTest(pirates_hud_edge);
         xbox_D3D8SetEdgeTestTarget(PIRATES_TOWN_FADE_SIZE, PIRATES_TOWN_FADE_SIZE);
-        xbox_D3D8SetVertexEdit(pirates_round_icons_on() ? pirates_round_icons : NULL);
+        pirates_round_icons_on();            /* says so in the log if off */
+        xbox_D3D8SetVertexEdit(pirates_vertex_edit);
         recomp_bindings_set_bumper_test(pirates_bumpers_black_white);
         xbox_D3D8SetWideFrames(on ? 0 : 1);
     }
