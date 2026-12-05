@@ -1153,8 +1153,8 @@ Each one, with the reason it exists:
   (`recomp_bindings_input_in_front`); a click on a window that can take the
   focus brings it to the front first, so it still counts, and a release
   always arrives; on Windows a press asks the window manager afresh rather
-  than the 5 ms answer. On SDL hosts a press without the keyboard focus (X11 can
-  send one) is dropped the same way. After a focus loss `input_host.c`
+  than the 5 ms answer. On SDL hosts a press or mouse motion without the keyboard focus (X11
+  can send them) is dropped the same way. After a focus loss `input_host.c`
   drops a lone Start or Back of the person's that the F2 menu was holding
   back (`hle_settings_menu_cancel_tap`), keeps one still held away from the
   game until a sample in front sees it let go, all under one lock with the

@@ -11,7 +11,7 @@ index 5036fc3..7e61e06 100644
          add_subdirectory(tests/host_window)     # needs a display; run by hand
          add_subdirectory(tests/audio_output)    # muted; skips with no device
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
-index b5b9b9c..75c58ba 100644
+index b5b9b9c..fb0d513 100644
 --- a/src/hle/hle_d3d8.c
 +++ b/src/hle/hle_d3d8.c
 @@ -401,6 +401,11 @@ static void shadow_mouse_capture(HWND hwnd, int on)
@@ -125,7 +125,14 @@ index b5b9b9c..75c58ba 100644
  #define SHADOW_KEY_F8   VK_F8
  #define SHADOW_KEY_F10  VK_F10
  #define SHADOW_KEY_F11  VK_F11
-@@ -924,9 +1000,23 @@ static void shadow_host_mouse_motion(void *user, float dx, float dy)
+@@ -921,12 +997,30 @@ static void shadow_host_fullscreen(void *user, int on)
+ static void shadow_host_mouse_motion(void *user, float dx, float dy)
+ {
+     (void)user;
++    /* Motion over a window that is not in front (X11 keeps relative mode
++     * on without the focus) is not saved up for its return. */
++    if (!recomp_bindings_input_in_front())
++        return;
      recomp_mouse_move(dx, dy);
  }
  
@@ -149,7 +156,7 @@ index b5b9b9c..75c58ba 100644
      switch (button) {
      case 1: recomp_mouse_button(RECOMP_MOUSE_LEFT, down);   break;
      case 2: recomp_mouse_button(RECOMP_MOUSE_MIDDLE, down); break;
-@@ -949,6 +1039,7 @@ static HWND shadow_window(UINT width, UINT height)
+@@ -949,6 +1043,7 @@ static HWND shadow_window(UINT width, UINT height)
      cb.on_fullscreen = shadow_host_fullscreen;
      cb.on_mouse_motion = shadow_host_mouse_motion;
      cb.on_mouse_button = shadow_host_mouse_button;
@@ -157,7 +164,7 @@ index b5b9b9c..75c58ba 100644
      /* The title's own name, out of its XBE certificate (UTF-8). */
      g_shadow_host = host_window_open((int)width, (int)height, xbox_XbeTitleName(), &cb);
      if (!g_shadow_host) {
-@@ -987,6 +1078,14 @@ static void shadow_window_close(HWND hwnd)
+@@ -987,6 +1082,14 @@ static void shadow_window_close(HWND hwnd)
      g_shadow_host = NULL;
  }
  
@@ -172,7 +179,7 @@ index b5b9b9c..75c58ba 100644
  /* The overlay's keys: the shell reports a press only while its window has
   * the focus, so a key is "down" once per press. */
  static int shadow_key_down(int key)
-@@ -1304,6 +1403,10 @@ static void shadow_create(uint32_t pp_va)
+@@ -1304,6 +1407,10 @@ static void shadow_create(uint32_t pp_va)
      g_shadow_hwnd = hwnd;
      if (!hwnd)
          return;
@@ -232,7 +239,7 @@ index 86813d4..d399c50 100644
          unsigned b = g->buttons, pressed = b & ~g_prev_buttons;
          int a = g->analog_buttons[HOST_ANALOG_A] > 30, bb = g->analog_buttons[HOST_ANALOG_B] > 30;
 diff --git a/src/hle/input_host.c b/src/hle/input_host.c
-index 0812d71..7ab4c81 100644
+index 0812d71..0821988 100644
 --- a/src/hle/input_host.c
 +++ b/src/hle/input_host.c
 @@ -31,6 +31,9 @@
@@ -245,7 +252,7 @@ index 0812d71..7ab4c81 100644
  
  enum {
      XBOX_DPAD_UP = 0x0001u,
-@@ -511,18 +514,80 @@ static void record_input(const RecompInputGamepad *g)
+@@ -511,18 +514,82 @@ static void record_input(const RecompInputGamepad *g)
  /* One port, through its bindings. The bound sample arrives as the layout
   * src/input already speaks (XBOX_GAMEPAD); the two structures are the same
   * eight analog bytes and four axes in the same order, so this is a copy. */
@@ -314,8 +321,10 @@ index 0812d71..7ab4c81 100644
 +                memset(&pad, 0, sizeof pad);
 +            person_now = (unsigned)pad.wButtons & (XBOX_START | XBOX_BACK);
 +            if (lost) {
-+                cancel = person_buttons | person_now;
-+                suppressed |= person_buttons | person_now;
++                /* what the person held when last read: a press first seen
++                 * now, after the window's return, is a new one */
++                cancel = person_buttons;
++                suppressed |= person_buttons;
 +            }
 +            if (got == 1)
 +                suppressed &= person_now;   /* seen let go: the game's again */
@@ -328,25 +337,31 @@ index 0812d71..7ab4c81 100644
          gamepad->buttons = (uint16_t)pad.wButtons;
          for (i = 0; i < RECOMP_INPUT_ANALOG_BUTTON_COUNT; i++)
              gamepad->analog_buttons[i] = pad.bAnalogButtons[i];
-@@ -537,6 +602,18 @@ bool recomp_input_host_sample_port(unsigned port, RecompInputGamepad *gamepad)
+@@ -532,10 +599,24 @@ bool recomp_input_host_sample_port(unsigned port, RecompInputGamepad *gamepad)
+         gamepad->thumb_ry = (int16_t)pad.sThumbRY;
+     }
+     if (port == 0) {
++        /* The scripts add their buttons to none of the person's, so what
++         * they press is known apart, then the two are put together. */
++        static unsigned script_began;   /* down since a script pressed it */
++        unsigned person = (unsigned)gamepad->buttons, script_now, began;
++
+         record_input(gamepad);      /* the person, before any script adds to it */
++        gamepad->buttons = 0;
+         fake_input(gamepad);
          seq_input(gamepad);
          live_input(gamepad);
-     }
-+    if (port == 0) {
++        script_now = (unsigned)gamepad->buttons;
++        gamepad->buttons = (uint16_t)(person | script_now);
 +        /* A tap to drop, but not one a script is pressing in this sample or
 +         * whose press a script began (the menu may still hold it back). */
-+        static unsigned prev_all, script_began;
-+        unsigned all = (unsigned)gamepad->buttons;
-+        unsigned script_now = all & ~person_now, began = script_began;
-+
-+        script_began = (script_began & all) | (all & ~prev_all & script_now);
-+        prev_all = all;
++        began = script_began;   /* as of the last sample: covers the tap's release */
++        script_began = (script_began & (person | script_now)) | script_now;
 +        if (cancel)
 +            hle_settings_menu_cancel_tap(cancel & ~script_now & ~began);
-+    }
+     }
      /* The in-game settings menu (hle_settings_menu.c): Start+Back opens it,
       * and while it is open the game reads nothing. */
-     hle_settings_menu_input(port, gamepad);
 diff --git a/src/host/host.h b/src/host/host.h
 index 66def7f..70e3a49 100644
 --- a/src/host/host.h
@@ -388,7 +403,7 @@ index 2e35d9b..115affa 100644
          break;
      case SDL_EVENT_MOUSE_MOTION:
 diff --git a/src/input/input_bindings.c b/src/input/input_bindings.c
-index 14b9529..f77da8a 100644
+index 14b9529..625f292 100644
 --- a/src/input/input_bindings.c
 +++ b/src/input/input_bindings.c
 @@ -324,6 +324,84 @@ void recomp_bindings_set_bumper_test(RecompBumperTest test)
@@ -503,7 +518,7 @@ index 14b9529..f77da8a 100644
      if (elapsed >= LOOK_PERIOD_US) {
          float moved[2], speed;
          int i;
-@@ -1241,6 +1329,7 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
+@@ -1241,9 +1329,13 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
      RecompPadState pad;
      int have_pad = 0, i, black_white;
      int axis[4] = { 0, 0, 0, 0 };
@@ -511,7 +526,13 @@ index 14b9529..f77da8a 100644
  
      if (!out)
          return 0;
-@@ -1257,6 +1346,19 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
++    /* Taken before the focus is asked, so a loss anywhere from that answer
++     * to the end of the read spoils the read (below). */
++    losses = recomp_bindings_focus_losses();
+     recomp_bindings_init();
+     memset(out, 0, sizeof *out);
+     if (port >= PORTS)
+@@ -1257,6 +1349,18 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
          }
          return 0;
      }
@@ -527,11 +548,10 @@ index 14b9529..f77da8a 100644
 +        }
 +        return 2;
 +    }
-+    losses = recomp_bindings_focus_losses();
      memset(&kc, 0, sizeof kc);
      key_cache_tick();
      memset(&pad, 0, sizeof pad);
-@@ -1323,6 +1425,12 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
+@@ -1323,6 +1427,12 @@ int recomp_bindings_sample(unsigned port, XBOX_GAMEPAD *out)
      /* The on-screen controls, on top of everything bound (touch_controls.h). */
      if (port == 0)
          recomp_touch_apply(out);
