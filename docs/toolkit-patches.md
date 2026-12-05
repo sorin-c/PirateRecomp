@@ -1169,3 +1169,22 @@ Each one, with the reason it exists:
   (`RECOMP_BACKGROUND_INPUT=1`) reads them whatever is in front, as before.
   `[INPUT] window in front` / `in the background` lines log each change.
   Sorin asked for it (2026-12-04).
+- **0097-update-keeps-player-files** (`src/launcher/launcher.c`,
+  `tools/builder/src/main.rs`).
+  An in-launcher update leaves the player's own files in the release folder
+  alone. The swap used to move every entry of the folder to `.update/old`,
+  which is deleted afterwards, so a disc image kept beside the launcher went
+  with it, and the rebuild every update starts then failed on the remembered
+  path (Sorin, v0.4.3 to v0.4.4). Now only the entries the new release also
+  has go aside; anything else stays where it is, including an entry an
+  older release shipped and the new one dropped. The journal lists the new
+  release's entries after the first `end`, so undoing a swap (or recovering
+  one a crash cut short) moves back to staged only those and never the
+  player's files; a journal written by an older launcher, without that
+  list, is read as before. The builder also builds from the game folder it
+  extracted when the image recorded in source.json is gone (same path, an
+  image rather than a folder, `game/default.xbe` there): an image is
+  extracted whole into place once, and the disc check still reads its
+  default.xbe, so a moved or deleted image no longer needs choosing again.
+  The fix takes effect for updates made by a launcher that has it: the
+  update to the release that brings it still runs the old swap.

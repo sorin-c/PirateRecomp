@@ -1,0 +1,222 @@
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index d9e509e..04c075c 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -1416,7 +1416,7 @@ static int upd_move_all(const UpdMoves *m, int first, int n, int back, const cha
+ /* What the journal is about: the staged release, and the release's
+  * entries as they were before the swap. */
+ static char g_swap_staged[LAUNCHER_PATH + 300];
+-static const UpdMoves *g_swap_out;
++static const UpdMoves *g_swap_out, *g_swap_in;
+ static char g_swap_phase[8];        /* the phase the journal on disk says */
+ 
+ static int upd_exists(const char *path);
+@@ -1518,11 +1518,30 @@ static int upd_swap(void)
+         snprintf(g_upd_error, sizeof g_upd_error, "The release folder could not be read (%s).", g_release_dir);
+         return 0;
+     }
++    /* Only what the new release replaces goes aside (and is deleted with
++     * .update/old later): anything else in the folder is the player's, such
++     * as the disc image they keep beside the launcher, and stays where it
++     * is. An entry an older release had and this one dropped stays too. */
++    {
++        int i, k, kept = 0;
++
++        for (i = 0; i < out.count; i++) {
++            for (k = 0; k < in.count && !upd_same_name(in.names[k], out.names[i]); k++)
++                ;
++            if (k == in.count)
++                continue;
++            if (kept != i)
++                memcpy(out.names[kept], out.names[i], sizeof out.names[0]);
++            kept++;
++        }
++        out.count = kept;
++    }
+     /* A journal of the swap, for a launcher started after a swap that did
+      * not finish (a crash, the power): upd_recover. It names the staged
+      * release and every entry the release had. */
+     snprintf(g_swap_staged, sizeof g_swap_staged, "%s", staged);
+     g_swap_out = &out;
++    g_swap_in = &in;
+     g_swap_phase[0] = '\0';
+     /* The launcher goes out last and the new one in first, so that while
+      * the other moves run (and wait out anything holding a file) there is
+@@ -1609,8 +1628,9 @@ static int upd_swap(void)
+ 
+ /* The swap's journal, .update/swap.txt: its phase ("out" moving the old
+  * entries aside, "in" moving the new ones in, "undo" putting the old ones
+- * back), the staged release's folder, then the release's own entries, a
+- * line each. NULL deletes it. Flushed to the disk before a move follows.
++ * back), the staged release's folder, then the release's entries moved
++ * aside, a line each, "end", then the new release's entries and "end"
++ * again. NULL deletes it. Flushed to the disk before a move follows.
+  * 0 when it cannot be written. */
+ static int upd_journal(const char *phase)
+ {
+@@ -1632,6 +1652,11 @@ static int upd_journal(const char *phase)
+     ok = fprintf(f, "%s\n%s\n", phase, g_swap_staged) > 0;
+     for (i = 0; g_swap_out && i < g_swap_out->count; i++)
+         ok = ok && fprintf(f, "%s\n", g_swap_out->names[i]) > 0;
++    ok = ok && fprintf(f, "end\n") > 0;
++    /* Then the new release's entries, so that undoing moves back only
++     * those and never the player's own files beside them. */
++    for (i = 0; g_swap_in && i < g_swap_in->count; i++)
++        ok = ok && fprintf(f, "%s\n", g_swap_in->names[i]) > 0;
+     ok = ok && fprintf(f, "end\n") > 0 && fflush(f) == 0;
+ #ifdef _WIN32
+     ok = ok && FlushFileBuffers((HANDLE)_get_osfhandle(_fileno(f)));
+@@ -1679,20 +1704,22 @@ static int upd_exists(const char *path)
+ }
+ 
+ /* Finish or undo the swap the journal describes. "in": the staged entries
+- * not yet in the release go in. "out" or "undo": every entry of the release
+- * the journal does not name is a new one and goes back to staged; each
++ * not yet in the release go in. "out" or "undo": an entry of the release
++ * the journal does not name as moved aside but names as the new release's
++ * goes back to staged (one it names neither way is the player's and stays;
++ * an older journal without the second list takes every one as new); each
+  * named entry in .update/old goes back in place, the new one of that name
+  * (if it is there) first going back to staged. 1 when every move worked,
+  * and the journal is gone. */
+ static int upd_recover_run(void)
+ {
+-    static char text[UPD_MAX_ENTRIES * 130 + LAUNCHER_PATH + 400];
++    static char text[UPD_MAX_ENTRIES * 260 + LAUNCHER_PATH + 400];
+     static UpdMoves here, staged_m;
+     char journal[LAUNCHER_PATH + 32], old[LAUNCHER_PATH + 32], staged[LAUNCHER_PATH + 300];
+     char a[LAUNCHER_PATH + 300], b[LAUNCHER_PATH + 300];
+-    const char *names[UPD_MAX_ENTRIES], *self = NULL;
++    const char *names[UPD_MAX_ENTRIES], *news[UPD_MAX_ENTRIES], *self = NULL;
+     char *line, *nl;
+-    int i, k, count = 0, failed = 0, forward;
++    int i, k, count = 0, nnew = -1, failed = 0, forward;
+ 
+     snprintf(journal, sizeof journal, "%s/.update/swap.txt", g_release_dir);
+     {
+@@ -1734,6 +1761,24 @@ static int upd_recover_run(void)
+     }
+     if (strcmp(line, "end") != 0)
+         return 0;
++    /* The new release's entries, when the journal lists them (one written
++     * by an older launcher does not: then every entry not named above is
++     * taken as new, as that launcher moved every entry aside). */
++    if (nl[1]) {
++        nnew = 0;
++        for (line = nl + 1; *line && nnew < UPD_MAX_ENTRIES; line = nl + 1) {
++            nl = strchr(line, '\n');
++            if (!nl)
++                return 0;
++            *nl = '\0';
++            if (strcmp(line, "end") == 0)
++                break;
++            if (*line)
++                news[nnew++] = line;
++        }
++        if (strcmp(line, "end") != 0)
++            return 0;
++    }
+     snprintf(old, sizeof old, "%s/.update/old", g_release_dir);
+ 
+     if (forward) {
+@@ -1796,9 +1841,18 @@ static int upd_recover_run(void)
+             for (k = 0; k < count && !upd_same_name(names[k], here.names[i]); k++)
+                 ;
+             snprintf(a, sizeof a, "%s/%s", old, here.names[i]);
+-            /* Named and still in old/: the one here is new. Not named: new. */
++            /* Named and still in old/: the one here is new. Not named: new
++             * if the new release has it, else the player's own, left be. */
+             if (k < count && !upd_exists(a))
+                 continue;
++            if (k == count && nnew >= 0) {
++                int j;
++
++                for (j = 0; j < nnew && !upd_same_name(news[j], here.names[i]); j++)
++                    ;
++                if (j == nnew)
++                    continue;
++            }
+             snprintf(a, sizeof a, "%s/%s", g_release_dir, here.names[i]);
+             snprintf(b, sizeof b, "%s/%s", staged, here.names[i]);
+             if (upd_exists(b) || !upd_move(a, b))
+diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
+index 51f6f59..bf01fae 100644
+--- a/tools/builder/src/main.rs
++++ b/tools/builder/src/main.rs
+@@ -574,10 +574,29 @@ fn rescue_saves(partial: &Path, game: &Path) -> Result<(), Failure> {
+     Ok(())
+ }
+ 
++/// Whether the game folder holds a whole extraction of the disc image
++/// `source`, as source.json records it. An image is extracted once (into
++/// game.partial, then moved into place whole), so that copy still builds
++/// the game after the image itself is moved or deleted: a release update
++/// rebuilds the game, and a player whose image went (an update used to
++/// delete one kept in the release folder) need not choose it again. The
++/// disc check still reads the extracted default.xbe.
++fn extracted_from(source: &Path, user: &Path) -> bool {
++    let game = user.join("game");
++    let record: Option<SourceRecord> = read_json(&user.join("source.json"));
++    record.map_or(false, |r| r.size > 0 && Path::new(&r.path) == source)
++        && game.join("default.xbe").is_file()
++        && fs::symlink_metadata(&game).map(|m| m.is_dir()).unwrap_or(false)
++}
++
+ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+     let game = user.join("game");
+     let record_path = user.join("source.json");
+     rescue_saves(&user.join("game.partial"), &game)?;
++    if fs::symlink_metadata(source).is_err() && extracted_from(source, user) {
++        progress("game", 1, 1, "already extracted (the disc image is gone)");
++        return Ok(());
++    }
+     let meta = fs::metadata(source)
+         .or_else(|e| fail(format!("cannot open {}: {e}", source.display())))?;
+     let record = SourceRecord {
+@@ -1155,8 +1174,12 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+             None => return fail("no disc chosen yet: pass --source <iso or folder>"),
+         },
+     };
+-    let source = fs::canonicalize(&source).map(plain)
+-        .or_else(|e| fail(format!("{}: {e}", source.display())))?;
++    let source = match fs::canonicalize(&source) {
++        Ok(p) => plain(p),
++        // Gone, but extracted from before: build from that copy.
++        Err(_) if extracted_from(&source, &user) => source,
++        Err(e) => return fail(format!("{}: {e}", source.display())),
++    };
+     let log = user.join("build.log");
+     let _ = fs::write(&log, format!("xboxrecomp-build {} for {} {}\n",
+                                     env!("CARGO_PKG_VERSION"), release.title_name, release.version));
+@@ -1356,6 +1379,31 @@ mod tests {
+         let _ = fs::remove_dir_all(&d);
+     }
+ 
++    #[test]
++    fn an_image_gone_since_it_was_extracted_still_builds() {
++        let d = scratch("gone");
++        let (iso, user) = (d.join("disc.iso"), d.join("user"));
++        fs::create_dir_all(user.join("game")).unwrap();
++        fs::write(user.join("game").join("default.xbe"), b"xbe").unwrap();
++        let record = SourceRecord { path: iso.display().to_string(), size: 7, mtime: 1 };
++        write_json(&user.join("source.json"), &record).unwrap();
++        assert!(extracted_from(&iso, &user));
++        prepare_game(&iso, &user).unwrap();
++        assert_eq!(fs::read(user.join("game").join("default.xbe")).unwrap(), b"xbe");
++        let kept: SourceRecord = read_json(&user.join("source.json")).unwrap();
++        assert_eq!((kept.path, kept.size), (iso.display().to_string(), 7));
++        // Another missing image, a folder, or no extracted game: no.
++        assert!(!extracted_from(&d.join("other.iso"), &user));
++        write_json(&user.join("source.json"),
++                   &SourceRecord { path: iso.display().to_string(), size: 0, mtime: 0 }).unwrap();
++        assert!(!extracted_from(&iso, &user));
++        write_json(&user.join("source.json"), &record).unwrap();
++        fs::remove_file(user.join("game").join("default.xbe")).unwrap();
++        assert!(!extracted_from(&iso, &user));
++        assert!(prepare_game(&iso, &user).is_err());
++        let _ = fs::remove_dir_all(&d);
++    }
++
+     #[test]
+     fn saves_left_by_an_interrupted_run_are_rescued() {
+         let d = scratch("interrupted");
