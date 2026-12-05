@@ -614,6 +614,7 @@ static int pirates_panel_piece(unsigned w, unsigned h, unsigned fmt,
 }
 
 extern int d3d8_display_wide_now(void);   /* this frame's shape: 16:9 or 4:3 */
+extern unsigned int d3d8_GetGuestWidth(void);   /* the game's buffer: 720 or 640 */
 
 static int pirates_round_icons_on(void)
 {
@@ -757,7 +758,7 @@ static int pirates_hide_compass_on(void)
 
     if (on < 0 || now - read_ms >= 250u) {
         const char *v = recomp_config_lookup("RECOMP_PIRATES_HIDE_COMPASS", "hide_compass");
-        int o = v && (strcmp(v, "1") == 0 || strcmp(v, "on") == 0 || strcmp(v, "true") == 0);
+        int o = v && strcmp(v, "1") == 0;    /* as the F2 row reads it: 0 or 1 */
         read_ms = now;
         if (o != on) {
             if (on >= 0 || o)
@@ -774,11 +775,14 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
                                 const float *proj)
 {
     float wv[16], m[16], lo_x = 1e9f, hi_x = -1e9f, lo_y = 1e9f, hi_y = -1e9f;
-    /* The buffer is 720 wide in widescreen and 640 at 4:3, where the game
+    /* The game's buffer is 720 wide in widescreen and 640 at 4:3, where it
      * draws the compass 80 pixels from the right edge (its middle at 559.5,
      * 410.5) instead of 120 (599.5): the same pieces, the same size in
-     * pixels, so the 4:3 box is moved onto the widescreen one. */
-    int wide = d3d8_display_wide_now();
+     * pixels, so the 4:3 box is moved onto the widescreen one. The buffer's
+     * own width says which, not the frame's shape on the screen (a front-end
+     * frame is shown 4:3 in widescreen too). */
+    unsigned gw = d3d8_GetGuestWidth();
+    int wide = gw != 640u;
     unsigned i;
 
     if (handle != 0x142u || count != 4u || stride < 12u || w != 256u || h != 256u ||
