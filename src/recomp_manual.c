@@ -512,9 +512,10 @@ static int pirates_hud_edge(uint32_t handle, unsigned w, unsigned h, unsigned fm
      * town's name is drawn in one call, 4 vertices a letter, so never as a
      * single quad, and would also have to sit exactly on that middle.
      * In the sailing view behind the ship the compass turns with it: each
-     * piece is the same quad turned about that middle, so its box grows to
-     * 93 pixels either way at 45 degrees (the ring, 66 square; the 22x90
-     * piece) while its middle stays put. A box test on the unturned sizes
+     * piece is the same quad turned about that middle, so its box grows
+     * (at most about 94 pixels either way, over all four pieces and every
+     * angle: the 66-square ring at 45 degrees, the 22x90 piece near 76)
+     * while its middle stays put. A box test on the unturned sizes
      * left the turned pieces behind in the 4:3 place, the ring on one side
      * and the needle on the other. So any turn: the middle as before, and
      * every corner within 50 pixels of it either way. */
