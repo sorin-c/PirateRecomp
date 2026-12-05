@@ -774,6 +774,11 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
                                 const float *proj)
 {
     float wv[16], m[16], lo_x = 1e9f, hi_x = -1e9f, lo_y = 1e9f, hi_y = -1e9f;
+    /* The buffer is 720 wide in widescreen and 640 at 4:3, where the game
+     * draws the compass 80 pixels from the right edge (its middle at 559.5,
+     * 410.5) instead of 120 (599.5): the same pieces, the same size in
+     * pixels, so the 4:3 box is moved onto the widescreen one. */
+    int wide = d3d8_display_wide_now();
     unsigned i;
 
     if (handle != 0x142u || count != 4u || stride < 12u || w != 256u || h != 256u ||
@@ -788,7 +793,7 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
         float ww = v[0] * m[3] + v[1] * m[7] + v[2] * m[11] + m[15];
         if (!(ww > 1e-6f))
             return 0;
-        x = (x / ww * 0.5f + 0.5f) * 720.0f;
+        x = (x / ww * 0.5f + 0.5f) * (wide ? 720.0f : 640.0f) + (wide ? 0.0f : 40.0f);
         y = (0.5f - y / ww * 0.5f) * 480.0f;
         if (x < lo_x) lo_x = x;
         if (x > hi_x) hi_x = x;
