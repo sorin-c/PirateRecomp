@@ -85,7 +85,7 @@ index a171808..cf3eb5d 100644
      argv[1] = NULL;
      posix_spawn_file_actions_init(&fa);
 diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
-index 912d1ec..d02db70 100644
+index 912d1ec..0cbdcba 100644
 --- a/src/launcher/launcher_win32.c
 +++ b/src/launcher/launcher_win32.c
 @@ -23,6 +23,9 @@
@@ -145,19 +145,24 @@ index 912d1ec..d02db70 100644
      return 1;
  }
  
-@@ -125,11 +157,63 @@ int lhost_open(const char *target)
+@@ -125,9 +157,67 @@ int lhost_open(const char *target)
      return (INT_PTR)ShellExecuteA(NULL, "open", target, NULL, NULL, SW_SHOWNORMAL) > 32;
  }
  
--void lhost_close(void)
-+/* The game's first shown top-level window, if it has one yet: any, so a
-+ * background or headless one (off screen, a tool window) counts as open. */
++/* The game's window once it is shown: the one the game is drawn in (the
++ * shadow renderer's, src/hle/hle_d3d8.c, or the video pump's), not a
++ * debugging preview (RECOMP_FB_WINDOW). A background or headless one (off
++ * screen, a tool window) counts as open too. */
 +static BOOL CALLBACK find_game_window(HWND h, LPARAM lp)
 +{
 +    DWORD pid = 0;
++    char cls[64];
 +
 +    GetWindowThreadProcessId(h, &pid);
-+    if (pid == g_game_pid && IsWindowVisible(h) && !GetWindow(h, GW_OWNER)) {
++    if (pid == g_game_pid && IsWindowVisible(h) && !GetWindow(h, GW_OWNER) &&
++        GetClassNameA(h, cls, sizeof cls) &&
++        (strcmp(cls, "xboxrecomp_hle_d3d8_shadow") == 0 ||
++         strcmp(cls, "XboxRecompVideo") == 0)) {
 +        *(HWND *)lp = h;
 +        return FALSE;
 +    }
@@ -174,7 +179,7 @@ index 912d1ec..d02db70 100644
 + * itself, unless the game asked not to be (WS_EX_NOACTIVATE: a background
 + * run); then it closes. It gives up after 30 s or when the game exits. */
 +static void game_handoff_tick(void)
- {
++{
 +    HWND game = NULL;
 +
 +    EnumWindows(find_game_window, (LPARAM)&game);
@@ -190,11 +195,12 @@ index 912d1ec..d02db70 100644
 +    KillTimer(g_hwnd, 1);
 +    CloseHandle(g_game_proc);
 +    g_game_proc = NULL;
-     PostMessage(g_hwnd, WM_CLOSE, 0, 0);
- }
- 
-+void lhost_close(void)
-+{
++    DestroyWindow(g_hwnd);          /* on its own thread: this is its timer */
++}
++
+ void lhost_close(void)
+ {
+-    PostMessage(g_hwnd, WM_CLOSE, 0, 0);
 +    /* Waiting for the game's window, out of play: no clicks, keys or pad
 +     * reach the launcher (its tick is not run). The timer drives the wait;
 +     * without one there is no waiting. */
@@ -205,12 +211,10 @@ index 912d1ec..d02db70 100644
 +    }
 +    if (!g_handoff_until)
 +        PostMessage(g_hwnd, WM_CLOSE, 0, 0);
-+}
-+
+ }
+ 
  static DWORD WINAPI thread_main(LPVOID fn)
- {
-     ((void (*)(void))fn)();
-@@ -602,6 +686,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
+@@ -602,6 +692,10 @@ static LRESULT CALLBACK wndproc(HWND h, UINT msg, WPARAM wp, LPARAM lp)
          return 0;
      }
      case WM_TIMER:
