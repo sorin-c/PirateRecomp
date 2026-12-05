@@ -1,8 +1,55 @@
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index d9e509e..04c075c 100644
+index d9e509e..14d1a3d 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
-@@ -1416,7 +1416,7 @@ static int upd_move_all(const UpdMoves *m, int first, int n, int back, const cha
+@@ -16,6 +16,7 @@
+  * settings are and how they are moved between, not about pixels. The window
+  * is the front end's (launcher.h), so nothing here is one host's.
+  */
++#include <ctype.h>
+ #include <math.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+@@ -1340,16 +1341,38 @@ static int upd_mkdir(const char *path)
+ typedef struct {
+     const char *from, *to;           /* folders */
+     const char *skip;                /* an entry left where it is */
++    /* When set, only entries named here are collected, case aside on every
++     * host (a case-insensitive volume on macOS or Linux would otherwise let
++     * a new entry replace one under another spelling): the rest of the
++     * folder is the player's. */
++    const char *const *only;
++    int  only_count;
+     char names[UPD_MAX_ENTRIES][128];
+     int  count;
+ } UpdMoves;
+ 
++static int upd_name_ci(const char *a, const char *b)
++{
++    for (; *a && *b; a++, b++)
++        if (tolower((unsigned char)*a) != tolower((unsigned char)*b))
++            return 0;
++    return *a == *b;
++}
++
+ static int upd_collect(const char *name, void *ctx)
+ {
+     UpdMoves *m = ctx;
+ 
+     if (m->skip && strcmp(name, m->skip) == 0)
+         return 1;
++    if (m->only) {
++        int i;
++
++        for (i = 0; i < m->only_count && !upd_name_ci(m->only[i], name); i++)
++            ;
++        if (i == m->only_count)
++            return 1;
++    }
+     if (m->count == UPD_MAX_ENTRIES || strlen(name) >= sizeof m->names[0])
+         return 0;
+     snprintf(m->names[m->count++], sizeof m->names[0], "%s", name);
+@@ -1416,7 +1439,7 @@ static int upd_move_all(const UpdMoves *m, int first, int n, int back, const cha
  /* What the journal is about: the staged release, and the release's
   * entries as they were before the swap. */
  static char g_swap_staged[LAUNCHER_PATH + 300];
@@ -11,38 +58,50 @@ index d9e509e..04c075c 100644
  static char g_swap_phase[8];        /* the phase the journal on disk says */
  
  static int upd_exists(const char *path);
-@@ -1518,11 +1518,30 @@ static int upd_swap(void)
-         snprintf(g_upd_error, sizeof g_upd_error, "The release folder could not be read (%s).", g_release_dir);
-         return 0;
-     }
+@@ -1513,16 +1536,39 @@ static int upd_swap(void)
+     in.from = staged; in.to = g_release_dir;
+     memset(&out, 0, sizeof out);
+     out.from = g_release_dir; out.to = old; out.skip = ".update";
+-    if (!upd_mkdir(old) || !upd_each(staged, upd_collect, &in) ||
+-        !upd_each(g_release_dir, upd_collect, &out)) {
++    if (!upd_mkdir(old) || !upd_each(staged, upd_collect, &in)) {
++        snprintf(g_upd_error, sizeof g_upd_error, "The release folder could not be read (%s).", g_release_dir);
++        return 0;
++    }
 +    /* Only what the new release replaces goes aside (and is deleted with
 +     * .update/old later): anything else in the folder is the player's, such
 +     * as the disc image they keep beside the launcher, and stays where it
 +     * is. An entry an older release had and this one dropped stays too. */
 +    {
-+        int i, k, kept = 0;
++        static const char *in_names[UPD_MAX_ENTRIES];
++        int i;
 +
-+        for (i = 0; i < out.count; i++) {
-+            for (k = 0; k < in.count && !upd_same_name(in.names[k], out.names[i]); k++)
-+                ;
-+            if (k == in.count)
-+                continue;
-+            if (kept != i)
-+                memcpy(out.names[kept], out.names[i], sizeof out.names[0]);
-+            kept++;
++        for (i = 0; i < in.count; i++) {
++            /* "end" closes a list in the journal: no entry may be named so. */
++            if (upd_name_ci(in.names[i], "end")) {
++                snprintf(g_upd_error, sizeof g_upd_error, "The new version has an entry named \"end\", which the update cannot journal.");
++                return 0;
++            }
++            in_names[i] = in.names[i];
 +        }
-+        out.count = kept;
++        out.only = in_names;
++        out.only_count = in.count;
 +    }
++    if (!upd_each(g_release_dir, upd_collect, &out)) {
+         snprintf(g_upd_error, sizeof g_upd_error, "The release folder could not be read (%s).", g_release_dir);
+         return 0;
+     }
      /* A journal of the swap, for a launcher started after a swap that did
       * not finish (a crash, the power): upd_recover. It names the staged
-      * release and every entry the release had. */
+-     * release and every entry the release had. */
++     * release, the entries moved aside and the new release's entries. */
      snprintf(g_swap_staged, sizeof g_swap_staged, "%s", staged);
      g_swap_out = &out;
 +    g_swap_in = &in;
      g_swap_phase[0] = '\0';
      /* The launcher goes out last and the new one in first, so that while
       * the other moves run (and wait out anything holding a file) there is
-@@ -1609,8 +1628,9 @@ static int upd_swap(void)
+@@ -1609,8 +1655,9 @@ static int upd_swap(void)
  
  /* The swap's journal, .update/swap.txt: its phase ("out" moving the old
   * entries aside, "in" moving the new ones in, "undo" putting the old ones
@@ -54,7 +113,7 @@ index d9e509e..04c075c 100644
   * 0 when it cannot be written. */
  static int upd_journal(const char *phase)
  {
-@@ -1632,6 +1652,11 @@ static int upd_journal(const char *phase)
+@@ -1632,6 +1679,11 @@ static int upd_journal(const char *phase)
      ok = fprintf(f, "%s\n%s\n", phase, g_swap_staged) > 0;
      for (i = 0; g_swap_out && i < g_swap_out->count; i++)
          ok = ok && fprintf(f, "%s\n", g_swap_out->names[i]) > 0;
@@ -66,7 +125,7 @@ index d9e509e..04c075c 100644
      ok = ok && fprintf(f, "end\n") > 0 && fflush(f) == 0;
  #ifdef _WIN32
      ok = ok && FlushFileBuffers((HANDLE)_get_osfhandle(_fileno(f)));
-@@ -1679,20 +1704,22 @@ static int upd_exists(const char *path)
+@@ -1679,20 +1731,22 @@ static int upd_exists(const char *path)
  }
  
  /* Finish or undo the swap the journal describes. "in": the staged entries
@@ -94,7 +153,24 @@ index d9e509e..04c075c 100644
  
      snprintf(journal, sizeof journal, "%s/.update/swap.txt", g_release_dir);
      {
-@@ -1734,6 +1761,24 @@ static int upd_recover_run(void)
+@@ -1722,18 +1776,42 @@ static int upd_recover_run(void)
+         return 0;
+     *nl = '\0';
+     snprintf(staged, sizeof staged, "%s", line);
+-    for (line = nl + 1; *line && count < UPD_MAX_ENTRIES; line = nl + 1) {
++    for (line = nl + 1; *line; line = nl + 1) {
+         nl = strchr(line, '\n');
+         if (!nl)
+             return 0;                       /* cut short: no "end" */
+         *nl = '\0';
+         if (strcmp(line, "end") == 0)
+             break;
+-        if (*line)
++        if (*line) {
++            if (count == UPD_MAX_ENTRIES)
++                return 0;
+             names[count++] = line;
++        }
      }
      if (strcmp(line, "end") != 0)
          return 0;
@@ -103,15 +179,18 @@ index d9e509e..04c075c 100644
 +     * taken as new, as that launcher moved every entry aside). */
 +    if (nl[1]) {
 +        nnew = 0;
-+        for (line = nl + 1; *line && nnew < UPD_MAX_ENTRIES; line = nl + 1) {
++        for (line = nl + 1; *line; line = nl + 1) {
 +            nl = strchr(line, '\n');
 +            if (!nl)
 +                return 0;
 +            *nl = '\0';
 +            if (strcmp(line, "end") == 0)
 +                break;
-+            if (*line)
++            if (*line) {
++                if (nnew == UPD_MAX_ENTRIES)
++                    return 0;
 +                news[nnew++] = line;
++            }
 +        }
 +        if (strcmp(line, "end") != 0)
 +            return 0;
@@ -119,7 +198,27 @@ index d9e509e..04c075c 100644
      snprintf(old, sizeof old, "%s/.update/old", g_release_dir);
  
      if (forward) {
-@@ -1796,9 +1841,18 @@ static int upd_recover_run(void)
+@@ -1749,8 +1827,19 @@ static int upd_recover_run(void)
+                 failed = 1;
+         }
+     } else {
++        static const char *known[2 * UPD_MAX_ENTRIES];
++
+         memset(&here, 0, sizeof here);
+         here.skip = ".update";
++        /* With the new release's entries listed, only entries the journal
++         * names either way are looked at: the player's own are left be,
++         * however many there are. */
++        if (nnew >= 0) {
++            memcpy(known, names, count * sizeof names[0]);
++            memcpy(known + count, news, nnew * sizeof news[0]);
++            here.only = known;
++            here.only_count = count + nnew;
++        }
+         if (!upd_each(g_release_dir, upd_collect, &here))
+             return 0;
+         upd_mkdir(staged);
+@@ -1796,9 +1885,18 @@ static int upd_recover_run(void)
              for (k = 0; k < count && !upd_same_name(names[k], here.names[i]); k++)
                  ;
              snprintf(a, sizeof a, "%s/%s", old, here.names[i]);
@@ -140,10 +239,10 @@ index d9e509e..04c075c 100644
              snprintf(b, sizeof b, "%s/%s", staged, here.names[i]);
              if (upd_exists(b) || !upd_move(a, b))
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index 51f6f59..bf01fae 100644
+index 51f6f59..a8b606b 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -574,10 +574,29 @@ fn rescue_saves(partial: &Path, game: &Path) -> Result<(), Failure> {
+@@ -574,12 +574,45 @@ fn rescue_saves(partial: &Path, game: &Path) -> Result<(), Failure> {
      Ok(())
  }
  
@@ -162,18 +261,52 @@ index 51f6f59..bf01fae 100644
 +        && fs::symlink_metadata(&game).map(|m| m.is_dir()).unwrap_or(false)
 +}
 +
++/// Drop source.json before another game folder goes into place: a run
++/// stopped between the two must not leave the new folder recorded as the
++/// old image's extraction (extracted_from trusts the record).
++fn forget_source(record_path: &Path) -> Result<(), Failure> {
++    match fs::remove_file(record_path) {
++        Err(e) if e.kind() != io::ErrorKind::NotFound =>
++            fail(format!("cannot update {}: {e}", record_path.display())),
++        _ => Ok(()),
++    }
++}
++
  fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
      let game = user.join("game");
      let record_path = user.join("source.json");
      rescue_saves(&user.join("game.partial"), &game)?;
-+    if fs::symlink_metadata(source).is_err() && extracted_from(source, user) {
-+        progress("game", 1, 1, "already extracted (the disc image is gone)");
-+        return Ok(());
-+    }
-     let meta = fs::metadata(source)
-         .or_else(|e| fail(format!("cannot open {}: {e}", source.display())))?;
+-    let meta = fs::metadata(source)
+-        .or_else(|e| fail(format!("cannot open {}: {e}", source.display())))?;
++    let meta = match fs::metadata(source) {
++        Ok(m) => m,
++        // Only a missing image: any other error is reported, not covered up.
++        Err(e) if e.kind() == io::ErrorKind::NotFound && extracted_from(source, user) => {
++            progress("game", 1, 1, "already extracted (the disc image is gone)");
++            return Ok(());
++        }
++        Err(e) => return fail(format!("cannot open {}: {e}", source.display())),
++    };
      let record = SourceRecord {
-@@ -1155,8 +1174,12 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+         path: source.display().to_string(),
+         size: if meta.is_file() { meta.len() } else { 0 },
+@@ -607,6 +640,7 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+             return fail(format!("{} has no default.xbe: it is not a game disc", source.display()));
+         }
+         carry_saves(&game, &partial)?;
++        forget_source(&record_path)?;
+         remove_owned(&game)?;
+         fs::rename(&partial, &game)
+             .or_else(|e| fail(format!("cannot move the extracted game into place: {e}")))?;
+@@ -620,6 +654,7 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+         remove_owned(&partial)?;
+         mirror_folder(source, &partial)?;
+         carry_saves(&game, &partial)?;
++        forget_source(&record_path)?;
+         remove_owned(&game)?;
+         fs::rename(&partial, &game)
+             .or_else(|e| fail(format!("cannot move the game folder into place: {e}")))?;
+@@ -1155,8 +1190,12 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
              None => return fail("no disc chosen yet: pass --source <iso or folder>"),
          },
      };
@@ -182,13 +315,13 @@ index 51f6f59..bf01fae 100644
 +    let source = match fs::canonicalize(&source) {
 +        Ok(p) => plain(p),
 +        // Gone, but extracted from before: build from that copy.
-+        Err(_) if extracted_from(&source, &user) => source,
++        Err(e) if e.kind() == io::ErrorKind::NotFound && extracted_from(&source, &user) => source,
 +        Err(e) => return fail(format!("{}: {e}", source.display())),
 +    };
      let log = user.join("build.log");
      let _ = fs::write(&log, format!("xboxrecomp-build {} for {} {}\n",
                                      env!("CARGO_PKG_VERSION"), release.title_name, release.version));
-@@ -1356,6 +1379,31 @@ mod tests {
+@@ -1356,6 +1395,31 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
