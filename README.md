@@ -14,6 +14,7 @@ controllers, built on your PC from your own disc.
 [![Licence](https://img.shields.io/github/license/sorin-c/PirateRecomp)](LICENSE)
 
 [Download](https://github.com/sorin-c/PirateRecomp/releases/latest) ·
+[Screenshots](#screenshots) ·
 [Features](#features) ·
 [Requirements](#requirements) ·
 [Install](#install-and-play) ·
@@ -22,6 +23,8 @@ controllers, built on your PC from your own disc.
 [Known issues](#known-issues) ·
 [Troubleshooting](#troubleshooting-and-bug-reports) ·
 [Building](#building-from-source)
+
+<img src="docs/images/hero-galleon.jpg" width="100%" alt="The player's ship sailing beside a Spanish galleon in 16:9, with the HUD at the screen edges">
 
 </div>
 
@@ -33,8 +36,19 @@ controllers, built on your PC from your own disc.
 
 ## Screenshots
 
+All taken with **F12** at 2560x1440 in widescreen.
+
 <p align="center">
-  <img src="docs/images/sailing-16x9.png" width="720" alt="Sailing the Caribbean in 16:9, with the crew and food rings and the compass at the screen edges">
+  <img src="docs/images/port-royale.jpg" width="49%" alt="Sailing out of Port Royale, with the town's name and flag above it">
+  <img src="docs/images/coast-santa-matilda.jpg" width="49%" alt="Sailing along a coast between the towns of Santa Matilda and Mayapan">
+</p>
+<p align="center">
+  <img src="docs/images/ship-battle.jpg" width="49%" alt="A ship battle: two ships trading fire, with both crews' bars at the top corners">
+  <img src="docs/images/ship-battle-broadside.jpg" width="49%" alt="A ship battle: closing in on an enemy ship under full sail">
+</p>
+<p align="center">
+  <img src="docs/images/governor.jpg" width="49%" alt="Meeting a governor in his mansion">
+  <img src="docs/images/tavern.jpg" width="49%" alt="Inside a tavern, with sailors to sign up for the crew">
 </p>
 
 ## Status
