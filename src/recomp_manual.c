@@ -743,7 +743,9 @@ typedef int (*pirates_vertex_edit_t)(uint32_t handle, unsigned w, unsigned h, un
                                      unsigned count, const float *world, const float *view,
                                      const float *proj);
 extern void xbox_D3D8SetVertexEdit(pirates_vertex_edit_t edit);
-extern void xbox_D3D8SetMeshEdit(pirates_vertex_edit_t edit);
+extern void xbox_D3D8SetMeshEdit(pirates_vertex_edit_t edit,
+                                 int (*wants)(uint32_t handle, unsigned stride,
+                                              unsigned count));
 
 /* hide_compass (RECOMP_PIRATES_HIDE_COMPASS, F2 Game "Hide compass", off by
  * default, live): at sea, the compass's four pieces (the ring, the needle,
@@ -856,7 +858,7 @@ static int pirates_flag_wave_on(void)
  * flag, a shorter, faster one slanted across it, and the end flicking
  * up and down a little. The cloth is drawn in towards the pole as it
  * folds (it does not stretch), and the normals are taken from the waves'
- * slopes so the folds catch the light. Nothing moves in y or z but that
+ * slopes (and the pull's and the lift's) so the folds catch the light. Nothing moves in y or z but that
  * pull, so no triangle turns over and the two faces stay together. Timed by
  * the host's clock, so the waves keep their speed at any frame rate; each
  * flag's phase from its height, so the masthead and the stern do not wave
@@ -873,8 +875,11 @@ static int pirates_flag_wave(uint32_t handle, unsigned w, unsigned h, unsigned f
     if (handle != 0x152u || count != 60u || stride != 36u || w != 128u || h != 128u ||
         fmt != 0x0Cu || !pirates_flag_wave_on())
         return 0;
-    if (pirates_hud_battle()) {
-        /* the HUD's flags: about 720 in front of the camera, a ship's 5000 or more */
+    {
+        /* the battle HUD's flags: about 720 in front of the camera; a ship's
+         * are 6000 or more away at sea and 5000 or more in a battle. Told
+         * apart by that alone, so no scene state (set late in a frame) is
+         * needed. */
         float wv[16], m[16];
         const float *v = (const float *)vertices;
         pirates_mat_mul(wv, world, view);
@@ -912,16 +917,23 @@ static int pirates_flag_wave(uint32_t handle, unsigned w, unsigned h, unsigned f
         float dxs = a1 * (dg1 * sinf(th1) + g1 * FLAG_TWO_PI * 0.9f * cosf(th1)) +
                     a2 * (dg2 * sinf(th2) + g2 * FLAG_TWO_PI * 1.9f * cosf(th2));
         float dxz = a2 * g2 * FLAG_TWO_PI * 0.3f * cosf(th2);
+        /* the pull and the lift below, as slopes along the flag: y runs
+         * len * c per unit of s, z rises dzs */
+        float c = 1.0f - 0.07f * s;
+        float dzs = a3 * (2.0f * s * sinf(th1 + 1.2f) +
+                          s * s * FLAG_TWO_PI * 0.9f * cosf(th1 + 1.2f));
         float side = v[3] < 0.0f ? -1.0f : 1.0f;      /* the front's normal +x, the back's -x */
         float nx, ny, nz, nl;
 
         v[0] += dx;
         v[1] = y_hi - (y_hi - v[1]) * (1.0f - 0.035f * s);   /* folded, it reaches less far */
         v[2] += a3 * s * s * sinf(th1 + 1.2f);               /* the end lifts and dips */
-        /* surface x = f(y, z): normal (1, -df/dy, -df/dz) for the front;
-         * y runs against s (dy = -len ds) */
+        /* the tangents (dxs, -len c, dzs) along the flag and (dxz, 0, ht)
+         * up it; their cross product over -len c ht is the front's normal
+         * (1, dxs/(len c) - dzs dxz/(len c ht), -dxz/ht), added to the
+         * morph's own */
         nx = v[3];
-        ny = v[4] + side * (dxs / len);
+        ny = v[4] + side * ((dxs - dzs * dxz / ht) / (len * c));
         nz = v[5] - side * (dxz / ht);
         nl = sqrtf(nx * nx + ny * ny + nz * nz);
         if (nl > 1e-6f) {
@@ -941,6 +953,14 @@ static int pirates_mesh_edit(uint32_t handle, unsigned w, unsigned h, unsigned f
 {
     return pirates_flag_wave(handle, w, h, fmt, vertices, edited, stride, count,
                              world, view, proj);
+}
+
+/* Which draws the mesh edit wants, from the shape alone: the flag mesh
+ * (FVF 0x152, 60 vertices of 36 bytes), so every other draw is left alone
+ * before the renderer looks up a texture or copies anything. */
+static int pirates_mesh_wants(uint32_t handle, unsigned stride, unsigned count)
+{
+    return handle == 0x152u && count == 60u && stride == 36u;
 }
 
 /* The vertex edit: the hidden compass first, then the round icons. */
@@ -995,7 +1015,7 @@ static void pirates_front_end(int on)
         xbox_D3D8SetEdgeTestTarget(PIRATES_TOWN_FADE_SIZE, PIRATES_TOWN_FADE_SIZE);
         pirates_round_icons_on();            /* says so in the log if off */
         xbox_D3D8SetVertexEdit(pirates_vertex_edit);
-        xbox_D3D8SetMeshEdit(pirates_mesh_edit);
+        xbox_D3D8SetMeshEdit(pirates_mesh_edit, pirates_mesh_wants);
         recomp_bindings_set_bumper_test(pirates_bumpers_black_white);
         xbox_D3D8SetWideFrames(on ? 0 : 1);
     }
