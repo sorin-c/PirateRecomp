@@ -743,6 +743,9 @@ typedef int (*pirates_vertex_edit_t)(uint32_t handle, unsigned w, unsigned h, un
                                      unsigned count, const float *world, const float *view,
                                      const float *proj);
 extern void xbox_D3D8SetVertexEdit(pirates_vertex_edit_t edit);
+extern void xbox_D3D8SetMeshEdit(pirates_vertex_edit_t edit,
+                                 int (*wants)(uint32_t handle, unsigned stride,
+                                              unsigned count));
 
 /* hide_compass (RECOMP_PIRATES_HIDE_COMPASS, F2 Game "Hide compass", off by
  * default, live): at sea, the compass's four pieces (the ring, the needle,
@@ -846,6 +849,156 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
     return 1;
 }
 
+/* flag_wave (RECOMP_PIRATES_FLAG_WAVE, F2 Display "Waving flags", on by
+ * default, live). A ship's flags (flag_morphing.nif in Ships.FPK, put on
+ * the ship model's "dummy_flag" nodes by sub_000E0CF0) are a cloth the game
+ * morphs on its own clock -- the model's animation time, sub_000E5640's
+ * last argument: real ms at sea (0x85366) -- and turns downwind itself;
+ * but the morph moves the free end only 8 to 15 units of the flag's 250,
+ * so on the console too the flags look like flat boards. Read as
+ * hide_compass is. */
+static int pirates_flag_wave_on(void)
+{
+    static int on = -1;
+    static uint32_t read_ms;
+    uint32_t now = pirates_host_ms();
+
+    if (on < 0 || now - read_ms >= 250u) {
+        const char *v = recomp_config_lookup("RECOMP_PIRATES_FLAG_WAVE", "flag_wave");
+        int o = !(v && strcmp(v, "0") == 0);   /* as the F2 row reads it: 1 unless 0 */
+        read_ms = now;
+        if (o != on) {
+            if (on >= 0 || !o)
+                fprintf(stderr, "[PIRATES] flags %s\n", o ? "wave" : "as on the console");
+            on = o;
+        }
+    }
+    return on;
+}
+
+/* The flag drawn (DrawIndexedPrimitiveUP, FVF 0x152: position, normal,
+ * colour, one texture coordinate; 36 bytes): 60 vertices, a 6 x 5 grid
+ * twice over (0-29 the front, 30-59 the back, each in the same places with
+ * the normal the other way), the pole along local z at the largest y
+ * (about -5), the cloth out along -y to about -254, 184 high, the morph's
+ * ripple in x. The battle HUD's flags (pirates_hud_battle_dx) are the same
+ * mesh just in front of the camera: left alone. Land battles' and the
+ * towns' flags are other meshes (30 vertices).
+ *
+ * On top of the game's morph, every vertex is moved in x by waves running
+ * from the pole to the free end, growing with the distance from the pole
+ * (s, 0 at the pole, 1 at the end): a main wave a little longer than the
+ * flag, a shorter, faster one slanted across it, and the end flicking
+ * up and down a little. The cloth is drawn in towards the pole as it
+ * folds (it does not stretch), and the normals are taken from the waves'
+ * slopes (and the pull's and the lift's) so the folds catch the light.
+ * In y and z only that pull (up to 3.5% of the length, toward the pole)
+ * and the end's lift (up to 2.5% of the height) move a vertex, both the
+ * same for the two faces and smooth across the grid, so no triangle turns
+ * over and the two faces stay together. Timed by
+ * the host's clock, so the waves keep their speed at any frame rate; each
+ * flag's phase from its height, so the masthead and the stern do not wave
+ * in step. */
+#define FLAG_TWO_PI 6.2831853f
+static int pirates_flag_wave(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
+                             const void *vertices, void *edited, unsigned stride,
+                             unsigned count, const float *world, const float *view,
+                             const float *proj)
+{
+    float y_hi = -1e9f, y_lo = 1e9f, z_hi = -1e9f, z_lo = 1e9f, len, ht, t, ph;
+    unsigned i;
+
+    if (handle != 0x152u || count != 60u || stride != 36u || w != 128u || h != 128u ||
+        fmt != 0x0Cu || !pirates_flag_wave_on())
+        return 0;
+    {
+        /* the battle HUD's flags: about 720 in front of the camera; a ship's
+         * are 6000 or more away at sea and 5000 or more in a battle. Told
+         * apart by that alone, so no scene state (set late in a frame) is
+         * needed. */
+        float wv[16], m[16];
+        const float *v = (const float *)vertices;
+        pirates_mat_mul(wv, world, view);
+        pirates_mat_mul(m, wv, proj);
+        if (v[0] * m[3] + v[1] * m[7] + v[2] * m[11] + m[15] < 1500.0f)
+            return 0;
+    }
+    for (i = 0; i < count; i++) {
+        const float *v = (const float *)((const char *)vertices + (size_t)i * stride);
+        if (v[1] > y_hi) y_hi = v[1];
+        if (v[1] < y_lo) y_lo = v[1];
+        if (v[2] > z_hi) z_hi = v[2];
+        if (v[2] < z_lo) z_lo = v[2];
+    }
+    len = y_hi - y_lo;
+    ht = z_hi - z_lo;
+    if (!(len > 50.0f && len < 2000.0f && ht > 30.0f && ht < 2000.0f))
+        return 0;                            /* not the flag's shape */
+    t = (float)((double)(host_time_ns() % 600000000000LL) / 1e9);   /* s, wraps each 10 min */
+    ph = world[14] * 0.004f;                 /* the flag's height: its own phase */
+    memcpy(edited, vertices, (size_t)stride * count);
+    for (i = 0; i < count; i++) {
+        float *v = (float *)((char *)edited + (size_t)i * stride);
+        float s = (y_hi - v[1]) / len;       /* 0 at the pole, 1 at the end */
+        float zn = (v[2] - z_lo) / ht - 0.5f;
+        float a1 = 0.10f * len, a2 = 0.035f * len, a3 = 0.025f * ht;
+        /* the main wave: 0.9 of a wave along the flag, 1.5 a second */
+        float th1 = FLAG_TWO_PI * (0.9f * s - 1.5f * t) + ph;
+        /* the shorter one, 1.9 along, slanted, 2.6 a second */
+        float th2 = FLAG_TWO_PI * (1.9f * s + 0.3f * zn - 2.6f * t) + 1.7f * ph;
+        float g1 = s * (0.35f + 0.65f * s), dg1 = 0.35f + 1.3f * s;   /* grows to 1 at the end */
+        float g2 = s * s, dg2 = 2.0f * s;
+        float dx = a1 * g1 * sinf(th1) + a2 * g2 * sinf(th2);
+        /* the slopes: dx along the flag (per unit of s) and up it (per unit of zn) */
+        float dxs = a1 * (dg1 * sinf(th1) + g1 * FLAG_TWO_PI * 0.9f * cosf(th1)) +
+                    a2 * (dg2 * sinf(th2) + g2 * FLAG_TWO_PI * 1.9f * cosf(th2));
+        float dxz = a2 * g2 * FLAG_TWO_PI * 0.3f * cosf(th2);
+        /* the pull and the lift below, as slopes along the flag: y runs
+         * len * c per unit of s, z rises dzs */
+        float c = 1.0f - 0.07f * s;
+        float dzs = a3 * (2.0f * s * sinf(th1 + 1.2f) +
+                          s * s * FLAG_TWO_PI * 0.9f * cosf(th1 + 1.2f));
+        float side = v[3] < 0.0f ? -1.0f : 1.0f;      /* the front's normal +x, the back's -x */
+        float nx, ny, nz, nl;
+
+        v[0] += dx;
+        v[1] = y_hi - (y_hi - v[1]) * (1.0f - 0.035f * s);   /* folded, it reaches less far */
+        v[2] += a3 * s * s * sinf(th1 + 1.2f);               /* the end lifts and dips */
+        /* the tangents (dxs, -len c, dzs) along the flag and (dxz, 0, ht)
+         * up it; their cross product over -len c ht is the front's normal
+         * (1, dxs/(len c) - dzs dxz/(len c ht), -dxz/ht), added to the
+         * morph's own */
+        nx = v[3];
+        ny = v[4] + side * ((dxs - dzs * dxz / ht) / (len * c));
+        nz = v[5] - side * (dxz / ht);
+        nl = sqrtf(nx * nx + ny * ny + nz * nz);
+        if (nl > 1e-6f) {
+            v[3] = nx / nl;
+            v[4] = ny / nl;
+            v[5] = nz / nl;
+        }
+    }
+    return 1;
+}
+
+/* Every draw that is not quads (toolkit patch 0103): only the flags. */
+static int pirates_mesh_edit(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
+                             const void *vertices, void *edited, unsigned stride,
+                             unsigned count, const float *world, const float *view,
+                             const float *proj)
+{
+    return pirates_flag_wave(handle, w, h, fmt, vertices, edited, stride, count,
+                             world, view, proj);
+}
+
+/* Which draws the mesh edit wants, from the shape alone: the flag mesh
+ * (FVF 0x152, 60 vertices of 36 bytes), so every other draw is left alone
+ * before the renderer looks up a texture or copies anything. */
+static int pirates_mesh_wants(uint32_t handle, unsigned stride, unsigned count)
+{
+    return handle == 0x152u && count == 60u && stride == 36u;
+}
+
 /* The vertex edit: the hidden compass first, then the round icons. */
 static int pirates_vertex_edit(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                const void *vertices, void *edited, unsigned stride,
@@ -898,6 +1051,7 @@ static void pirates_front_end(int on)
         xbox_D3D8SetEdgeTestTarget(PIRATES_TOWN_FADE_SIZE, PIRATES_TOWN_FADE_SIZE);
         pirates_round_icons_on();            /* says so in the log if off */
         xbox_D3D8SetVertexEdit(pirates_vertex_edit);
+        xbox_D3D8SetMeshEdit(pirates_mesh_edit, pirates_mesh_wants);
         recomp_bindings_set_bumper_test(pirates_bumpers_black_white);
         xbox_D3D8SetWideFrames(on ? 0 : 1);
     }

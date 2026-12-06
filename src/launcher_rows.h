@@ -26,6 +26,10 @@ static const LauncherTitleRow launcher_title_rows[] = {
       "The ship's reflection in the sea: the console's faint smear, or four times larger.",
       { "1", "clear", NULL },
       { "Console", "Improved", NULL }, { NULL } },
+    { "flag_wave", "Waving flags",
+      "The ships' flags ripple and flap in the wind, or stay nearly flat as on the console.",
+      { "1", "0", NULL },
+      { "On", "Off", NULL }, { NULL } },
 };
 
 #endif
