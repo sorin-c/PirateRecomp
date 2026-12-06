@@ -858,8 +858,11 @@ static int pirates_flag_wave_on(void)
  * flag, a shorter, faster one slanted across it, and the end flicking
  * up and down a little. The cloth is drawn in towards the pole as it
  * folds (it does not stretch), and the normals are taken from the waves'
- * slopes (and the pull's and the lift's) so the folds catch the light. Nothing moves in y or z but that
- * pull, so no triangle turns over and the two faces stay together. Timed by
+ * slopes (and the pull's and the lift's) so the folds catch the light.
+ * In y and z only that pull (up to 3.5% of the length, toward the pole)
+ * and the end's lift (up to 2.5% of the height) move a vertex, both the
+ * same for the two faces and smooth across the grid, so no triangle turns
+ * over and the two faces stay together. Timed by
  * the host's clock, so the waves keep their speed at any frame rate; each
  * flag's phase from its height, so the masthead and the stern do not wave
  * in step. */
