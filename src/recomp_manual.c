@@ -783,6 +783,8 @@ static int pirates_battle_compass_box(float lo_x, float hi_x, float lo_y, float 
     return lo_x >= 322.0f && hi_x <= 398.0f && lo_y >= 360.0f && hi_y <= 450.0f;
 }
 
+static int pirates_btl_in_frame(void);   /* between a battle frame's start and end */
+
 static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                 const void *vertices, void *edited, unsigned stride,
                                 unsigned count, const float *world, const float *view,
@@ -800,14 +802,18 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
     int battle;
     unsigned i;
 
-    if (handle != 0x142u || count != 4u || stride < 12u || !pirates_hud_scene())
+    if (handle != 0x142u || count != 4u || stride < 12u)
         return 0;
     /* A ship battle draws its compass bottom middle (720-wide buffer x
-     * 327..393, the pieces pirates_hud_battle_dx moves to the corner), from
-     * the same sheets as the rest of its HUD. */
-    battle = pirates_hud_battle();
-    if (battle ? !((w == 256u && h == 128u && fmt == 0x06u) || (w == 0u && h == 0u) ||
-                   (w == 256u && h == 256u && fmt == 0x0Eu))
+     * 327..393, the pieces pirates_hud_battle_dx moves to the corner), all
+     * five pieces from its HUD sheet (256x128). Inside a battle frame too
+     * (pirates_btl_in_frame): pirates_hud_battle only knows of a battle
+     * from its frame wait, after the HUD is drawn, so the opening frame
+     * and the first after a stall would show the compass. */
+    battle = !g_pirates_in_sea_frame && (pirates_btl_in_frame() || pirates_hud_battle());
+    if (!battle && !pirates_hud_scene())
+        return 0;
+    if (battle ? !(w == 256u && h == 128u && fmt == 0x06u)
                : (w != 256u || h != 256u || fmt != 0x0Eu))
         return 0;
     if (!pirates_hide_compass_on())
@@ -1674,6 +1680,11 @@ static struct {
     int32_t cam_out[3];   /* the camera drawn this frame (the camera log's) */
     int cam_unlogged;     /* battle frames the camera log missed (no widescreen) */
 } g_btl;
+
+static int pirates_btl_in_frame(void)
+{
+    return g_btl.in_frame;
+}
 
 /* battle_fps (RECOMP_PIRATES_BATTLE_FPS): 30 (the default) as the console,
  * 60, 90, 120, 144 or 240, 0 unlocked (-1 here). */
