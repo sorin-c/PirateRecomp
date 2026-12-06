@@ -34,8 +34,7 @@ controllers, built on your PC from your own disc.
 ## Screenshots
 
 <p align="center">
-  <img src="docs/images/sailing-16x9.png" width="49%" alt="Sailing the Caribbean in 16:9, with the crew and food rings and the compass at the screen edges">
-  <img src="docs/images/main-menu-16x9.png" width="49%" alt="The main menu in 16:9">
+  <img src="docs/images/sailing-16x9.png" width="720" alt="Sailing the Caribbean in 16:9, with the crew and food rings and the compass at the screen edges">
 </p>
 
 ## Status
@@ -57,8 +56,9 @@ not tested yet. See [Known issues](#known-issues).
 - **Higher frame rates.** One *Frame rate* setting: Console (30), the default, keeps each
   scene at its console rate; 60, 90, 120, 144, 240 or Unlocked set the target for sailing,
   ship and land battles, duels, dancing, town sneaking, towns and menus, at the game's
-  normal speed. The F2 Debug tab can set a different rate per scene, and the frame cap and
-  VSync can hold the rate you see lower. These are experimental.
+  normal speed. The F2 Debug tab can set a different rate per scene. VSync can hold the
+  rate you see lower, and so can the frame cap in scenes that use the game's normal frame
+  limiter (sailing above 60 does not). These are experimental.
 - **Frame interpolation** (off by default): 2x shows 60 frames a second where the game
   runs at 30; 3x and 4x are offered too.
 - **Display:** fullscreen, VSync (on by default), variable refresh rate (G-SYNC,
@@ -105,17 +105,25 @@ Other revisions and the Xbox 360 and PC versions are not supported.
 ### Updates
 
 From v0.4.0 on, the launcher checks GitHub when it starts and tells you when a new
-version is out. **Update** downloads it, checks it and rebuilds the game from the disc
-image or folder you picked the first time, keeping your saves and settings, so keep that
-image where it was. Installing without asking is an option in the About tab, off by
-default. Older versions need the new zip downloaded by hand once.
+version is out. **Update** downloads it, checks it and rebuilds the game, keeping your
+saves and settings. The rebuild reuses the files it already extracted from a disc image,
+even if the image has moved since; if you picked a folder of the disc's files instead,
+keep that folder where it was. Installing without asking is an option in the About tab,
+off by default. Older versions need the new zip downloaded by hand once.
+
+> [!WARNING]
+> **Updating from v0.4.x:** the old updater can delete files you keep inside the
+> PirateRecomp folder, such as a disc image beside `PirateRecomp.exe`. Move them out of
+> that folder before you press **Update**, or unpack the new zip into a new folder.
+> From v0.5.0 on, updates leave your own files alone.
 
 ### Where your files are
 
-The game, your saves and `pirates.ini` go in
-`%LOCALAPPDATA%\xboxrecomp\builds\5454008F`. The launcher's About tab can move this
-build folder somewhere else; it copies your saves and settings across. Key and button
-bindings are kept in `%APPDATA%\xboxrecomp\input_bindings.json`.
+The game, `pirates.ini` and your saves (in `game\UDATA`) go in
+`%LOCALAPPDATA%\xboxrecomp\builds\5454008F`. **About → Build folder** in the launcher
+changes where the download builds the game: it copies your saves and settings to the new
+place, then asks to rebuild the game there. Key and button bindings are kept in
+`%APPDATA%\xboxrecomp\input_bindings.json`.
 
 ## Controls
 
@@ -146,7 +154,8 @@ used last, and the game reads keys, pads and the mouse only while its window is 
 
 ## Settings
 
-**Launcher** (`PirateRecomp.exe`): in the sea look, with the Jolly Roger icon, and sized
+**Launcher** (`PirateRecomp.exe` in the download, `build\Release\pirates_launcher.exe`
+in a build of your own): in the sea look, with the Jolly Roger icon, and sized
 to Windows' display scaling. Its tabs:
 
 - **Home** (download only; a build of your own opens on Video): Play, your version, and
@@ -156,7 +165,7 @@ to Windows' display scaling. Its tabs:
 - **Graphics:** anisotropic filtering, frame rate, HUD layout, water reflections, frame
   rate cap and frame interpolation.
 - **Input:** keyboard, mouse and controller bindings.
-- **About:** version, update options and the build folder.
+- **About:** version, and in the download the update options and the build folder.
 
 **In game:** **F2**, or **Start + Back** on a controller, opens the settings menu over the
 running game, with tabs Display, Game, Controls, About and Debug. Use the mouse, the pad or
@@ -166,7 +175,7 @@ The launcher and the game keep their game settings in one file, `pirates.ini`. T
 reads it when it opens and saves it when you press Play; the F2 menu saves each change as
 you make it, and the few rows marked as needing a restart apply at the next start.
 
-Every option and its `pirates.ini` name is listed in [docs/settings.md](docs/settings.md).
+See [docs/settings.md](docs/settings.md) for the settings and their `pirates.ini` keys.
 
 ## Known issues
 
@@ -183,8 +192,10 @@ Found something else? See below and open an
   [Where your files are](#where-your-files-are)) to an
   [issue](https://github.com/sorin-c/PirateRecomp/issues).
 - **Windows says the app is unsigned.** Choose *More info*, then *Run anyway*.
-- **Keys or the pad do nothing.** The game only reads input while its window is in front.
-  Set `background_input` to `1` in `pirates.ini` to change that.
+- **Keys or the pad do nothing.** Click the game window to bring it to the front: the game
+  only reads input while its window is in front. To keep playing with the pad while
+  another window is in front, set `background_input` to `1` in `pirates.ini` (the F2, F8,
+  F11 and F12 keys still need the game in front).
 - **Something draws wrong.** Press **F11** at that moment and attach the `frameNNN.bmp`
   and `frameNNN.d3dcap` it saves beside `pirates_recomp.exe`.
 
@@ -193,8 +204,8 @@ doing in the game.
 
 ## Building from source
 
-For development, or to play the latest code: you need Visual Studio 2022, Git and
-Python, and your own disc. See [docs/building.md](docs/building.md).
+For development, or to play the latest code: you need Visual Studio 2022 with *Desktop
+development with C++*, Git, Python 3.10+ with `capstone`, and your own disc. See [docs/building.md](docs/building.md).
 
 ## How it works
 
