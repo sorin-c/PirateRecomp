@@ -5,7 +5,7 @@
 # Sid Meier's Pirates! Recomp
 
 **An unofficial Windows port of Sid Meier's Pirates! (Xbox, 2005), made by static recompilation.**<br>
-Widescreen, resolutions up to 8K, higher frame rates at the game's normal speed, HDR and modern
+High frame rates at the game's normal speed, widescreen, resolutions up to 4K, HDR and modern
 controllers, built on your PC from your own disc.
 
 [![Latest release](https://img.shields.io/github/v/release/sorin-c/PirateRecomp?label=release)](https://github.com/sorin-c/PirateRecomp/releases/latest)
@@ -46,19 +46,19 @@ not tested yet. See [Known issues](#known-issues).
 
 ## Features
 
-- **Widescreen by default.** The game's own 16:9 mode, with the HUD moved out to the
-  screen edges (or kept in the console's centred 4:3) and button prompts, HUD rings and
-  menu icons drawn round instead of stretched. The front end menus stay 4:3 between bars,
-  as drawn.
-- **Higher resolutions.** By default the largest picture of the game's shape that fits
-  your display, or a set height from 480 (the console's) up to 4320 rows; taller than the
-  window is supersampled.
-- **Higher frame rates.** One *Frame rate* setting: Console (30), the default, keeps each
+- **High frame rate support.** One *Frame rate* setting: Console (30), the default, keeps each
   scene at its console rate; 60, 90, 120, 144, 240 or Unlocked set the target for sailing,
   ship and land battles, duels, dancing, town sneaking, towns and menus, at the game's
   normal speed. The F2 Debug tab can set a different rate per scene. VSync can hold the
   rate you see lower, and so can the frame cap in scenes that use the game's normal frame
   limiter (sailing above 60 does not). These are experimental.
+- **Widescreen support.** The game's own 16:9 mode, with the HUD moved out to the
+  screen edges (or kept in the console's centred 4:3) and button prompts, HUD rings and
+  menu icons drawn round instead of stretched. The front end menus stay 4:3 between bars,
+  as drawn.
+- **Higher resolutions, up to 4K.** By default the largest picture of the game's shape that
+  fits your display, or a set height from 480 (the console's) up to 4K; taller than the
+  window is supersampled.
 - **Frame interpolation** (off by default): 2x shows 60 frames a second where the game
   runs at 30; 3x and 4x are offered too.
 - **Display:** fullscreen, VSync (on by default), variable refresh rate (G-SYNC,
@@ -67,10 +67,10 @@ not tested yet. See [Known issues](#known-issues).
   Improved).
 - **In-game settings menu.** **F2** (or **Start + Back** on a pad) opens it over the
   running game; most settings apply at once.
-- **Launcher with updates.** It builds the game from your disc, keeps your saves and
-  settings, and tells you when a new version is out.
-- **Quality of life:** the boot legal screen and movies are skipped by default, the main
-  menu has an **Exit** entry, the compass can be hidden, **F12** saves a PNG screenshot
+- **Launcher with auto update.** It builds the game from your disc and checks for a new
+  version when it starts. **Update** downloads it and rebuilds the game, keeping your saves
+  and settings; installing updates without asking is an option in the About tab.
+- **Quality of life:** the boot legal screen and movies are skipped by default, the compass can be hidden, **F12** saves a PNG screenshot
   and **F8** shows the frame rate.
 - **Controllers:** Xbox, PlayStation and Switch pads, with vibration strength from Off to
   100%. Keys and buttons can be rebound.
@@ -80,14 +80,14 @@ not tested yet. See [Known issues](#known-issues).
 
 ## Requirements
 
-- 64-bit **Windows 10 or 11**.
+- 64-bit **Windows 10 (version 1803 or later) or 11**.
 - About **3 GB** of free space.
 - An image of your **original Xbox** disc (`.iso`), or a folder with the disc's files.
   Nothing else needs installing: the download carries its own compiler and tools.
 
 ### The disc
 
-Supported: **Sid Meier's Pirates! (USA, Europe) (En,Fr,De,Es,It)**, title ID
+Supported: **Sid Meier's Pirates! (USA, Europe)**, title ID
 `0x5454008F`, `default.xbe` SHA-1 `19191d2b0364c6ca7ee2a6fc063f3c8e3c843244`.
 Other revisions and the Xbox 360 and PC versions are not supported.
 
@@ -101,15 +101,6 @@ Other revisions and the Xbox 360 and PC versions are not supported.
 4. Wait a few minutes while it builds the game from your disc. This happens once for
    each version.
 5. Press **Set Sail**, then **Play**.
-
-### Updates
-
-From v0.4.0 on, the launcher checks GitHub when it starts and tells you when a new
-version is out. **Update** downloads it, checks it and rebuilds the game, keeping your
-saves and settings. The rebuild reuses the files it already extracted from a disc image,
-even if the image has moved since; if you picked a folder of the disc's files instead,
-keep that folder where it was. Installing without asking is an option in the About tab,
-off by default. Older versions need the new zip downloaded by hand once.
 
 > [!WARNING]
 > **Updating from v0.4.x:** the old updater can delete files you keep inside the
