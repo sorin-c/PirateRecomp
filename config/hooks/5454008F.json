@@ -752,6 +752,10 @@
   {
    "address": "0x000A4B0B",
    "note": "sneak_fps: past the sneak's frame wait (its frame closes)"
+  },
+  {
+   "address": "0x00133922",
+   "note": "loading screens 16:9: the Load Game list's loading screen is gone, bl = loaded (0 = the damaged-save dialog next)"
   }
  ]
 }

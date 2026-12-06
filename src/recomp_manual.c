@@ -873,18 +873,56 @@ static void pirates_front_end(int on)
 /* The loading screens (the NOW LOADING tip panel over a 3D scene, the
  * ballroom dance on the first one) are 16:9: sub_000E1C00 builds one (the
  * class with the vtable at 0x3F20E4, its frames drawn by sub_000E2010 while
- * the game loads), and all eleven callers load into the game world --
- * sailing.cpp's career start (0x8AAE5), Shell.cpp's Load Game (0x12A6A3),
- * game.cpp, the dance, the duel, the land battle, the reports, the pause
- * menu's load and VS mode. Those made from the game world were already
- * wide; the first one, made straight after the main menu or a new career's
- * pages, was still 4:3 until the sea's first frame. The main menu calls its
- * frames 4:3 again when it runs (sub_00126BC0 below). */
+ * the game loads). Those made from the game world were already wide; the
+ * first one, made straight after the main menu or a new career's pages
+ * (sailing.cpp's career start, 0x8AAE5), was still 4:3 until the sea's
+ * first frame. Nine of its eleven callers load into the game world: the
+ * career start, game.cpp, the dance, the duel, the land battle, the
+ * reports, VS mode and the Load Game list (XPauseMenu.cpp, from the main
+ * menu or the pause menu). Two are left as they were: Bonus Content's
+ * image viewer (Shell.cpp, returning to 0x12A6A3), which drops its loading
+ * screen and goes back to the gallery, a 4:3 front-end page; and the
+ * "Saving game" panel (XPauseMenu.cpp, 0x1340DE), which goes back to the
+ * save list. A save that fails to load (bl 0 at 0x133922) goes on to
+ * the "damaged" dialog and back to the same list, so the mode from before
+ * its loading screen comes back then. The main menu calls its frames 4:3
+ * again when it runs (sub_00126BC0 below). */
+#define PIRATES_LOADING_BONUS  0x0012A6A3u   /* Bonus Content's image viewer */
+#define PIRATES_LOADING_SAVING 0x001340DEu   /* "Saving game" */
+#define PIRATES_LOADING_LOAD   0x001338A8u   /* the Load Game list */
+static int g_load_list_front = -1;   /* the mode before a Load Game, -1 none */
+
 extern void sub_000E1C00_gen(void);
 void sub_000E1C00(void)
 {
-    pirates_front_end(0);                /* a loading screen: the game world */
+    uint32_t ra = *(volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset);
+
+    if (ra != PIRATES_LOADING_BONUS && ra != PIRATES_LOADING_SAVING) {
+        if (ra == PIRATES_LOADING_LOAD)
+            g_load_list_front = g_pirates_front;
+        pirates_front_end(0);            /* a loading screen: the game world */
+    }
     sub_000E1C00_gen();
+}
+
+/* The Load Game list, past its load and its loading screen's teardown (a
+ * guest hook at 0x133922, recomp_guest_hook below): bl nonzero once the
+ * save is loaded. A failure goes on to the "damaged" dialog and back to the
+ * list, in the mode it had; restored only now, with the loading screen's
+ * thread gone, so none of its frames is drawn in one mode and shown in the
+ * other. */
+static int load_list_guest_hook(uint32_t va)
+{
+    switch (va) {
+    case 0x00133922u:                   /* the load done, its screen gone */
+        if (g_load_list_front >= 0) {
+            if ((g_ebx & 0xFFu) == 0)
+                pirates_front_end(g_load_list_front);
+            g_load_list_front = -1;
+        }
+        return 1;
+    }
+    return 0;
 }
 
 void sub_00126BC0(void)
@@ -3426,6 +3464,8 @@ void recomp_guest_hook(uint32_t va)
     int skip;
 
     if (menu_guest_hook(va))                /* the main menu's EXIT row */
+        return;
+    if (load_list_guest_hook(va))           /* loading screens 16:9 */
         return;
     if (duel_guest_hook(va))                /* the sword duel's */
         return;
