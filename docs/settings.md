@@ -198,9 +198,9 @@ Every change is written to `pirates.ini` straight away, keeping its comments.
   dialogs, the date banner and town names are the same either way, and
   at 4:3 the setting does nothing.
 - **Hide compass.** `hide_compass` (F2 Game tab "Hide compass", applies at
-  once): `1` hides the sea compass and its needle, in both HUD layouts, at
-  4:3 and in widescreen, and in the sailing view behind the ship. `0`, the
-  default, shows it. The ship battle's compass stays.
+  once): `1` hides the compass and its needle, at sea and in ship
+  battles, in both HUD layouts, at 4:3 and in widescreen, and in the
+  sailing view behind the ship. `0`, the default, shows it.
 - **Resolution.** `resolution` is how tall the picture is rendered:
   `native`, the default, is your display's own (the tallest 16:9 picture
   it holds, so 1440 on a 2560x1440 screen), or `480` (the console's),
@@ -239,7 +239,7 @@ defaults. Every line names the environment variable that overrides it, so a
 | `widescreen` | `1` | The game's own 16:9 mode. |
 | `resolution` | `native` | Picture height: `native` (the display's), `480`, `720`, `1080`, `1440`, `2160`, `2880` or `4320`. |
 | `hud_layout` | `edges` | Widescreen HUD: `edges` (corners) or `centered` (the console's middle 4:3). |
-| `hide_compass` | `0` | `1` hides the compass while sailing. |
+| `hide_compass` | `0` | `1` hides the compass at sea and in ship battles. |
 | `frame_cap` | `adaptive` | `adaptive` (as the console), `60`, `30` or `0` (off). |
 | `frame_interp` | `1` | `1` off, `2` shows 60 where the game runs at 30. |
 | `game_fps` | `30` | Experimental: frames a second in every scene (`30`/`console` each scene at the console rate, `0` unlocked). |
