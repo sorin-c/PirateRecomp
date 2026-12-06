@@ -193,8 +193,8 @@ Found something else? See below and open an
 
 - **The build fails (download).** Attach `build.log` from the build folder (see
   [Where your files are](#where-your-files-are)) to an
-  [issue](https://github.com/sorin-c/PirateRecomp/issues). For a build of your own, see
-  the end of [docs/building.md](docs/building.md).
+  [issue](https://github.com/sorin-c/PirateRecomp/issues). For a build of your own, include
+  the error, your Windows version and the end of the game's log, as [docs/building.md](docs/building.md) asks.
 - **Windows says the app is unsigned.** Choose *More info*, then *Run anyway*.
 - **Keys or the pad do nothing.** Click the game window to bring it to the front: the game
   only reads input while its window is in front. To keep playing with the pad while
