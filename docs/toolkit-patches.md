@@ -1302,12 +1302,3 @@ Each one, with the reason it exists:
   (`xbox_D3D8SetVertexEdit`, 0090) is now asked at 4:3 too, not only in
   widescreen, so the title can hide the compass at either shape; the title
   checks `d3d8_display_wide_now` itself for the round icons.
-- **0103-mesh-edit-and-flag-wave-row** (`src/d3d/d3d8_device.c`,
-  `src/d3d/d3d8_xbox.h`, `src/hle/hle_settings_menu.c`). A second vertex
-  edit, `xbox_D3D8SetMeshEdit`, asked for every DrawPrimitiveUP and
-  DrawIndexedPrimitiveUP that is not quads (any primitive type, any target,
-  a reflection's too), with the same arguments and answer as the vertex
-  edit; it may move vertices and change normals, never add, drop or
-  reorder them. The title uses it to make the ships' flags wave
-  (`flag_wave`). The F2 Display tab's Picture group gets "Waving flags"
-  (`flag_wave`, On by default, applies at once: the title reads it).
