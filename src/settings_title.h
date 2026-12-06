@@ -39,6 +39,11 @@ static const struct {
       "# while sailing; 0, the default, shows it. Applies at once from the F2\n"
       "# menu (Game > Hide compass).\n"
       "#                                       [RECOMP_PIRATES_HIDE_COMPASS]\n" },
+    { "flag_wave", "1",
+      "# 1, the default, makes the ships' flags ripple and flap in the wind\n"
+      "# (the console's own flags barely move); 0 keeps them as the console\n"
+      "# draws them. Applies at once from the F2 menu (Display > Waving flags).\n"
+      "#                                          [RECOMP_PIRATES_FLAG_WAVE]\n" },
     { "game_fps", "30",
       "# Experimental: the game's frame rate, in every scene, at the game's own\n"
       "# speed: 30 or console (the default) runs each scene at the console's\n"
