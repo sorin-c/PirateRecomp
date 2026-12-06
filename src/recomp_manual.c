@@ -809,8 +809,10 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
      * five pieces from its HUD sheet (256x128). Inside a battle frame too
      * (pirates_btl_in_frame): pirates_hud_battle only knows of a battle
      * from its frame wait, after the HUD is drawn, so the opening frame
-     * and the first after a stall would show the compass. */
-    battle = !g_pirates_in_sea_frame && (pirates_btl_in_frame() || pirates_hud_battle());
+     * and the first after a stall would show the compass. The battle
+     * frame comes first: the sea's flag can be left set by a way out of
+     * sailing that skips its frame wait (retiring in a port). */
+    battle = pirates_btl_in_frame() || (!g_pirates_in_sea_frame && pirates_hud_battle());
     if (!battle && !pirates_hud_scene())
         return 0;
     if (battle ? !(w == 256u && h == 128u && fmt == 0x06u)
