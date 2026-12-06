@@ -771,13 +771,16 @@ static int pirates_hide_compass_on(void)
 }
 
 /* A piece of a ship battle's compass, at its 4:3 place in the 720x480
- * buffer: its middle on the compass's (x 360, y PIRATES_BTL_COMPASS_CY),
- * no more than 100 pixels either way. */
-#define PIRATES_BTL_COMPASS_CY 414.0f
-static int pirates_battle_compass_box(float cx, float cy, float bw, float bh)
+ * buffer: wholly inside the compass's area. Its five pieces, measured
+ * (16:9; at 4:3 the same 40 pixels left in the 640 buffer): the ring
+ * 327..393 x 379..445, the fleur-de-lis 350..372 x 367..391, two halves
+ * 336..383 x 388..412 and 412..436, and the wind needle, which turns about
+ * (360, 413) and stays inside the ring (336.6..383.4 x 385..441 at one
+ * wind). Their middles are 379 to 424 high, so the area, not a middle,
+ * says which; nothing else of the battle's HUD is drawn there. */
+static int pirates_battle_compass_box(float lo_x, float hi_x, float lo_y, float hi_y)
 {
-    return cx > 356.0f && cx < 364.0f && cy > PIRATES_BTL_COMPASS_CY - 4.0f &&
-           cy < PIRATES_BTL_COMPASS_CY + 4.0f && bw <= 100.0f && bh <= 100.0f;
+    return lo_x >= 322.0f && hi_x <= 398.0f && lo_y >= 360.0f && hi_y <= 450.0f;
 }
 
 static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
@@ -825,8 +828,7 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
         if (y < lo_y) lo_y = y;
         if (y > hi_y) hi_y = y;
     }
-    if (battle ? !pirates_battle_compass_box((lo_x + hi_x) * 0.5f, (lo_y + hi_y) * 0.5f,
-                                             hi_x - lo_x, hi_y - lo_y)
+    if (battle ? !pirates_battle_compass_box(lo_x, hi_x, lo_y, hi_y)
                : !pirates_sea_compass_box((lo_x + hi_x) * 0.5f, (lo_y + hi_y) * 0.5f,
                                           hi_x - lo_x, hi_y - lo_y))
         return 0;
