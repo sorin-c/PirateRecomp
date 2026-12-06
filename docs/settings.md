@@ -198,9 +198,9 @@ Every change is written to `pirates.ini` straight away, keeping its comments.
   dialogs, the date banner and town names are the same either way, and
   at 4:3 the setting does nothing.
 - **Hide compass.** `hide_compass` (F2 Game tab "Hide compass", applies at
-  once): `1` hides the sea compass and its needle, in both HUD layouts, at
-  4:3 and in widescreen, and in the sailing view behind the ship. `0`, the
-  default, shows it. The ship battle's compass stays.
+  once): `1` hides the compass and its needle, at sea and in ship
+  battles, in both HUD layouts, at 4:3 and in widescreen, and in the
+  sailing view behind the ship. `0`, the default, shows it.
 - **Waving flags.** `flag_wave` (F2 Display tab "Waving flags", and the
   launcher's Graphics tab; applies at once): `1`, the default, makes the
   ships' flags ripple and flap in the wind, at sea and in ship battles. The
@@ -243,7 +243,7 @@ defaults. Every line names the environment variable that overrides it, so a
 | `widescreen` | `1` | The game's own 16:9 mode. |
 | `resolution` | `native` | Picture height: `native` (the display's), `480`, `720`, `1080`, `1440`, `2160`, `2880` or `4320`. |
 | `hud_layout` | `edges` | Widescreen HUD: `edges` (corners) or `centered` (the console's middle 4:3). |
-| `hide_compass` | `0` | `1` hides the compass while sailing. |
+| `hide_compass` | `0` | `1` hides the compass at sea and in ship battles. |
 | `flag_wave` | `1` | `0` keeps the ships' flags nearly flat, as on the console. |
 | `frame_cap` | `adaptive` | `adaptive` (as the console), `60`, `30` or `0` (off). |
 | `frame_interp` | `1` | `1` off, `2` shows 60 where the game runs at 30. |

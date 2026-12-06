@@ -751,7 +751,8 @@ extern void xbox_D3D8SetMeshEdit(pirates_vertex_edit_t edit,
  * default, live): at sea, the compass's four pieces (the ring, the needle,
  * its glass and the fleur-de-lis; pirates_sea_compass_box) are drawn with
  * all four corners on one point, so nothing shows, in either HUD layout and
- * in the sailing view behind the ship. Read at most four times a second, as
+ * in the sailing view behind the ship; in a ship battle, its compass's
+ * pieces too (pirates_battle_compass_box). Read at most four times a second, as
  * hud_layout; the vertex edit runs on the D3D8 draw thread only. */
 static int pirates_hide_compass_on(void)
 {
@@ -772,6 +773,21 @@ static int pirates_hide_compass_on(void)
     return on;
 }
 
+/* A piece of a ship battle's compass, at its 4:3 place in the 720x480
+ * buffer: wholly inside the compass's area. Its five pieces, measured
+ * (16:9; at 4:3 the same 40 pixels left in the 640 buffer): the ring
+ * 327..393 x 379..445, the fleur-de-lis 350..372 x 367..391, two halves
+ * 336..383 x 388..412 and 412..436, and the wind needle, which turns about
+ * (360, 413) and stays inside the ring (336.6..383.4 x 385..441 at one
+ * wind). Their middles are 379 to 424 high, so the area, not a middle,
+ * says which; nothing else of the battle's HUD is drawn there. */
+static int pirates_battle_compass_box(float lo_x, float hi_x, float lo_y, float hi_y)
+{
+    return lo_x >= 322.0f && hi_x <= 398.0f && lo_y >= 360.0f && hi_y <= 450.0f;
+}
+
+static int pirates_btl_in_frame(void);   /* between a battle frame's start and end */
+
 static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                 const void *vertices, void *edited, unsigned stride,
                                 unsigned count, const float *world, const float *view,
@@ -786,10 +802,26 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
      * frame is shown 4:3 in widescreen too). */
     unsigned gw = d3d8_GetGuestWidth();
     int wide = gw != 640u;
+    int battle;
     unsigned i;
 
-    if (handle != 0x142u || count != 4u || stride < 12u || w != 256u || h != 256u ||
-        fmt != 0x0Eu || !pirates_hud_scene() || pirates_hud_battle() || !pirates_hide_compass_on())
+    if (handle != 0x142u || count != 4u || stride < 12u)
+        return 0;
+    /* A ship battle draws its compass bottom middle (720-wide buffer x
+     * 327..393, the pieces pirates_hud_battle_dx moves to the corner), all
+     * five pieces from its HUD sheet (256x128). Inside a battle frame too
+     * (pirates_btl_in_frame): pirates_hud_battle only knows of a battle
+     * from its frame wait, after the HUD is drawn, so the opening frame
+     * and the first after a stall would show the compass. The battle
+     * frame comes first: the sea's flag can be left set by a way out of
+     * sailing that skips its frame wait (retiring in a port). */
+    battle = pirates_btl_in_frame() || (!g_pirates_in_sea_frame && pirates_hud_battle());
+    if (!battle && !pirates_hud_scene())
+        return 0;
+    if (battle ? !(w == 256u && h == 128u && fmt == 0x06u)
+               : (w != 256u || h != 256u || fmt != 0x0Eu))
+        return 0;
+    if (!pirates_hide_compass_on())
         return 0;
     pirates_mat_mul(wv, world, view);
     pirates_mat_mul(m, wv, proj);
@@ -807,8 +839,9 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
         if (y < lo_y) lo_y = y;
         if (y > hi_y) hi_y = y;
     }
-    if (!pirates_sea_compass_box((lo_x + hi_x) * 0.5f, (lo_y + hi_y) * 0.5f,
-                                 hi_x - lo_x, hi_y - lo_y))
+    if (battle ? !pirates_battle_compass_box(lo_x, hi_x, lo_y, hi_y)
+               : !pirates_sea_compass_box((lo_x + hi_x) * 0.5f, (lo_y + hi_y) * 0.5f,
+                                          hi_x - lo_x, hi_y - lo_y))
         return 0;
     memcpy(edited, vertices, (size_t)stride * count);
     for (i = 1; i < 4u; i++)
@@ -1803,6 +1836,11 @@ static struct {
     int32_t cam_out[3];   /* the camera drawn this frame (the camera log's) */
     int cam_unlogged;     /* battle frames the camera log missed (no widescreen) */
 } g_btl;
+
+static int pirates_btl_in_frame(void)
+{
+    return g_btl.in_frame;
+}
 
 /* battle_fps (RECOMP_PIRATES_BATTLE_FPS): 30 (the default) as the console,
  * 60, 90, 120, 144 or 240, 0 unlocked (-1 here). */
