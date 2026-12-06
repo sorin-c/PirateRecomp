@@ -115,14 +115,17 @@ off by default. Older versions need the new zip downloaded by hand once.
 > **Updating from v0.4.x:** the old updater can delete files you keep inside the
 > PirateRecomp folder, such as a disc image beside `PirateRecomp.exe`. Move them out of
 > that folder before you press **Update**, or unpack the new zip into a new folder.
-> From v0.5.0 on, updates leave your own files alone.
+> From v0.5.0 on, updates keep extra files and folders beside the launcher whose names
+> the new release doesn't use. Still keep your own files out of the release's own
+> folders (such as `bin`), which are replaced whole.
 
 ### Where your files are
 
 The game, `pirates.ini` and your saves (in `game\UDATA`) go in
 `%LOCALAPPDATA%\xboxrecomp\builds\5454008F`. **About → Build folder** in the launcher
 changes where the download builds the game: it copies your saves and settings to the new
-place, then asks to rebuild the game there. Key and button bindings are kept in
+place, then asks to rebuild the game there. The disc image or folder you first picked
+must still be where it was for this. Key and button bindings are kept in
 `%APPDATA%\xboxrecomp\input_bindings.json`.
 
 ## Controls
@@ -188,9 +191,10 @@ Found something else? See below and open an
 
 ## Troubleshooting and bug reports
 
-- **The build fails.** Attach `build.log` from the build folder (see
+- **The build fails (download).** Attach `build.log` from the build folder (see
   [Where your files are](#where-your-files-are)) to an
-  [issue](https://github.com/sorin-c/PirateRecomp/issues).
+  [issue](https://github.com/sorin-c/PirateRecomp/issues). For a build of your own, see
+  the end of [docs/building.md](docs/building.md).
 - **Windows says the app is unsigned.** Choose *More info*, then *Run anyway*.
 - **Keys or the pad do nothing.** Click the game window to bring it to the front: the game
   only reads input while its window is in front. To keep playing with the pad while
