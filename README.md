@@ -24,7 +24,7 @@ controllers, built on your PC from your own disc.
 [Troubleshooting](#troubleshooting-and-bug-reports) ·
 [Building](#building-from-source)
 
-<img src="docs/images/hero-galleon.jpg" width="100%" alt="The player's ship sailing beside a Spanish galleon in 16:9, with the HUD at the screen edges">
+<img src="docs/images/hero-galleon.jpg" width="100%" alt="The player's ship sailing beside a large galleon in 16:9, with the HUD at the screen edges">
 
 </div>
 
@@ -43,7 +43,7 @@ All taken with **F12** at 2560x1440 in widescreen.
   <img src="docs/images/coast-santa-matilda.jpg" width="49%" alt="Sailing along a coast between the towns of Santa Matilda and Mayapan">
 </p>
 <p align="center">
-  <img src="docs/images/ship-battle.jpg" width="49%" alt="A ship battle: two ships trading fire, with both crews' bars at the top corners">
+  <img src="docs/images/ship-battle.jpg" width="49%" alt="A ship battle: two ships trading fire, with each side's status at the top corners">
   <img src="docs/images/ship-battle-broadside.jpg" width="49%" alt="A ship battle: closing in on an enemy ship under full sail">
 </p>
 <p align="center">
