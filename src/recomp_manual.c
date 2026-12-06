@@ -870,6 +870,23 @@ static void pirates_front_end(int on)
     }
 }
 
+/* The loading screens (the NOW LOADING tip panel over a 3D scene, the
+ * ballroom dance on the first one) are 16:9: sub_000E1C00 builds one (the
+ * class with the vtable at 0x3F20E4, its frames drawn by sub_000E2010 while
+ * the game loads), and all eleven callers load into the game world --
+ * sailing.cpp's career start (0x8AAE5), Shell.cpp's Load Game (0x12A6A3),
+ * game.cpp, the dance, the duel, the land battle, the reports, the pause
+ * menu's load and VS mode. Those made from the game world were already
+ * wide; the first one, made straight after the main menu or a new career's
+ * pages, was still 4:3 until the sea's first frame. The main menu calls its
+ * frames 4:3 again when it runs (sub_00126BC0 below). */
+extern void sub_000E1C00_gen(void);
+void sub_000E1C00(void)
+{
+    pirates_front_end(0);                /* a loading screen: the game world */
+    sub_000E1C00_gen();
+}
+
 void sub_00126BC0(void)
 {
     pirates_front_end(1);
