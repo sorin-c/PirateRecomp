@@ -35,8 +35,8 @@ static const struct {
       "# of the picture. No effect at 4:3. Applies at once from the F2 menu.\n"
       "#                                         [RECOMP_PIRATES_HUD_LAYOUT]\n" },
     { "hide_compass", "0",
-      "# 1 hides the compass (and its needle) in the corner of the screen\n"
-      "# while sailing; 0, the default, shows it. Applies at once from the F2\n"
+      "# 1 hides the compass (and its needle) at sea and in ship battles;\n"
+      "# 0, the default, shows it. Applies at once from the F2\n"
       "# menu (Game > Hide compass).\n"
       "#                                       [RECOMP_PIRATES_HIDE_COMPASS]\n" },
     { "game_fps", "30",

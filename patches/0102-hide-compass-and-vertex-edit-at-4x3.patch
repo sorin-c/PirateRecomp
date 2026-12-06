@@ -37,7 +37,7 @@ index d399c50..509d963 100644
        "The copyright, ESRB and middleware notice shown when the game starts." },
 +    { TAB_GAME, "HUD", "Hide compass", "hide_compass", "RECOMP_PIRATES_HIDE_COMPASS", LIVE_TITLE, 1, 0, 2,
 +      { "0", "1" }, { "Off", "On" },
-+      "Hides the compass and its needle in the corner of the screen while sailing." },
++      "Hides the compass and its needle, at sea and in ship battles." },
      { TAB_GAME, "Sound", "Sound", "mute", "RECOMP_MUTE", LIVE_NONE, 1, 0, 2,
        { "0", "1" }, { "On", "Off" },
        "Turns all of the game's sound off." },
