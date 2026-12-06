@@ -67,9 +67,10 @@ not tested yet. See [Known issues](#known-issues).
   Improved).
 - **In-game settings menu.** **F2** (or **Start + Back** on a pad) opens it over the
   running game; most settings apply at once.
-- **Launcher with auto update.** It builds the game from your disc, and when a new
-  version is out it downloads it and rebuilds the game, keeping your saves and settings.
-- **Quality of life:** the boot legal screen and movies are skipped by default,  the compass can be hidden, **F12** saves a PNG screenshot
+- **Launcher with auto update.** It builds the game from your disc and checks for a new
+  version when it starts. **Update** downloads it and rebuilds the game, keeping your saves
+  and settings; installing updates without asking is an option in the About tab.
+- **Quality of life:** the boot legal screen and movies are skipped by default, the compass can be hidden, **F12** saves a PNG screenshot
   and **F8** shows the frame rate.
 - **Controllers:** Xbox, PlayStation and Switch pads, with vibration strength from Off to
   100%. Keys and buttons can be rebound.
@@ -79,7 +80,7 @@ not tested yet. See [Known issues](#known-issues).
 
 ## Requirements
 
-- 64-bit **Windows 10 or 11**.
+- 64-bit **Windows 10 (version 1803 or later) or 11**.
 - About **3 GB** of free space.
 - An image of your **original Xbox** disc (`.iso`), or a folder with the disc's files.
   Nothing else needs installing: the download carries its own compiler and tools.
