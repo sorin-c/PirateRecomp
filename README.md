@@ -20,11 +20,11 @@ controllers, built on your PC from your own disc.
 [Install](#install-and-play) ·
 [Controls](#controls) ·
 [Settings](#settings) ·
-[Known issues](#known-issues) ·
-[Troubleshooting](#troubleshooting-and-bug-reports) ·
+[Troubleshooting](#troubleshooting) ·
+[Reporting issues](#reporting-issues) ·
 [Building](#building-from-source)
 
-<img src="docs/images/hero-galleon.jpg" width="100%" alt="The player's ship sailing beside a large galleon in 16:9, with the HUD at the screen edges">
+<img src="docs/images/port-royale.jpg" width="100%" alt="Two ships off Port Royale, with the town's name and English flag above the harbour">
 
 </div>
 
@@ -36,10 +36,8 @@ controllers, built on your PC from your own disc.
 
 ## Screenshots
 
-Captured in widescreen with **F12** at 2560x1440, shown here at 1600x900.
-
 <p align="center">
-  <img src="docs/images/port-royale.jpg" width="49%" alt="Two ships off Port Royale, with the town's name and English flag above the harbour">
+  <img src="docs/images/hero-galleon.jpg" width="49%" alt="The player's ship sailing beside a large galleon, with the HUD at the screen edges">
   <img src="docs/images/coast-santa-matilda.jpg" width="49%" alt="Sailing along a coast between the towns of Santa Matilda and Mayapan">
 </p>
 <p align="center">
@@ -50,13 +48,6 @@ Captured in widescreen with **F12** at 2560x1440, shown here at 1600x900.
   <img src="docs/images/governor.jpg" width="49%" alt="Meeting a governor in his mansion">
   <img src="docs/images/tavern.jpg" width="49%" alt="Inside a tavern, with sailors to sign up for the crew">
 </p>
-
-## Status
-
-**Partly playable.** A new career runs from crew sign-up through towns, sailing, ship
-battles, boarding duels and saving. Land battles, sword duels, dancing and sneaking into
-towns have been tested on their own. Treasure hunts, full careers and long sessions are
-not tested yet. See [Known issues](#known-issues).
 
 ## Features
 
@@ -185,31 +176,26 @@ you make it, and the few rows marked as needing a restart apply at the next star
 
 See [docs/settings.md](docs/settings.md) for the settings and their `pirates.ini` keys.
 
-## Known issues
+## Troubleshooting
 
-- Treasure hunts, full careers and long play sessions have not been tested yet.
-- Frame rates above Console (30) are experimental.
-- Windows only for now.
-
-Found something else? See below and open an
-[issue](https://github.com/sorin-c/PirateRecomp/issues).
-
-## Troubleshooting and bug reports
-
-- **The build fails (download).** Attach `build.log` from the build folder (see
-  [Where your files are](#where-your-files-are)) to an
-  [issue](https://github.com/sorin-c/PirateRecomp/issues). For a build of your own, include
-  the error, your Windows version and the end of the game's log, as [docs/building.md](docs/building.md) asks.
 - **Windows says the app is unsigned.** Choose *More info*, then *Run anyway*.
 - **Keys or the pad do nothing.** Click the game window to bring it to the front: the game
   only reads input while its window is in front. To keep playing with the pad while
   another window is in front, set `background_input` to `1` in `pirates.ini` (the F2, F8,
   F11 and F12 keys still need the game in front).
-- **Something draws wrong.** Press **F11** at that moment and attach the `frameNNN.bmp`
-  and `frameNNN.d3dcap` it saves beside `pirates_recomp.exe`.
 
-With a report, say which version you run (launcher Home or About tab) and what you were
+## Reporting issues
+
+Found a bug? Open an [issue](https://github.com/sorin-c/PirateRecomp/issues) and say which
+version you run (launcher Home or About tab, or the zip's file name) and what you were
 doing in the game.
+
+- **The build fails (download):** attach `build.log` from the build folder (see
+  [Where your files are](#where-your-files-are)). For a build of your own, include the
+  command that failed and its output, your Windows version, and the end of the game's log
+  if the game started.
+- **Something draws wrong:** press **F11** at that moment, then zip the `frameNNN.bmp`
+  and `frameNNN.d3dcap` it saves beside `pirates_recomp.exe` and attach the zip.
 
 ## Building from source
 
