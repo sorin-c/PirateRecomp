@@ -187,14 +187,15 @@ See [docs/settings.md](docs/settings.md) for the settings and their `pirates.ini
 ## Reporting issues
 
 Found a bug? Open an [issue](https://github.com/sorin-c/PirateRecomp/issues) and say which
-version you run (launcher Home or About tab) and what you were doing in the game.
+version you run (launcher Home or About tab, or the zip's file name) and what you were
+doing in the game.
 
 - **The build fails (download):** attach `build.log` from the build folder (see
   [Where your files are](#where-your-files-are)). For a build of your own, include the
-  error, your Windows version and the end of the game's log, as
-  [docs/building.md](docs/building.md) asks.
-- **Something draws wrong:** press **F11** at that moment and attach the `frameNNN.bmp`
-  and `frameNNN.d3dcap` it saves beside `pirates_recomp.exe`.
+  command that failed and its output, your Windows version, and the end of the game's log
+  if the game started.
+- **Something draws wrong:** press **F11** at that moment, then zip the `frameNNN.bmp`
+  and `frameNNN.d3dcap` it saves beside `pirates_recomp.exe` and attach the zip.
 
 ## Building from source
 
