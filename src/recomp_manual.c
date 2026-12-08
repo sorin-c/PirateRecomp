@@ -109,11 +109,10 @@ extern uint32_t g_xbox_code_hi;
 
 /* ── Sid Meier's Pirates!: skip the intro movies ───────────────
  *
- * RECOMP_PIRATES_SKIP_INTRO=1 (the default during bring-up) goes from boot
- * straight to the title screen; =0 plays the 2K and Firaxis logos and the
- * Pirates! intro as the disc does. Asked for by the project so a test run is
- * not a minute of movies before anything can be pressed -- START does not
- * skip them.
+ * RECOMP_PIRATES_SKIP_INTRO=1 goes from boot straight to the title screen;
+ * =0 (the default) plays the 2K and Firaxis logos and the Pirates! intro as
+ * the disc does, and A or START skips each movie, as on the console. Test
+ * runs (tools/test) set 1, so a run is not a minute of movies first.
  *
  * How: sub_000DB7A0 is the game's movie player (cdecl: the movie's name at
  * [esp+4] and a volume at [esp+8], a mode in eax). It plays a whole movie and
@@ -147,6 +146,7 @@ int recomp_config_set(const char *key, const char *value);
 int recomp_config_bool(const char *env_name, const char *key, int fallback);
 int recomp_config_int(const char *env_name, const char *key, int fallback);
 extern void sub_000DB7A0_gen(void);
+extern int64_t host_time_ns(void);   /* the host clock: the movie log */
 #if !defined(_MSC_VER)
 #  include <strings.h>
 #  define _stricmp strcasecmp
@@ -173,11 +173,11 @@ void sub_000DB7A0(void)
 
     if (skip < 0) {
         const char *v = recomp_config_lookup("RECOMP_PIRATES_SKIP_INTRO", "skip_intro");
-        /* 2 = every movie (the default), 1 via "intro" = the three only. */
+        /* 2 = every movie, 1 via "intro" = the three only, 0 (the default) none. */
         if (v && _stricmp(v, "intro") == 0)
             skip = 1;
         else
-            skip = recomp_config_bool("RECOMP_PIRATES_SKIP_INTRO", "skip_intro", 1) ? 2 : 0;
+            skip = recomp_config_bool("RECOMP_PIRATES_SKIP_INTRO", "skip_intro", 0) ? 2 : 0;
         fprintf(stderr, "[PIRATES] movies: %s (RECOMP_PIRATES_SKIP_INTRO)\n",
                 skip == 2 ? "all skipped" : skip == 1 ? "intro skipped" : "all played");
         fflush(stderr);
@@ -189,7 +189,17 @@ void sub_000DB7A0(void)
         g_esp += 4;        /* ret: pop the return address the caller pushed */
         return;
     }
-    sub_000DB7A0_gen();
+    {   /* How long it ran, so a log shows a movie skipped with a button
+         * (seconds into it) apart from one watched to its end. The name is
+         * copied first: the caller's buffer may be reused while it plays. */
+        char shown[64];
+        int64_t t0 = (int64_t)(host_time_ns() / 1000000);
+        snprintf(shown, sizeof shown, "%s", name);
+        sub_000DB7A0_gen();
+        fprintf(stderr, "[PIRATES] movie %s: %.1f s\n", shown,
+                (double)((int64_t)(host_time_ns() / 1000000) - t0) / 1000.0);
+        fflush(stderr);
+    }
 }
 
 /* ── Sid Meier's Pirates!: skip the legal screen ───────────────

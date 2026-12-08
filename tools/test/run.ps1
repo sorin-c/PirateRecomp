@@ -16,6 +16,9 @@ if (-not $KeepData) {
     foreach ($d in "UDATA","TDATA","CACHE") { Remove-Item -Recurse -Force (Join-Path $env:RECOMP_GAME_DIR $d) -ErrorAction SilentlyContinue }
 }
 if (-not $Sound) { $env:RECOMP_MUTE = "1" } else { Remove-Item Env:RECOMP_MUTE -ErrorAction SilentlyContinue }
+# Movies skipped, as the scripts' timings expect (the game's default is to
+# play them); -Env @{RECOMP_PIRATES_SKIP_INTRO='0'} plays them.
+$env:RECOMP_PIRATES_SKIP_INTRO = "1"
 $env:RECOMP_WINDOW_BACKGROUND = "1"
 if ($Visible) { Remove-Item Env:RECOMP_HEADLESS -ErrorAction SilentlyContinue } else { $env:RECOMP_HEADLESS = "1" }
 $req = Join-Path $sp "shot_$Tag.req"; Remove-Item $req -ErrorAction SilentlyContinue

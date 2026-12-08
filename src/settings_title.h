@@ -16,12 +16,13 @@ static const struct {
     const char *def;
     const char *comment;
 } recomp_title_settings[] = {
-    { "skip_intro", "1",
+    { "skip_intro", "0",
       "# ---- Sid Meier's Pirates! ----\n"
       "#\n"
-      "# Movies. 1 skips every movie (the 2K and Firaxis logos, the title movie\n"
-      "# and the story movies of a new game); intro skips only the logos and\n"
-      "# the title movie; 0 plays them all, as the disc does.\n"
+      "# Movies. 0, the default, plays them all, as the disc does (A or START\n"
+      "# skips one); 1 skips every movie (the 2K and Firaxis logos, the title\n"
+      "# movie and the story movies of a new game); intro skips only the logos\n"
+      "# and the title movie.\n"
       "#                                         [RECOMP_PIRATES_SKIP_INTRO]\n" },
     { "skip_legal", "1",
       "# The legal screen at boot (the copyright lines, the ESRB notice and the\n"
