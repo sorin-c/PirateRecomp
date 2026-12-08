@@ -1304,7 +1304,8 @@ Each one, with the reason it exists:
   checks `d3d8_display_wide_now` itself for the round icons.
 - **0103-texture-packs-and-smooth-2d** (`src/d3d/d3d8_texpack.c`,
   `src/d3d/d3d8_resources.c`, `src/d3d/d3d8_device.c`,
-  `src/d3d/d3d8_internal.h`, `src/d3d/d3d8_xbox.h`, `src/d3d/CMakeLists.txt`).
+  `src/d3d/d3d8_internal.h`, `src/d3d/d3d8_xbox.h`, `src/d3d/CMakeLists.txt`,
+  `src/d3d/rhi_vulkan.c`).
   Sharper 2D art. `xbox_D3D8MarkStage2D(stage)` lets the title say, from
   inside a draw (its vertex edit), that the draw's texture is 2D; only such
   a draw samples a sharper image, bound just before it is drawn
@@ -1316,7 +1317,8 @@ Each one, with the reason it exists:
   the texture is uploaded; a marked texture without one is enlarged there
   with Catmull-Rom in premultiplied alpha (4x above 1200 output lines, 2x
   above 480; `RECOMP_UI_UPSCALE` / `ui_upscale`, on) and dumped once as
-  `<w>x<h>_<fmt>_<key>.png` (`RECOMP_TEXTURE_DUMP` / `texture_dump`). The
+  `<w>x<h>_<fmt>_<key>.png` (`RECOMP_TEXTURE_DUMP` / `texture_dump`; written
+  on the draw thread, so an exit through `ExitProcess` loses none). The
   worker builds the mip chain; the draw thread only uploads. One image per
   content, shared by every texture with those texels; the texture keeps its
   own size everywhere else (`d3d8_texture_info`, the linear formats'
@@ -1324,8 +1326,11 @@ Each one, with the reason it exists:
   the most queued work may hold), images on the GPU `RECOMP_TEXTURE_GPU_MB`
   (512, least recently drawn released first, never one drawn in the last
   second), uploads `RECOMP_TEXTURE_UPLOAD_MB` (64) in any 16 ms. A PNG over
-  8192 a side or over the cache is refused from its header; one that cannot
-  be read lets smooth 2D stand in. Dumps asked for are written at exit.
+  8192 a side, or whose mip chain is larger than the smallest budget, is
+  refused from its header; one that cannot be read lets smooth 2D stand in.
+  Images are released before the device is (`d3d8_texpack_device_lost`).
+  Vulkan: an image given initial data is now whole or not made (a staging
+  allocation that fails no longer leaves a level unwritten).
   Only plain colour formats (16- and 32-bit, DXT1/3/5) are replaced;
   luminance, alpha-only, P8, render targets and screen copies are not.
   PNGs are read and written with SDL3, now linked to `xbox_d3d8`.
