@@ -345,10 +345,10 @@ index c2439ec..ed08e89 100644
      const D3D8Texture *tex = (const D3D8Texture *)texture;
 diff --git a/src/d3d/d3d8_texpack.c b/src/d3d/d3d8_texpack.c
 new file mode 100644
-index 0000000..49c3747
+index 0000000..12e7fa8
 --- /dev/null
 +++ b/src/d3d/d3d8_texpack.c
-@@ -0,0 +1,1281 @@
+@@ -0,0 +1,1309 @@
 +/*
 + * Texture packs: sharper 2D art for a title drawn at many times its size.
 + *
@@ -391,10 +391,12 @@ index 0000000..49c3747
 + *
 + * One image is made per content (key), shared by every texture holding
 + * those texels. The worker decodes or enlarges and builds the mip chain;
-+ * the draw thread only uploads, at most RECOMP_TEXTURE_UPLOAD_MB (64) a
-+ * frame. Decoded pixels wait in a cache of RECOMP_TEXTURE_CACHE_MB (256),
++ * the draw thread only uploads, at most RECOMP_TEXTURE_UPLOAD_MB (128) in
++ * any 16 ms. Decoded pixels wait in a cache of RECOMP_TEXTURE_CACHE_MB (256),
 + * images on the GPU are held to RECOMP_TEXTURE_GPU_MB (512): past that the
-+ * least recently drawn are released and made again when next drawn.
++ * least recently drawn are released and made again when next drawn. One
++ * image, with its mips, must fit the smallest of the three, and be at most
++ * 8192 texels a side.
 + */
 +#ifndef _CRT_SECURE_NO_WARNINGS
 +#define _CRT_SECURE_NO_WARNINGS   /* fopen, strcpy: MSVC's C4996 */
@@ -413,6 +415,7 @@ index 0000000..49c3747
 +#else
 +#include <dirent.h>
 +#include <sys/stat.h>
++#include <unistd.h>
 +#endif
 +
 +#define TP_MAX_EDGE 8192u        /* a replacement wider or taller is refused */
@@ -445,7 +448,10 @@ index 0000000..49c3747
 +static SDL_Mutex     *g_lock;
 +static SDL_Condition *g_wake;
 +static SDL_Thread    *g_thread;
-+static SDL_Mutex     *g_dump_lock;   /* held while a dump is written */
++/* Dumps and quitting: a spinlock needs no set-up, so a quit from another
++ * thread before anything here was initialised is still recorded. */
++static SDL_SpinLock   g_dump_spin;
++static int            g_dump_busy;   /* a dump is being written */
 +static int            g_dump_stopped;/* the process is going: no new dumps */
 +
 +static int  g_inited;
@@ -571,14 +577,23 @@ index 0000000..49c3747
 +
 +static int write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
 +{
++    static unsigned serial;
 +    char tmp[1200];
 +    SDL_Surface *s = SDL_CreateSurfaceFrom((int)w, (int)h, SDL_PIXELFORMAT_RGBA32,
 +                                           (void *)rgba, (int)(w * 4u));
 +    int ok = 0;
++    unsigned long pid;
 +
 +    if (!s)
 +        return 0;
-+    snprintf(tmp, sizeof tmp, "%s.part", path);
++#if defined(_WIN32)
++    pid = (unsigned long)GetCurrentProcessId();
++#else
++    pid = (unsigned long)getpid();
++#endif
++    /* This process's own name: two games dumping into one folder never
++     * write, or rename, each other's file. */
++    snprintf(tmp, sizeof tmp, "%s.%lu.%u.part", path, pid, serial++);
 +    remove(tmp);
 +    if (SDL_SavePNG(s, tmp)) {
 +#if defined(_WIN32)
@@ -1033,8 +1048,7 @@ index 0000000..49c3747
 +
 +    g_lock = SDL_CreateMutex();
 +    g_wake = SDL_CreateCondition();
-+    g_dump_lock = SDL_CreateMutex();
-+    if (!g_lock || !g_wake || !g_dump_lock) {
++    if (!g_lock || !g_wake) {
 +        g_pack_on = g_dump_on = g_smooth_on = 0;
 +        return;
 +    }
@@ -1364,10 +1378,17 @@ index 0000000..49c3747
 +        int ok;
 +        snprintf(path, sizeof path, "%s%ux%u_%02X_%016llX.png", g_dump_dir, w, h,
 +                 (unsigned)fmt, (unsigned long long)p->key);
-+        /* Under the dump lock: a quit from another thread waits for it. */
-+        SDL_LockMutex(g_dump_lock);
-+        ok = !g_dump_stopped && rgba && write_png(path, rgba, w, h);
-+        SDL_UnlockMutex(g_dump_lock);
++        /* Marked busy: a quit from another thread waits for it. */
++        SDL_LockSpinlock(&g_dump_spin);
++        ok = !g_dump_stopped;
++        g_dump_busy = ok;
++        SDL_UnlockSpinlock(&g_dump_spin);
++        if (ok) {
++            ok = rgba && write_png(path, rgba, w, h);
++            SDL_LockSpinlock(&g_dump_spin);
++            g_dump_busy = 0;
++            SDL_UnlockSpinlock(&g_dump_spin);
++        }
 +        if (ok)
 +            fprintf(stderr, "[TEXPACK] dumped %ux%u -> %s\n", w, h, path);
 +        else
@@ -1619,11 +1640,18 @@ index 0000000..49c3747
 + * written is finished first, and no other is started. */
 +void xbox_D3D8TexturePackQuiesce(void)
 +{
-+    if (!g_dump_lock)
-+        return;
-+    SDL_LockMutex(g_dump_lock);
++    int busy;
++
++    SDL_LockSpinlock(&g_dump_spin);
 +    g_dump_stopped = 1;
-+    SDL_UnlockMutex(g_dump_lock);
++    busy = g_dump_busy;
++    SDL_UnlockSpinlock(&g_dump_spin);
++    while (busy) {                           /* a few milliseconds at most */
++        SDL_Delay(1);
++        SDL_LockSpinlock(&g_dump_spin);
++        busy = g_dump_busy;
++        SDL_UnlockSpinlock(&g_dump_spin);
++    }
 +}
 +
 +void d3d8_texpack_release(D3D8TexPack *p)
