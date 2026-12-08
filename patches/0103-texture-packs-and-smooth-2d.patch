@@ -20,10 +20,28 @@ index f378e59..554ee9d 100644
      IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_WIN32_FUNCTIONS)
  
 diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
-index 16b6249..e4cd3cd 100644
+index 16b6249..de30e95 100644
 --- a/src/d3d/d3d8_device.c
 +++ b/src/d3d/d3d8_device.c
-@@ -1514,6 +1514,67 @@ static HRESULT __stdcall dev_GetTextureStageState(IDirect3DDevice8 *self, DWORD
+@@ -1186,6 +1186,8 @@ static ULONG __stdcall dev_AddRef(IDirect3DDevice8 *self)
+     return InterlockedIncrement(&g_device_state.ref_count);
+ }
+ 
++static void d3d8_forget_2d_marks(int bound);
++
+ static ULONG __stdcall dev_Release(IDirect3DDevice8 *self)
+ {
+     (void)self;
+@@ -1216,6 +1218,8 @@ static ULONG __stdcall dev_Release(IDirect3DDevice8 *self)
+         rhi_view_destroy(s->rhi_scene_srv); s->rhi_scene_srv = NULL;
+         rhi_view_destroy(s->rhi_default_rtv); s->rhi_default_rtv = NULL;
+         rhi_image_destroy(s->rhi_scene_image); s->rhi_scene_image = NULL;
++        d3d8_texpack_device_lost();
++        d3d8_forget_2d_marks(1);
+         rhi_device_destroy();
+         g_device_initialized = FALSE;
+     }
+@@ -1514,6 +1518,77 @@ static HRESULT __stdcall dev_GetTextureStageState(IDirect3DDevice8 *self, DWORD
   * placeholder gave it before the device knew the stage was empty. The
   * fixed-function path does not sample it at all: a stage with no texture
   * that reads D3DTA_TEXTURE is disabled there (d3d8_shaders.c). */
@@ -42,6 +60,16 @@ index 16b6249..e4cd3cd 100644
 +{
 +    if (stage < 4)
 +        g_2d_mark[stage] = 1;
++}
++
++/* A draw that marked and then failed, or one that cannot have marked: its
++ * marks go, so no later draw takes them. With bound, the stages' record of
++ * texpack views too (the device is going). */
++static void d3d8_forget_2d_marks(int bound)
++{
++    memset(g_2d_mark, 0, sizeof g_2d_mark);
++    if (bound)
++        memset(g_2d_bound, 0, sizeof g_2d_bound);
 +}
 +
 +/* The stage's usual view, as SetTexture and rebind_stage_srvs bind it. */
@@ -91,31 +119,47 @@ index 16b6249..e4cd3cd 100644
  static RhiView *empty_stage_view(void)
  {
      static RhiView *view;
-@@ -1550,6 +1611,7 @@ static HRESULT __stdcall dev_SetTexture(IDirect3DDevice8 *self, DWORD Stage, IDi
+@@ -1549,7 +1624,10 @@ static HRESULT __stdcall dev_SetTexture(IDirect3DDevice8 *self, DWORD Stage, IDi
+     (void)self;
      g_d3d_settexture_count++;
      if (Stage >= 4) return E_INVALIDARG;
++    RhiView *had_2d = g_2d_bound[Stage];
++
      g_cur_textures[Stage] = pTexture;
 +    g_2d_bound[Stage] = NULL;                /* bound below: the usual view */
  
      /* Bind SRV to pixel shader */
      if (pTexture) {
-@@ -1960,6 +2022,7 @@ static HRESULT __stdcall dev_DrawPrimitive(IDirect3DDevice8 *self, D3DPRIMITIVET
+@@ -1558,7 +1636,9 @@ static HRESULT __stdcall dev_SetTexture(IDirect3DDevice8 *self, DWORD Stage, IDi
+          * so SetPalette can re-bake them later. */
+         if (d3d8_format_is_palettized(d3d8_base_format(pTexture)))
+             d3d8_base_set_palette(pTexture, Stage);
+-        if (srv)
++        /* A texture with no view leaves the old one bound, as it always
++         * has, unless that was a texpack image: never left for a 3D draw. */
++        if (srv || had_2d)
+             rhi_set_textures(Stage, 1, &srv);
+         /* Mark texture stage as active */
+         if (g_device_state.tss[Stage][D3DTSS_COLOROP] == D3DTOP_DISABLE)
+@@ -1960,6 +2040,8 @@ static HRESULT __stdcall dev_DrawPrimitive(IDirect3DDevice8 *self, D3DPRIMITIVET
  
      rhi_set_topology(topology);
      stage0_probe();
++    d3d8_forget_2d_marks(0);                 /* no vertex edit: not a marked draw */
 +    bind_2d_views();
      {
          DWORD fb = feedback_begin();
          rhi_draw(vertex_count, StartVertex);
-@@ -1984,6 +2047,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitive(IDirect3DDevice8 *self, D3DPRI
+@@ -1984,6 +2066,8 @@ static HRESULT __stdcall dev_DrawIndexedPrimitive(IDirect3DDevice8 *self, D3DPRI
  
      rhi_set_topology(topology);
      stage0_probe();
++    d3d8_forget_2d_marks(0);                 /* no vertex edit: not a marked draw */
 +    bind_2d_views();
      {
          DWORD fb = feedback_begin();
          rhi_draw_indexed(index_count, StartIndex, (int32_t)g_cur_ib_base_vertex);
-@@ -2124,6 +2188,7 @@ const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
+@@ -2124,6 +2208,7 @@ const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
      if (g_vertex_edit_ahead && (vertices == g_vertex_edit_ahead_in ||
                                  vertices == g_vertex_edit_ahead_out))
          return g_vertex_edit_ahead_out;      /* decided already, once a draw */
@@ -123,7 +167,39 @@ index 16b6249..e4cd3cd 100644
      if (!g_vertex_edit || !vertices || !stride || edge_target_scale() == 0.0f ||
          !up_vertices_are_quads(type, count, indices, index_size, index_count))
          return vertices;
-@@ -2224,6 +2289,7 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+@@ -2165,6 +2250,7 @@ const void *d3d8_vertex_edit_ahead(const void *vertices, UINT stride, UINT count
+ void d3d8_vertex_edit_ahead_done(void)
+ {
+     g_vertex_edit_ahead = 0;
++    d3d8_forget_2d_marks(0);                 /* drawn by now, or never will be */
+ }
+ 
+ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, const void *pVertexData, UINT VertexStreamZeroStride)
+@@ -2195,7 +2281,10 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+                                          &vertex_count);
+         /* Without the converted copy, vertex_count is the triangle-list count
+          * and would read past the caller's vertices. */
+-        if (!converted) return E_OUTOFMEMORY;
++        if (!converted) {
++            d3d8_forget_2d_marks(0);
++            return E_OUTOFMEMORY;
++        }
+         draw_data = converted;
+     }
+ 
+@@ -2205,7 +2294,10 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+     ring_offset = up_ring_upload(&g_up_vertex_ring, draw_data, vb_size);
+     if (converted) free(converted);
+ 
+-    if (ring_offset == (UINT)-1) return E_OUTOFMEMORY;
++    if (ring_offset == (UINT)-1) {
++        d3d8_forget_2d_marks(0);
++        return E_OUTOFMEMORY;
++    }
+ 
+     /* Bind ring buffer at the right offset */
+     rhi_set_vertex_buffer(0, g_up_vertex_ring.buffer, VertexStreamZeroStride, ring_offset);
+@@ -2224,6 +2316,7 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
  
      rhi_set_topology(topology);
      stage0_probe();
@@ -131,7 +207,23 @@ index 16b6249..e4cd3cd 100644
      {
          DWORD fb = feedback_begin();
          rhi_draw(vertex_count, 0);
-@@ -2283,6 +2349,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
+@@ -2263,9 +2356,12 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
+     draw_data = d3d8_vertex_edit(pVertexData, VertexStreamZeroStride, NumVertices,
+                                  PrimitiveType, pIndexData, idx_bytes, index_count);
+     vb_offset = up_ring_upload(&g_up_vertex_ring, draw_data, vb_size);
+-    if (vb_offset == (UINT)-1) return E_OUTOFMEMORY;
+-    ib_offset = up_ring_upload(&g_up_index_ring, pIndexData, ib_size);
+-    if (ib_offset == (UINT)-1) return E_OUTOFMEMORY;
++    ib_offset = vb_offset == (UINT)-1 ? (UINT)-1
++                                      : up_ring_upload(&g_up_index_ring, pIndexData, ib_size);
++    if (vb_offset == (UINT)-1 || ib_offset == (UINT)-1) {
++        d3d8_forget_2d_marks(0);
++        return E_OUTOFMEMORY;
++    }
+ 
+     /* Bind, prepare, draw */
+     rhi_set_vertex_buffer(0, g_up_vertex_ring.buffer, VertexStreamZeroStride, vb_offset);
+@@ -2283,6 +2379,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
  
      rhi_set_topology(topology);
      stage0_probe();
@@ -139,7 +231,7 @@ index 16b6249..e4cd3cd 100644
      {
          DWORD fb = feedback_begin();
          rhi_draw_indexed(index_count, 0, 0);
-@@ -2482,6 +2549,8 @@ static void rebind_stage_srvs(RhiImage *target)
+@@ -2482,6 +2579,8 @@ static void rebind_stage_srvs(RhiImage *target)
          else if (d3d8_base_resource(g_cur_textures[stage]) != target)
              srv = d3d8_base_srv(g_cur_textures[stage]);
          rhi_set_textures(stage, 1, &srv);
@@ -149,10 +241,10 @@ index 16b6249..e4cd3cd 100644
  }
  
 diff --git a/src/d3d/d3d8_internal.h b/src/d3d/d3d8_internal.h
-index ef1a701..2d48f54 100644
+index ef1a701..4746a14 100644
 --- a/src/d3d/d3d8_internal.h
 +++ b/src/d3d/d3d8_internal.h
-@@ -154,6 +154,21 @@ typedef struct D3D8CubeInfo {
+@@ -154,6 +154,22 @@ typedef struct D3D8CubeInfo {
      DWORD     usage;
  } D3D8CubeInfo;
  BOOL d3d8_cube_info(IDirect3DBaseTexture8 *texture, D3D8CubeInfo *info);
@@ -165,6 +257,7 @@ index ef1a701..2d48f54 100644
 +void d3d8_texpack_mark_2d(D3D8TexPack **slot, D3DFORMAT fmt, UINT w, UINT h,
 +                          const BYTE *bits, UINT pitch, DWORD usage);
 +RhiView  *d3d8_texpack_view(D3D8TexPack *pack);
++void d3d8_texpack_device_lost(void);
 +void d3d8_texpack_release(D3D8TexPack *pack);
 +/* d3d8_device.c: the title marked this draw's stage texture as 2D, and a
 + * texpack image is going away (unbound from any stage first). */
@@ -174,7 +267,7 @@ index ef1a701..2d48f54 100644
  BOOL d3d8_texture_level(IDirect3DBaseTexture8 *texture, UINT level,
                          const BYTE **bits, UINT *pitch, UINT *rows);
  /* One face and level of a cube's system-memory copy, the bytes its LockRect
-@@ -208,6 +223,7 @@ typedef struct D3D8Texture {
+@@ -208,6 +224,7 @@ typedef struct D3D8Texture {
      BOOL                    dirty;
      UINT                    palette;    /* Palette index (texture stage) this P8 texture bakes */
      BOOL                    screen_copy; /* the frame was copied into it (d3d8_screencopy.c) */
@@ -242,10 +335,10 @@ index c2439ec..ed08e89 100644
      const D3D8Texture *tex = (const D3D8Texture *)texture;
 diff --git a/src/d3d/d3d8_texpack.c b/src/d3d/d3d8_texpack.c
 new file mode 100644
-index 0000000..3d22c3b
+index 0000000..f033d33
 --- /dev/null
 +++ b/src/d3d/d3d8_texpack.c
-@@ -0,0 +1,1232 @@
+@@ -0,0 +1,1248 @@
 +/*
 + * Texture packs: sharper 2D art for a title drawn at many times its size.
 + *
@@ -332,7 +425,8 @@ index 0000000..3d22c3b
 +    RhiImage *image;
 +    RhiView  *view;          /* TP_GPU */
 +    uint64_t  used_ms;       /* last drawn (GPU) or made (pixels) */
-+    int       dump;          /* 0 not yet, 1 queued, 2 written */
++    int       dump;          /* 0 not yet, 1 being written, 2 written */
++    uint64_t  dump_after_ms; /* a failed write is tried again from then */
 +} TpEntry;
 +
 +static TpEntry  *g_tab;
@@ -341,19 +435,21 @@ index 0000000..3d22c3b
 +static SDL_Mutex     *g_lock;
 +static SDL_Condition *g_wake;
 +static SDL_Thread    *g_thread;
-+static int            g_quit;
 +
 +static int  g_inited;
 +static int  g_pack_on, g_dump_on, g_smooth_on;
 +static char g_pack_dir[1024], g_dump_dir[1024];
 +static uint32_t g_pack_files;
 +static size_t g_cache_budget, g_gpu_budget, g_upload_budget;
++static size_t g_item_max;        /* one image's mip chain: fits every budget */
 +static uint64_t g_upload_window_ms;
 +static size_t   g_upload_window_bytes;
 +
-+/* Work for the thread: decode a pack PNG, enlarge guest texels, or write a
-+ * dump. Guest texels are decoded to RGBA on the draw thread first. */
-+enum { JOB_LOAD = 1, JOB_SMOOTH, JOB_DUMP };
++/* Work for the thread: decode a pack PNG or enlarge guest texels. Guest
++ * texels are decoded to RGBA on the draw thread first. Dumps are written on
++ * the draw thread itself, so a process that ends in ExitProcess (closing the
++ * window, the title quitting) cannot lose one that was asked for. */
++enum { JOB_LOAD = 1, JOB_SMOOTH };
 +typedef struct TpJob {
 +    int       kind;
 +    uint64_t  key;
@@ -508,10 +604,10 @@ index 0000000..3d22c3b
 +    int y;
 +
 +    if (!png_size(path, &pw, &ph) || !pw || !ph || pw > TP_MAX_EDGE || ph > TP_MAX_EDGE ||
-+        chain_bytes(pw, ph, NULL) > g_cache_budget) {
-+        fprintf(stderr, "[TEXPACK] %s: not a PNG, or larger than %u texels a side or the "
-+                "%u MB cache (RECOMP_TEXTURE_CACHE_MB)\n", path, TP_MAX_EDGE,
-+                (unsigned)(g_cache_budget >> 20));
++        chain_bytes(pw, ph, NULL) > g_item_max) {
++        fprintf(stderr, "[TEXPACK] %s: not a PNG, or larger than %u texels a side or %u MB "
++                "with its mips (the smallest of RECOMP_TEXTURE_CACHE_MB, _GPU_MB, _UPLOAD_MB)\n",
++                path, TP_MAX_EDGE, (unsigned)(g_item_max >> 20));
 +        return NULL;
 +    }
 +    s = SDL_LoadPNG(path);
@@ -668,50 +764,14 @@ index 0000000..3d22c3b
 +        size_t bytes = 0;
 +
 +        SDL_LockMutex(g_lock);
-+        while (!g_jobs && !g_quit)
++        while (!g_jobs)
 +            SDL_WaitCondition(g_wake, g_lock);
 +        j = g_jobs;
-+        if (j) {
-+            g_jobs = j->next;
-+            if (!g_jobs)
-+                g_jobs_tail = NULL;
-+        }
++        g_jobs = j->next;
++        if (!g_jobs)
++            g_jobs_tail = NULL;
 +        SDL_UnlockMutex(g_lock);
-+        if (!j)
-+            return 0;                        /* quitting, nothing left */
 +
-+        if (j->kind == JOB_DUMP) {
-+            int ok = write_png(j->path, j->rgba, j->w, j->h);
-+            if (ok)
-+                fprintf(stderr, "[TEXPACK] dumped %ux%u -> %s\n", j->w, j->h, j->path);
-+            else
-+                fprintf(stderr, "[TEXPACK] could not write %s\n", j->path);
-+            fflush(stderr);
-+            SDL_LockMutex(g_lock);
-+            {
-+                TpEntry *e = tab_find(j->key, 0);
-+                if (e)
-+                    e->dump = ok ? 2 : 0;    /* a failure is tried again */
-+                g_queued_bytes -= j->bytes;
-+            }
-+            SDL_UnlockMutex(g_lock);
-+            free(j->rgba);
-+            free(j);
-+            continue;
-+        }
-+        if (g_quit) {                        /* only dumps are worth finishing */
-+            SDL_LockMutex(g_lock);
-+            {
-+                TpEntry *e = tab_find(j->key, 0);
-+                if (e && e->state == TP_QUEUED)
-+                    e->state = TP_NONE;
-+                g_queued_bytes -= j->bytes;
-+            }
-+            SDL_UnlockMutex(g_lock);
-+            free(j->rgba);
-+            free(j);
-+            continue;
-+        }
 +        if (j->kind == JOB_LOAD) {
 +            px = load_png(j->path, &w, &h);
 +            if (!px)
@@ -767,19 +827,6 @@ index 0000000..3d22c3b
 +    g_jobs_tail = j;
 +    g_queued_bytes += j->bytes;
 +    SDL_SignalCondition(g_wake);
-+}
-+
-+/* At exit: the dumps already asked for are written, the rest dropped. */
-+static void tp_shutdown(void)
-+{
-+    if (!g_thread)
-+        return;
-+    SDL_LockMutex(g_lock);
-+    g_quit = 1;
-+    SDL_SignalCondition(g_wake);
-+    SDL_UnlockMutex(g_lock);
-+    SDL_WaitThread(g_thread, NULL);
-+    g_thread = NULL;
 +}
 +
 +/* ------------------------------------------------------------ setup */
@@ -955,6 +1002,11 @@ index 0000000..3d22c3b
 +    g_cache_budget = env_mb("RECOMP_TEXTURE_CACHE_MB", 256);
 +    g_gpu_budget = env_mb("RECOMP_TEXTURE_GPU_MB", 512);
 +    g_upload_budget = env_mb("RECOMP_TEXTURE_UPLOAD_MB", 64);
++    g_item_max = g_cache_budget;
++    if (g_gpu_budget < g_item_max)
++        g_item_max = g_gpu_budget;
++    if (g_upload_budget < g_item_max)
++        g_item_max = g_upload_budget;
 +
 +    g_lock = SDL_CreateMutex();
 +    g_wake = SDL_CreateCondition();
@@ -979,7 +1031,7 @@ index 0000000..3d22c3b
 +        if (!g_thread)
 +            g_pack_on = g_dump_on = g_smooth_on = 0;
 +        else
-+            atexit(tp_shutdown);
++            SDL_DetachThread(g_thread);      /* idle at exit: nothing to finish */
 +    }
 +    fflush(stderr);
 +}
@@ -1166,6 +1218,7 @@ index 0000000..3d22c3b
 +    uint64_t  key;
 +    int       keyed;
 +    int       marked;        /* drawn as 2D since the last upload */
++    int       dumped;        /* its dump is written (or was already) */
 +    D3DFORMAT fmt;
 +    UINT      w, h;
 +};
@@ -1201,7 +1254,7 @@ index 0000000..3d22c3b
 +    if (!g_pack_on && !g_dump_on && !g_smooth_on)
 +        return;
 +    if (p)
-+        p->keyed = p->marked = 0;            /* new texels: known again when drawn */
++        p->keyed = p->marked = p->dumped = 0;   /* new texels: known again when drawn */
 +    if (!replaceable(fmt) || (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) ||
 +        !bits || w < 4u || h < 4u)
 +        return;
@@ -1232,36 +1285,44 @@ index 0000000..3d22c3b
 +    D3D8TexPack *p = *slot;
 +    TpEntry *e;
 +    uint8_t *rgba = NULL;
-+    int dump = 0, smooth = 0;
++    int dump = 0, smooth = 0, want_dump, want_smooth;
 +    UINT rows = d3d8_display_policy()->rows;
 +    uint32_t scale = rows > 1200u ? 4u : rows > 480u ? 2u : 0u;
 +    size_t in_bytes = (size_t)w * h * 4u;
++    uint64_t now;
 +
 +    tp_init();
-+    if (!p || p->marked || !replaceable(fmt) ||
-+        (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)))
-+        return;                              /* not uploaded through LockRect, or done */
-+    if (!g_dump_on && !g_smooth_on)
++    if (!p || !replaceable(fmt) || (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)))
++        return;                              /* not uploaded through LockRect */
++    want_smooth = g_smooth_on && !p->marked;
++    want_dump = g_dump_on && !p->dumped;
++    if (!want_smooth && !want_dump)
 +        return;
 +    if (!p->keyed) {
 +        p->key = content_key(fmt, w, h, bits, pitch);
 +        p->keyed = 1;
 +    }
++    now = SDL_GetTicks();
 +    SDL_LockMutex(g_lock);
-+    /* Work waiting already holds too much: ask again at a later draw. */
-+    if (g_queued_bytes > g_cache_budget) {
-+        SDL_UnlockMutex(g_lock);
-+        return;
-+    }
-+    p->marked = 1;
 +    e = tab_find(p->key, 1);
 +    if (e) {
-+        dump = g_dump_on && e->dump == 0;
-+        smooth = g_smooth_on && scale && (!e->path || e->pack_failed) &&
-+                 e->state == TP_NONE && w * scale <= TP_MAX_EDGE && h * scale <= TP_MAX_EDGE &&
-+                 chain_bytes(w * scale, h * scale, NULL) <= g_cache_budget;
-+        if (smooth)
-+            e->state = TP_QUEUED;            /* held until the job is pushed below */
++        if (want_dump) {
++            if (e->dump == 2)
++                p->dumped = 1;               /* another instance wrote it */
++            else if (e->dump == 0 && now >= e->dump_after_ms)
++                dump = 1;
++        }
++        /* Work waiting, with this one's texels counted, must fit the cache:
++         * otherwise asked again at a later draw. Only this thread adds work,
++         * so what is checked here is what is pushed below. */
++        if (want_smooth && g_queued_bytes + in_bytes <= g_cache_budget) {
++            p->marked = 1;
++            smooth = scale && (!e->path || e->pack_failed) && e->state == TP_NONE &&
++                     w * scale <= TP_MAX_EDGE && h * scale <= TP_MAX_EDGE &&
++                     chain_bytes(w * scale, h * scale, NULL) <= g_item_max;
++            if (smooth)
++                e->state = TP_QUEUED;        /* held until the job is pushed below */
++        }
 +        if (dump)
 +            e->dump = 1;
 +    }
@@ -1269,30 +1330,30 @@ index 0000000..3d22c3b
 +    if (!dump && !smooth)
 +        return;
 +    rgba = decode_rgba(fmt, w, h, bits, pitch);
-+    SDL_LockMutex(g_lock);
 +    if (dump) {
-+        TpJob *j = rgba ? (TpJob *)calloc(1, sizeof *j) : NULL;
-+        uint8_t *copy = j ? (uint8_t *)malloc(in_bytes) : NULL;
-+        if (copy) {
-+            memcpy(copy, rgba, in_bytes);
-+            j->kind = JOB_DUMP;
-+            j->key = p->key;
-+            j->rgba = copy;
-+            j->w = w;
-+            j->h = h;
-+            j->bytes = in_bytes;
-+            snprintf(j->path, sizeof j->path, "%s%ux%u_%02X_%016llX.png", g_dump_dir, w, h,
-+                     (unsigned)fmt, (unsigned long long)p->key);
-+            job_push(j);
-+        } else {
-+            free(j);
-+            e = tab_find(p->key, 0);
-+            if (e)
-+                e->dump = 0;                 /* tried again at the next upload's draw */
++        char path[1100];
++        int ok;
++        snprintf(path, sizeof path, "%s%ux%u_%02X_%016llX.png", g_dump_dir, w, h,
++                 (unsigned)fmt, (unsigned long long)p->key);
++        ok = rgba && write_png(path, rgba, w, h);
++        if (ok)
++            fprintf(stderr, "[TEXPACK] dumped %ux%u -> %s\n", w, h, path);
++        else
++            fprintf(stderr, "[TEXPACK] could not write %s (tried again in 2 s)\n", path);
++        fflush(stderr);
++        SDL_LockMutex(g_lock);
++        e = tab_find(p->key, 0);
++        if (e) {
++            e->dump = ok ? 2 : 0;
++            if (!ok)
++                e->dump_after_ms = now + 2000u;
 +        }
++        SDL_UnlockMutex(g_lock);
++        p->dumped = ok;
 +    }
 +    if (smooth) {
 +        TpJob *j = rgba ? (TpJob *)calloc(1, sizeof *j) : NULL;
++        SDL_LockMutex(g_lock);
 +        if (j) {
 +            j->kind = JOB_SMOOTH;
 +            j->key = p->key;
@@ -1308,9 +1369,10 @@ index 0000000..3d22c3b
 +            e = tab_find(p->key, 0);
 +            if (e && e->state == TP_QUEUED)
 +                e->state = TP_NONE;
++            p->marked = 0;                   /* asked again at a later draw */
 +        }
++        SDL_UnlockMutex(g_lock);
 +    }
-+    SDL_UnlockMutex(g_lock);
 +    free(rgba);
 +}
 +
@@ -1318,6 +1380,8 @@ index 0000000..3d22c3b
 + * until need more bytes fit the GPU budget. Draw thread, under g_lock. */
 +static int gpu_make_room(size_t need, uint64_t now)
 +{
++    if (need > g_gpu_budget)
++        return 0;                            /* never fits: keep what is there */
 +    while (g_gpu_bytes + need > g_gpu_budget) {
 +        TpEntry *old = NULL;
 +        uint32_t i;
@@ -1345,10 +1409,22 @@ index 0000000..3d22c3b
 +{
 +    RhiImageDesc td;
 +    RhiViewDesc vd;
++    RhiSubresourceData init[16];
 +    RhiImage *img;
 +    RhiView *view;
 +    uint32_t l, lw = w, lh = h;
 +    size_t off = 0;
++
++    if (levels > 16u)
++        return NULL;
++    for (l = 0; l < levels; l++) {
++        init[l].data = mips + off;
++        init[l].row_pitch = lw * 4u;
++        init[l].slice_pitch = lw * lh * 4u;
++        off += (size_t)lw * lh * 4u;
++        lw = lw > 1 ? lw / 2 : 1;
++        lh = lh > 1 ? lh / 2 : 1;
++    }
 +
 +    memset(&td, 0, sizeof td);
 +    td.type = RHI_IMAGE_2D;
@@ -1360,15 +1436,9 @@ index 0000000..3d22c3b
 +    td.samples = 1;
 +    td.usage = RHI_USAGE_DEFAULT;
 +    td.bind = RHI_BIND_SAMPLED;
-+    img = rhi_image_create(&td, NULL);
++    img = rhi_image_create(&td, init);    /* NULL unless every level is in */
 +    if (!img)
 +        return NULL;
-+    for (l = 0; l < levels; l++) {
-+        rhi_image_update(img, l, NULL, mips + off, lw * 4u, lw * lh * 4u);
-+        off += (size_t)lw * lh * 4u;
-+        lw = lw > 1 ? lw / 2 : 1;
-+        lh = lh > 1 ? lh / 2 : 1;
-+    }
 +    memset(&vd, 0, sizeof vd);
 +    vd.format = RHI_FORMAT_R8G8B8A8_UNORM;
 +    vd.dim = RHI_VIEW_DIM_2D;
@@ -1427,8 +1497,21 @@ index 0000000..3d22c3b
 +        g_upload_window_ms = now;
 +        g_upload_window_bytes = 0;
 +    }
-+    if ((g_upload_window_bytes && g_upload_window_bytes + e->bytes > g_upload_budget) ||
-+        !gpu_make_room(e->bytes, now)) {
++    if (e->bytes > g_item_max) {             /* can never be uploaded: let it go */
++        free(e->mips);
++        e->mips = NULL;
++        g_cache_bytes -= e->bytes;
++        e->bytes = 0;
++        if (e->made) {
++            e->state = TP_FAILED;
++        } else {
++            e->pack_failed = 1;              /* smooth 2D may stand in */
++            e->state = TP_NONE;
++        }
++        SDL_UnlockMutex(g_lock);
++        return NULL;
++    }
++    if (g_upload_window_bytes + e->bytes > g_upload_budget || !gpu_make_room(e->bytes, now)) {
 +        SDL_UnlockMutex(g_lock);
 +        return NULL;
 +    }
@@ -1474,6 +1557,32 @@ index 0000000..3d22c3b
 +    return view;
 +}
 +
++/* Before the device goes: every image is released (and unbound), to be made
++ * again on the next device when drawn. Draw thread. */
++void d3d8_texpack_device_lost(void)
++{
++    uint32_t i;
++
++    if (!g_lock)
++        return;
++    SDL_LockMutex(g_lock);
++    for (i = 0; i < g_tab_cap; i++) {
++        TpEntry *e = &g_tab[i];
++        if (!e->key || e->state != TP_GPU)
++            continue;
++        d3d8_forget_2d_view(e->view);
++        rhi_view_destroy(e->view);
++        rhi_image_destroy(e->image);
++        e->view = NULL;
++        e->image = NULL;
++        e->bytes = 0;
++        e->state = TP_NONE;
++        e->made = 0;
++    }
++    g_gpu_bytes = 0;
++    SDL_UnlockMutex(g_lock);
++}
++
 +void d3d8_texpack_release(D3D8TexPack *p)
 +{
 +    free(p);                                 /* images belong to the content */
@@ -1498,3 +1607,97 @@ index 84e7b66..84318e4 100644
  /* A title's own test for which of its fixed-function draws are screen-space.
   * The renderer knows two kinds: pre-transformed vertices, and a vertex
   * program that does not use the projection. A title can draw its 2D a third
+diff --git a/src/d3d/rhi_vulkan.c b/src/d3d/rhi_vulkan.c
+index 7919d67..465d7d8 100644
+--- a/src/d3d/rhi_vulkan.c
++++ b/src/d3d/rhi_vulkan.c
+@@ -1671,6 +1671,8 @@ static int create_frames(void)
+ }
+ 
+ static RhiImage *v_image_create(const RhiImageDesc *d, const RhiSubresourceData *initial);
++static int v_image_upload(RhiImage *img, uint32_t sub, const RhiBox *box,
++                          const void *data, uint32_t row_pitch, uint32_t slice_pitch);
+ static RhiView  *v_view_create(RhiImage *img, uint32_t kind, const RhiViewDesc *d);
+ static void      v_image_destroy(RhiImage *img);
+ static void      v_view_destroy(RhiView *v);
+@@ -2334,9 +2336,14 @@ static RhiImage *v_image_create(const RhiImageDesc *d, const RhiSubresourceData
+     if (initial) {
+         uint32_t n = img->desc.mip_levels * (d->type == RHI_IMAGE_3D ? 1 : img->desc.depth), i;
+         for (i = 0; i < n; i++)
+-            if (initial[i].data)
+-                v_image_update(img, i, NULL, initial[i].data, initial[i].row_pitch,
+-                               initial[i].slice_pitch);
++            if (initial[i].data &&
++                !v_image_upload(img, i, NULL, initial[i].data, initial[i].row_pitch,
++                                initial[i].slice_pitch)) {
++                fprintf(stderr, "[RHI] vulkan: image %ux%u: level %u could not be uploaded\n",
++                        d->width, d->height, i);
++                v_image_destroy(img);        /* whole or not at all */
++                return NULL;
++            }
+     }
+     if (trace_on())
+         fprintf(stderr, "[VKTRACE] image %p %ux%ux%u mips %u fmt %u samples %u bind 0x%X%s\n",
+@@ -2386,8 +2393,10 @@ static void to_layout(RhiImage *img, VkImageLayout to)
+     *cur = to;
+ }
+ 
+-static void v_image_update(RhiImage *img, uint32_t sub, const RhiBox *box,
+-                           const void *data, uint32_t row_pitch, uint32_t slice_pitch)
++/* 1 when the texels were copied (or there was nothing to copy), 0 when the
++ * staging memory could not be had. */
++static int v_image_upload(RhiImage *img, uint32_t sub, const RhiBox *box,
++                          const void *data, uint32_t row_pitch, uint32_t slice_pitch)
+ {
+     uint32_t mips = img->desc.mip_levels, mip = sub % mips, layer, w, h, dz;
+     uint32_t x = 0, y = 0, z = 0, bw, bh, bd, row_bytes, rows, r, k;
+@@ -2397,7 +2406,7 @@ static void v_image_update(RhiImage *img, uint32_t sub, const RhiBox *box,
+     uint8_t *p;
+ 
+     if (img->swapchain || !data)
+-        return;
++        return 1;
+     if (trace_on())
+         fprintf(stderr, "[VKTRACE] update %p sub %u box %s pitch %u slice %u\n", (void *)img, sub,
+                 box ? "yes" : "no", row_pitch, slice_pitch);
+@@ -2416,7 +2425,7 @@ static void v_image_update(RhiImage *img, uint32_t sub, const RhiBox *box,
+         if (z + bd > dz) bd = z < dz ? dz - z : 0;
+     }
+     if (!bw || !bh || !bd)
+-        return;
++        return 1;
+     row_bytes = rhi_format_row_pitch(img->desc.format, bw);
+     rows = rhi_format_rows(img->desc.format, bh);
+     if (!row_bytes || !rows) {
+@@ -2424,7 +2433,7 @@ static void v_image_update(RhiImage *img, uint32_t sub, const RhiBox *box,
+         if (!said++)
+             fprintf(stderr, "[RHI] vulkan: no size known for DXGI format %u; upload skipped\n",
+                     (unsigned)img->desc.format);
+-        return;
++        return 1;                            /* as before: the image is still made */
+     }
+     if (!row_pitch)
+         row_pitch = row_bytes;
+@@ -2432,7 +2441,7 @@ static void v_image_update(RhiImage *img, uint32_t sub, const RhiBox *box,
+         slice_pitch = row_pitch * rows;
+     p = ring_alloc((VkDeviceSize)row_bytes * rows * bd, 16, &staging, &off);
+     if (!p)
+-        return;
++        return 0;
+     for (k = 0; k < bd; k++)
+         for (r = 0; r < rows; r++)
+             memcpy(p + ((size_t)k * rows + r) * row_bytes,
+@@ -2457,6 +2466,13 @@ static void v_image_update(RhiImage *img, uint32_t sub, const RhiBox *box,
+     vkCmdCopyBufferToImage(cmd(), staging, img->image, img->layout, 1, &region);
+     to_layout(img, img->steady);
+     full_barrier(cmd());
++    return 1;
++}
++
++static void v_image_update(RhiImage *img, uint32_t sub, const RhiBox *box,
++                           const void *data, uint32_t row_pitch, uint32_t slice_pitch)
++{
++    (void)v_image_upload(img, sub, box, data, row_pitch, slice_pitch);
+ }
+ 
+ static int ensure_readback(VkDeviceSize size)
