@@ -59,6 +59,9 @@ switch ($Cmd) {
     if ($sound) { Remove-Item Env:RECOMP_MUTE -ErrorAction SilentlyContinue } else { $env:RECOMP_MUTE = "1" }
     # Never in front, never the focus; headless also off the desktop and deaf
     # to the real keyboard and pads (a player's pad in another slot included).
+    # Movies skipped, as the scripts' timings expect (the game's default is
+    # to play them); RECOMP_PIRATES_SKIP_INTRO=0 among the extras plays them.
+    $env:RECOMP_PIRATES_SKIP_INTRO = "1"
     $env:RECOMP_WINDOW_BACKGROUND = "1"
     if ($visible) { Remove-Item Env:RECOMP_HEADLESS -ErrorAction SilentlyContinue } else { $env:RECOMP_HEADLESS = "1" }
     $req = Join-Path $sp "shot_$tag.req"; Remove-Item $req -ErrorAction SilentlyContinue

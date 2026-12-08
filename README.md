@@ -75,7 +75,7 @@ controllers, built on your PC from your own disc.
 - **Launcher with auto update.** It builds the game from your disc and checks for a new
   version when it starts. **Update** downloads it and rebuilds the game, keeping your saves
   and settings; installing updates without asking is an option in the About tab.
-- **Quality of life:** the boot legal screen and movies are skipped by default, the compass can be hidden, **F12** saves a PNG screenshot
+- **Quality of life:** the boot legal screen is skipped by default and the movies can be skipped too (F2 menu), the compass can be hidden, **F12** saves a PNG screenshot
   and **F8** shows the frame rate.
 - **Controllers:** Xbox, PlayStation and Switch pads, with vibration strength from Off to
   100%. Keys and buttons can be rebound.
