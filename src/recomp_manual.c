@@ -853,7 +853,7 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
  * names at sea, 128x64 boxes the game draws text into, in the world, and
  * not the full-screen pictures (title, loading screens, room and parchment
  * backdrops), which are 1024x512 DXT1 (0x0C); every UI atlas and font is
- * DXT3/DXT5 or 16-bit. */
+ * DXT3/DXT5 or uncompressed. */
 extern void xbox_D3D8MarkStage2D(unsigned long stage);
 
 /* The vertex edit: the hidden compass first, then the round icons. */
