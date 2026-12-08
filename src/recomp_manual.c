@@ -174,15 +174,7 @@ void sub_000DB7A0(void)
         ? (const char *)((uintptr_t)name_va + g_xbox_mem_offset) : "";
 
     if (skip < 0) {
-        const char *v, *f = recomp_config_lookup(NULL, "skip_intro");
-        /* A hand-written line the F2 menu does not list (true, yes, off...)
-         * is written back as the menu's 1 or 0: the menu would show such a
-         * line as its default, Play all, while it skips every movie. */
-        if (f && *f && _stricmp(f, "1") != 0 && _stricmp(f, "0") != 0 &&
-            _stricmp(f, "intro") != 0)
-            recomp_config_set("skip_intro",
-                              recomp_config_bool(NULL, "skip_intro", 0) ? "1" : "0");
-        v = recomp_config_lookup("RECOMP_PIRATES_SKIP_INTRO", "skip_intro");
+        const char *v = recomp_config_lookup("RECOMP_PIRATES_SKIP_INTRO", "skip_intro");
         /* 2 = every movie, 1 via "intro" = the three only, 0 (the default) none. */
         if (v && _stricmp(v, "intro") == 0)
             skip = 1;
