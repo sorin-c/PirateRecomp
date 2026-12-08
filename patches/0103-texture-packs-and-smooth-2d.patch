@@ -345,7 +345,7 @@ index c2439ec..ed08e89 100644
      const D3D8Texture *tex = (const D3D8Texture *)texture;
 diff --git a/src/d3d/d3d8_texpack.c b/src/d3d/d3d8_texpack.c
 new file mode 100644
-index 0000000..12e7fa8
+index 0000000..bc96bfa
 --- /dev/null
 +++ b/src/d3d/d3d8_texpack.c
 @@ -0,0 +1,1309 @@
@@ -391,8 +391,8 @@ index 0000000..12e7fa8
 + *
 + * One image is made per content (key), shared by every texture holding
 + * those texels. The worker decodes or enlarges and builds the mip chain;
-+ * the draw thread only uploads, at most RECOMP_TEXTURE_UPLOAD_MB (128) in
-+ * any 16 ms. Decoded pixels wait in a cache of RECOMP_TEXTURE_CACHE_MB (256),
++ * the draw thread only uploads, at most RECOMP_TEXTURE_UPLOAD_MB (128) per
++ * 16 ms window. Decoded pixels wait in a cache of RECOMP_TEXTURE_CACHE_MB (256),
 + * images on the GPU are held to RECOMP_TEXTURE_GPU_MB (512): past that the
 + * least recently drawn are released and made again when next drawn. One
 + * image, with its mips, must fit the smallest of the three, and be at most
@@ -1545,7 +1545,7 @@ index 0000000..12e7fa8
 +        SDL_UnlockMutex(g_lock);
 +        return NULL;
 +    }
-+    /* Uploads are spread: at most the upload budget in any 16 ms. */
++    /* Uploads are spread: at most the upload budget per 16 ms window. */
 +    if (now - g_upload_window_ms >= 16u) {
 +        g_upload_window_ms = now;
 +        g_upload_window_bytes = 0;

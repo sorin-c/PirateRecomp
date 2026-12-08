@@ -329,7 +329,7 @@ To make a pack:
    transparent texels the colour of their opaque neighbours so edges keep
    their colour. Touch up the ones that need it by hand. A PNG may be up to
    8192 pixels a side, and with its mipmaps must fit the smallest of
-   `RECOMP_TEXTURE_UPLOAD_MB` (128 MB in any 16 ms), `RECOMP_TEXTURE_CACHE_MB`
+   `RECOMP_TEXTURE_UPLOAD_MB` (128 MB per 16 ms upload window), `RECOMP_TEXTURE_CACHE_MB`
    (256) and `RECOMP_TEXTURE_GPU_MB` (512): 4096x4096 (85 MB) fits the
    defaults. A larger one is refused and named in the log.
 3. Set `texture_dump = 0` again. The log says `[TEXPACK] N replacement
