@@ -849,8 +849,11 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
 /* Sharp 2D (toolkit patch 0103, d3d8_texpack.c): the UI's quads (FVF 0x142,
  * textured: menus, HUD, fonts, icons) tell the renderer their texture is 2D
  * art, which it may dump for a texture pack and, until a pack replaces it,
- * draw from a sharper enlargement. Not the town names at sea, 128x64 boxes
- * the game draws text into, in the world. */
+ * draw from a sharper enlargement. Only UI elements and fonts: not the town
+ * names at sea, 128x64 boxes the game draws text into, in the world, and
+ * not the full-screen pictures (title, loading screens, room and parchment
+ * backdrops), which are 1024x512 DXT1 (0x0C); every UI atlas and font is
+ * DXT3/DXT5 or 16-bit. */
 extern void xbox_D3D8MarkStage2D(unsigned long stage);
 
 /* The vertex edit: the hidden compass first, then the round icons. */
@@ -859,7 +862,8 @@ static int pirates_vertex_edit(uint32_t handle, unsigned w, unsigned h, unsigned
                                unsigned count, const float *world, const float *view,
                                const float *proj)
 {
-    if (handle == 0x142u && w && h && !(w == 128u && h == 64u && fmt == 0x06u))
+    if (handle == 0x142u && w && h && !(w == 128u && h == 64u && fmt == 0x06u) &&
+        !(w >= 512u && fmt == 0x0Cu))
         xbox_D3D8MarkStage2D(0);
     if (pirates_hide_compass(handle, w, h, fmt, vertices, edited, stride, count,
                              world, view, proj))
