@@ -20,28 +20,39 @@ index f378e59..554ee9d 100644
      IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_WIN32_FUNCTIONS)
  
 diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
-index 16b6249..de30e95 100644
+index 16b6249..e1e3b5b 100644
 --- a/src/d3d/d3d8_device.c
 +++ b/src/d3d/d3d8_device.c
-@@ -1186,6 +1186,8 @@ static ULONG __stdcall dev_AddRef(IDirect3DDevice8 *self)
+@@ -1186,6 +1186,9 @@ static ULONG __stdcall dev_AddRef(IDirect3DDevice8 *self)
      return InterlockedIncrement(&g_device_state.ref_count);
  }
  
 +static void d3d8_forget_2d_marks(int bound);
++static RhiView *g_2d_bound[4];
 +
  static ULONG __stdcall dev_Release(IDirect3DDevice8 *self)
  {
      (void)self;
-@@ -1216,6 +1218,8 @@ static ULONG __stdcall dev_Release(IDirect3DDevice8 *self)
+@@ -1216,6 +1219,18 @@ static ULONG __stdcall dev_Release(IDirect3DDevice8 *self)
          rhi_view_destroy(s->rhi_scene_srv); s->rhi_scene_srv = NULL;
          rhi_view_destroy(s->rhi_default_rtv); s->rhi_default_rtv = NULL;
          rhi_image_destroy(s->rhi_scene_image); s->rhi_scene_image = NULL;
-+        d3d8_texpack_device_lost();
++        {
++            /* The stages lose their texpack views without reading the
++             * textures bound there, which the title may have freed. */
++            DWORD st;
++            for (st = 0; st < 4; st++)
++                if (g_2d_bound[st]) {
++                    RhiView *none = NULL;
++                    rhi_set_textures(st, 1, &none);
++                }
++        }
 +        d3d8_forget_2d_marks(1);
++        d3d8_texpack_device_lost();
          rhi_device_destroy();
          g_device_initialized = FALSE;
      }
-@@ -1514,6 +1518,77 @@ static HRESULT __stdcall dev_GetTextureStageState(IDirect3DDevice8 *self, DWORD
+@@ -1514,6 +1529,76 @@ static HRESULT __stdcall dev_GetTextureStageState(IDirect3DDevice8 *self, DWORD
   * placeholder gave it before the device knew the stage was empty. The
   * fixed-function path does not sample it at all: a stage with no texture
   * that reads D3DTA_TEXTURE is disabled there (d3d8_shaders.c). */
@@ -54,7 +65,6 @@ index 16b6249..de30e95 100644
 + * texture the world shares with the UI keeps its own texels in the world.
 + * g_2d_bound is the texpack view on a stage, or NULL for the usual one. */
 +static int      g_2d_mark[4];
-+static RhiView *g_2d_bound[4];
 +
 +void d3d8_mark_stage_2d(DWORD stage)
 +{
@@ -119,7 +129,7 @@ index 16b6249..de30e95 100644
  static RhiView *empty_stage_view(void)
  {
      static RhiView *view;
-@@ -1549,7 +1624,10 @@ static HRESULT __stdcall dev_SetTexture(IDirect3DDevice8 *self, DWORD Stage, IDi
+@@ -1549,7 +1634,10 @@ static HRESULT __stdcall dev_SetTexture(IDirect3DDevice8 *self, DWORD Stage, IDi
      (void)self;
      g_d3d_settexture_count++;
      if (Stage >= 4) return E_INVALIDARG;
@@ -130,7 +140,7 @@ index 16b6249..de30e95 100644
  
      /* Bind SRV to pixel shader */
      if (pTexture) {
-@@ -1558,7 +1636,9 @@ static HRESULT __stdcall dev_SetTexture(IDirect3DDevice8 *self, DWORD Stage, IDi
+@@ -1558,7 +1646,9 @@ static HRESULT __stdcall dev_SetTexture(IDirect3DDevice8 *self, DWORD Stage, IDi
           * so SetPalette can re-bake them later. */
          if (d3d8_format_is_palettized(d3d8_base_format(pTexture)))
              d3d8_base_set_palette(pTexture, Stage);
@@ -141,7 +151,7 @@ index 16b6249..de30e95 100644
              rhi_set_textures(Stage, 1, &srv);
          /* Mark texture stage as active */
          if (g_device_state.tss[Stage][D3DTSS_COLOROP] == D3DTOP_DISABLE)
-@@ -1960,6 +2040,8 @@ static HRESULT __stdcall dev_DrawPrimitive(IDirect3DDevice8 *self, D3DPRIMITIVET
+@@ -1960,6 +2050,8 @@ static HRESULT __stdcall dev_DrawPrimitive(IDirect3DDevice8 *self, D3DPRIMITIVET
  
      rhi_set_topology(topology);
      stage0_probe();
@@ -150,7 +160,7 @@ index 16b6249..de30e95 100644
      {
          DWORD fb = feedback_begin();
          rhi_draw(vertex_count, StartVertex);
-@@ -1984,6 +2066,8 @@ static HRESULT __stdcall dev_DrawIndexedPrimitive(IDirect3DDevice8 *self, D3DPRI
+@@ -1984,6 +2076,8 @@ static HRESULT __stdcall dev_DrawIndexedPrimitive(IDirect3DDevice8 *self, D3DPRI
  
      rhi_set_topology(topology);
      stage0_probe();
@@ -159,7 +169,7 @@ index 16b6249..de30e95 100644
      {
          DWORD fb = feedback_begin();
          rhi_draw_indexed(index_count, StartIndex, (int32_t)g_cur_ib_base_vertex);
-@@ -2124,6 +2208,7 @@ const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
+@@ -2124,6 +2218,7 @@ const void *d3d8_vertex_edit(const void *vertices, UINT stride, UINT count,
      if (g_vertex_edit_ahead && (vertices == g_vertex_edit_ahead_in ||
                                  vertices == g_vertex_edit_ahead_out))
          return g_vertex_edit_ahead_out;      /* decided already, once a draw */
@@ -167,7 +177,7 @@ index 16b6249..de30e95 100644
      if (!g_vertex_edit || !vertices || !stride || edge_target_scale() == 0.0f ||
          !up_vertices_are_quads(type, count, indices, index_size, index_count))
          return vertices;
-@@ -2165,6 +2250,7 @@ const void *d3d8_vertex_edit_ahead(const void *vertices, UINT stride, UINT count
+@@ -2165,6 +2260,7 @@ const void *d3d8_vertex_edit_ahead(const void *vertices, UINT stride, UINT count
  void d3d8_vertex_edit_ahead_done(void)
  {
      g_vertex_edit_ahead = 0;
@@ -175,7 +185,7 @@ index 16b6249..de30e95 100644
  }
  
  static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIVETYPE PrimitiveType, UINT PrimitiveCount, const void *pVertexData, UINT VertexStreamZeroStride)
-@@ -2195,7 +2281,10 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+@@ -2195,7 +2291,10 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
                                           &vertex_count);
          /* Without the converted copy, vertex_count is the triangle-list count
           * and would read past the caller's vertices. */
@@ -187,7 +197,7 @@ index 16b6249..de30e95 100644
          draw_data = converted;
      }
  
-@@ -2205,7 +2294,10 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+@@ -2205,7 +2304,10 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
      ring_offset = up_ring_upload(&g_up_vertex_ring, draw_data, vb_size);
      if (converted) free(converted);
  
@@ -199,7 +209,7 @@ index 16b6249..de30e95 100644
  
      /* Bind ring buffer at the right offset */
      rhi_set_vertex_buffer(0, g_up_vertex_ring.buffer, VertexStreamZeroStride, ring_offset);
-@@ -2224,6 +2316,7 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
+@@ -2224,6 +2326,7 @@ static HRESULT __stdcall dev_DrawPrimitiveUP(IDirect3DDevice8 *self, D3DPRIMITIV
  
      rhi_set_topology(topology);
      stage0_probe();
@@ -207,7 +217,7 @@ index 16b6249..de30e95 100644
      {
          DWORD fb = feedback_begin();
          rhi_draw(vertex_count, 0);
-@@ -2263,9 +2356,12 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
+@@ -2263,9 +2366,12 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
      draw_data = d3d8_vertex_edit(pVertexData, VertexStreamZeroStride, NumVertices,
                                   PrimitiveType, pIndexData, idx_bytes, index_count);
      vb_offset = up_ring_upload(&g_up_vertex_ring, draw_data, vb_size);
@@ -223,7 +233,7 @@ index 16b6249..de30e95 100644
  
      /* Bind, prepare, draw */
      rhi_set_vertex_buffer(0, g_up_vertex_ring.buffer, VertexStreamZeroStride, vb_offset);
-@@ -2283,6 +2379,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
+@@ -2283,6 +2389,7 @@ static HRESULT __stdcall dev_DrawIndexedPrimitiveUP(IDirect3DDevice8 *self, D3DP
  
      rhi_set_topology(topology);
      stage0_probe();
@@ -231,7 +241,7 @@ index 16b6249..de30e95 100644
      {
          DWORD fb = feedback_begin();
          rhi_draw_indexed(index_count, 0, 0);
-@@ -2482,6 +2579,8 @@ static void rebind_stage_srvs(RhiImage *target)
+@@ -2482,6 +2589,8 @@ static void rebind_stage_srvs(RhiImage *target)
          else if (d3d8_base_resource(g_cur_textures[stage]) != target)
              srv = d3d8_base_srv(g_cur_textures[stage]);
          rhi_set_textures(stage, 1, &srv);
@@ -335,10 +345,10 @@ index c2439ec..ed08e89 100644
      const D3D8Texture *tex = (const D3D8Texture *)texture;
 diff --git a/src/d3d/d3d8_texpack.c b/src/d3d/d3d8_texpack.c
 new file mode 100644
-index 0000000..f033d33
+index 0000000..49c3747
 --- /dev/null
 +++ b/src/d3d/d3d8_texpack.c
-@@ -0,0 +1,1248 @@
+@@ -0,0 +1,1281 @@
 +/*
 + * Texture packs: sharper 2D art for a title drawn at many times its size.
 + *
@@ -435,6 +445,8 @@ index 0000000..f033d33
 +static SDL_Mutex     *g_lock;
 +static SDL_Condition *g_wake;
 +static SDL_Thread    *g_thread;
++static SDL_Mutex     *g_dump_lock;   /* held while a dump is written */
++static int            g_dump_stopped;/* the process is going: no new dumps */
 +
 +static int  g_inited;
 +static int  g_pack_on, g_dump_on, g_smooth_on;
@@ -569,8 +581,11 @@ index 0000000..f033d33
 +    snprintf(tmp, sizeof tmp, "%s.part", path);
 +    remove(tmp);
 +    if (SDL_SavePNG(s, tmp)) {
-+        remove(path);
-+        ok = rename(tmp, path) == 0;
++#if defined(_WIN32)
++        ok = MoveFileExA(tmp, path, MOVEFILE_REPLACE_EXISTING) != 0;
++#else
++        ok = rename(tmp, path) == 0;         /* replaces in one step */
++#endif
 +    }
 +    if (!ok)
 +        remove(tmp);
@@ -578,17 +593,16 @@ index 0000000..f033d33
 +    return ok;
 +}
 +
-+/* A PNG's size from its header, without decoding it. */
-+static int png_size(const char *path, uint32_t *w, uint32_t *h)
++/* A PNG's size from its header, without decoding it; the stream is left at
++ * its start, for the decoder to read the same file. */
++static int png_size(SDL_IOStream *io, uint32_t *w, uint32_t *h)
 +{
 +    unsigned char b[24];
-+    FILE *f = fopen(path, "rb");
 +    size_t n;
 +
-+    if (!f)
++    n = SDL_ReadIO(io, b, sizeof b);
++    if (SDL_SeekIO(io, 0, SDL_IO_SEEK_SET) != 0)
 +        return 0;
-+    n = fread(b, 1, sizeof b, f);
-+    fclose(f);
 +    if (n < 24 || memcmp(b, "\x89PNG\r\n\x1a\n", 8) != 0 || memcmp(b + 12, "IHDR", 4) != 0)
 +        return 0;
 +    *w = (uint32_t)b[16] << 24 | (uint32_t)b[17] << 16 | (uint32_t)b[18] << 8 | b[19];
@@ -603,16 +617,25 @@ index 0000000..f033d33
 +    uint32_t pw, ph;
 +    int y;
 +
-+    if (!png_size(path, &pw, &ph) || !pw || !ph || pw > TP_MAX_EDGE || ph > TP_MAX_EDGE ||
++    SDL_IOStream *io = SDL_IOFromFile(path, "rb");
++
++    if (!io)
++        return NULL;
++    if (!png_size(io, &pw, &ph) || !pw || !ph || pw > TP_MAX_EDGE || ph > TP_MAX_EDGE ||
 +        chain_bytes(pw, ph, NULL) > g_item_max) {
++        SDL_CloseIO(io);
 +        fprintf(stderr, "[TEXPACK] %s: not a PNG, or larger than %u texels a side or %u MB "
 +                "with its mips (the smallest of RECOMP_TEXTURE_CACHE_MB, _GPU_MB, _UPLOAD_MB)\n",
 +                path, TP_MAX_EDGE, (unsigned)(g_item_max >> 20));
 +        return NULL;
 +    }
-+    s = SDL_LoadPNG(path);
++    s = SDL_LoadPNG_IO(io, true);           /* the file whose header was read */
 +    if (!s)
 +        return NULL;
++    if ((uint32_t)s->w != pw || (uint32_t)s->h != ph) {
++        SDL_DestroySurface(s);
++        return NULL;
++    }
 +    c = SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA32);
 +    SDL_DestroySurface(s);
 +    if (!c)
@@ -1001,7 +1024,7 @@ index 0000000..f033d33
 +    g_smooth_on = recomp_config_bool("RECOMP_UI_UPSCALE", "ui_upscale", 1);
 +    g_cache_budget = env_mb("RECOMP_TEXTURE_CACHE_MB", 256);
 +    g_gpu_budget = env_mb("RECOMP_TEXTURE_GPU_MB", 512);
-+    g_upload_budget = env_mb("RECOMP_TEXTURE_UPLOAD_MB", 64);
++    g_upload_budget = env_mb("RECOMP_TEXTURE_UPLOAD_MB", 128);
 +    g_item_max = g_cache_budget;
 +    if (g_gpu_budget < g_item_max)
 +        g_item_max = g_gpu_budget;
@@ -1010,7 +1033,8 @@ index 0000000..f033d33
 +
 +    g_lock = SDL_CreateMutex();
 +    g_wake = SDL_CreateCondition();
-+    if (!g_lock || !g_wake) {
++    g_dump_lock = SDL_CreateMutex();
++    if (!g_lock || !g_wake || !g_dump_lock) {
 +        g_pack_on = g_dump_on = g_smooth_on = 0;
 +        return;
 +    }
@@ -1291,10 +1315,17 @@ index 0000000..f033d33
 +    size_t in_bytes = (size_t)w * h * 4u;
 +    uint64_t now;
 +
++    /* The largest enlargement that fits the size limits, or none. */
++    while (scale > 1u && (w * scale > TP_MAX_EDGE || h * scale > TP_MAX_EDGE ||
++                          chain_bytes(w * scale, h * scale, NULL) > g_item_max))
++        scale /= 2u;
++    if (scale < 2u)
++        scale = 0;
++
 +    tp_init();
 +    if (!p || !replaceable(fmt) || (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)))
 +        return;                              /* not uploaded through LockRect */
-+    want_smooth = g_smooth_on && !p->marked;
++    want_smooth = g_smooth_on && scale && !p->marked;
 +    want_dump = g_dump_on && !p->dumped;
 +    if (!want_smooth && !want_dump)
 +        return;
@@ -1317,9 +1348,7 @@ index 0000000..f033d33
 +         * so what is checked here is what is pushed below. */
 +        if (want_smooth && g_queued_bytes + in_bytes <= g_cache_budget) {
 +            p->marked = 1;
-+            smooth = scale && (!e->path || e->pack_failed) && e->state == TP_NONE &&
-+                     w * scale <= TP_MAX_EDGE && h * scale <= TP_MAX_EDGE &&
-+                     chain_bytes(w * scale, h * scale, NULL) <= g_item_max;
++            smooth = (!e->path || e->pack_failed) && e->state == TP_NONE;
 +            if (smooth)
 +                e->state = TP_QUEUED;        /* held until the job is pushed below */
 +        }
@@ -1335,7 +1364,10 @@ index 0000000..f033d33
 +        int ok;
 +        snprintf(path, sizeof path, "%s%ux%u_%02X_%016llX.png", g_dump_dir, w, h,
 +                 (unsigned)fmt, (unsigned long long)p->key);
-+        ok = rgba && write_png(path, rgba, w, h);
++        /* Under the dump lock: a quit from another thread waits for it. */
++        SDL_LockMutex(g_dump_lock);
++        ok = !g_dump_stopped && rgba && write_png(path, rgba, w, h);
++        SDL_UnlockMutex(g_dump_lock);
 +        if (ok)
 +            fprintf(stderr, "[TEXPACK] dumped %ux%u -> %s\n", w, h, path);
 +        else
@@ -1557,8 +1589,9 @@ index 0000000..f033d33
 +    return view;
 +}
 +
-+/* Before the device goes: every image is released (and unbound), to be made
-+ * again on the next device when drawn. Draw thread. */
++/* Before the device goes, after it has cleared the stages holding these
++ * views: every image is released, made again on the next device when
++ * drawn. Draw thread. */
 +void d3d8_texpack_device_lost(void)
 +{
 +    uint32_t i;
@@ -1570,8 +1603,7 @@ index 0000000..f033d33
 +        TpEntry *e = &g_tab[i];
 +        if (!e->key || e->state != TP_GPU)
 +            continue;
-+        d3d8_forget_2d_view(e->view);
-+        rhi_view_destroy(e->view);
++        rhi_view_destroy(e->view);           /* the device unbound the stages */
 +        rhi_image_destroy(e->image);
 +        e->view = NULL;
 +        e->image = NULL;
@@ -1583,15 +1615,26 @@ index 0000000..f033d33
 +    SDL_UnlockMutex(g_lock);
 +}
 +
++/* The process is about to end (ExitProcess, from any thread): a dump being
++ * written is finished first, and no other is started. */
++void xbox_D3D8TexturePackQuiesce(void)
++{
++    if (!g_dump_lock)
++        return;
++    SDL_LockMutex(g_dump_lock);
++    g_dump_stopped = 1;
++    SDL_UnlockMutex(g_dump_lock);
++}
++
 +void d3d8_texpack_release(D3D8TexPack *p)
 +{
 +    free(p);                                 /* images belong to the content */
 +}
 diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
-index 84e7b66..84318e4 100644
+index 84e7b66..23762fb 100644
 --- a/src/d3d/d3d8_xbox.h
 +++ b/src/d3d/d3d8_xbox.h
-@@ -1399,6 +1399,15 @@ typedef int (*XboxD3D8VertexEdit)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex
+@@ -1399,6 +1399,18 @@ typedef int (*XboxD3D8VertexEdit)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex
                                    const float *projection);
  void xbox_D3D8SetVertexEdit(XboxD3D8VertexEdit edit);
  
@@ -1603,6 +1646,9 @@ index 84e7b66..84318e4 100644
 + * the GPU's (RECOMP_UI_UPSCALE / ui_upscale, on by default). Replacement by
 + * a pack needs no mark: it goes by the texels. */
 +void xbox_D3D8MarkStage2D(DWORD stage);
++/* The process is about to end from this thread or another: lets a texture
++ * dump being written finish, and starts no other. */
++void xbox_D3D8TexturePackQuiesce(void);
 +
  /* A title's own test for which of its fixed-function draws are screen-space.
   * The renderer knows two kinds: pre-transformed vertices, and a vertex
@@ -1701,3 +1747,55 @@ index 7919d67..465d7d8 100644
  }
  
  static int ensure_readback(VkDeviceSize size)
+diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
+index 73bef89..31418e6 100644
+--- a/src/hle/hle_d3d8.c
++++ b/src/hle/hle_d3d8.c
+@@ -321,6 +321,7 @@ static int shadow_requested(void)
+ 
+ /* kernel_bridge.c: the flushes a title's own exit does, then ExitProcess. */
+ extern void xbox_HostExit(const char *why);
++extern void xbox_D3D8TexturePackQuiesce(void);
+ 
+ static int  g_shadow_fullscreen;
+ 
+@@ -585,6 +586,7 @@ static LRESULT CALLBACK shadow_wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp
+          * such event on the console either. */
+         fprintf(stderr, "[HLE-D3D8] window closed by the user\n");
+         fflush(stderr);
++        xbox_D3D8TexturePackQuiesce();
+         xbox_HostExit("window closed");
+         return 0;
+     case SHADOW_WM_FULLSCREEN:           /* the settings menu, from another thread */
+@@ -975,6 +977,7 @@ static void shadow_host_close(void *user)
+     (void)user;
+     fprintf(stderr, "[HLE-D3D8] window closed by the user\n");
+     fflush(stderr);
++    xbox_D3D8TexturePackQuiesce();
+     xbox_HostExit("window closed");
+ }
+ 
+diff --git a/src/hle/hle_settings_menu.c b/src/hle/hle_settings_menu.c
+index 25ee08d..3d2bbdd 100644
+--- a/src/hle/hle_settings_menu.c
++++ b/src/hle/hle_settings_menu.c
+@@ -51,6 +51,7 @@
+ #endif
+ 
+ extern void xbox_HostExit(const char *why);
++extern void xbox_D3D8TexturePackQuiesce(void);
+ 
+ /* One lock over the whole menu: pad input arrives on the input thread, the
+  * keyboard and the pointer's actions on the presenting thread, and both
+@@ -540,8 +541,10 @@ static int take_quit(void)
+ /* After a public entry has released the lock, with what take_quit said. */
+ static void quit_if(int q)
+ {
+-    if (q)
++    if (q) {
++        xbox_D3D8TexturePackQuiesce();
+         xbox_HostExit("Quit game, from the settings menu");
++    }
+ }
+ 
+ /* Up and down: through the settings, then onto the footer's buttons. */

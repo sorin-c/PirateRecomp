@@ -327,7 +327,9 @@ To make a pack:
    models over the folder (Faithful, Real-ESRGAN x4plus, kept the lettering
    clean in our tests; `remacri` is texup's Detailed model), after giving
    transparent texels the colour of their opaque neighbours so edges keep
-   their colour. Touch up the ones that need it by hand.
+   their colour. Touch up the ones that need it by hand. A PNG may be up to
+   4096x4096 with the default budgets (`RECOMP_TEXTURE_UPLOAD_MB` and the
+   others; a larger one is refused and named in the log).
 3. Set `texture_dump = 0` again. The log says `[TEXPACK] N replacement
    texture(s)` at start and names each one as it is drawn.
 

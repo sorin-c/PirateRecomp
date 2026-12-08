@@ -1315,7 +1315,8 @@ Each one, with the reason it exists:
   name holds it (`RECOMP_TEXTURE_PACK` / `texture_pack`, default the folder
   `textures` beside the settings file) is decoded on a worker thread when
   the texture is uploaded; a marked texture without one is enlarged there
-  with Catmull-Rom in premultiplied alpha (4x above 1200 output lines, 2x
+  with Catmull-Rom in premultiplied alpha (4x above 1200 output lines, or 2x
+  where 4x would not fit the budgets; 2x
   above 480; `RECOMP_UI_UPSCALE` / `ui_upscale`, on) and dumped once as
   `<w>x<h>_<fmt>_<key>.png` (`RECOMP_TEXTURE_DUMP` / `texture_dump`; written
   on the draw thread, so an exit through `ExitProcess` loses none). The
@@ -1325,7 +1326,7 @@ Each one, with the reason it exists:
   `tex_scale`). Budgets: decoded pixels `RECOMP_TEXTURE_CACHE_MB` (256, also
   the most queued work may hold), images on the GPU `RECOMP_TEXTURE_GPU_MB`
   (512, least recently drawn released first, never one drawn in the last
-  second), uploads `RECOMP_TEXTURE_UPLOAD_MB` (64) in any 16 ms. A PNG over
+  second), uploads `RECOMP_TEXTURE_UPLOAD_MB` (128, so a 4096x4096 PNG fits) in any 16 ms. A PNG over
   8192 a side, or whose mip chain is larger than the smallest budget, is
   refused from its header; one that cannot be read lets smooth 2D stand in.
   Images are released before the device is (`d3d8_texpack_device_lost`).
