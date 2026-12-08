@@ -146,7 +146,9 @@ int recomp_config_set(const char *key, const char *value);
 int recomp_config_bool(const char *env_name, const char *key, int fallback);
 int recomp_config_int(const char *env_name, const char *key, int fallback);
 extern void sub_000DB7A0_gen(void);
-extern int64_t host_time_ns(void);   /* the host clock: the movie log */
+/* The toolkit's monotonic clock (QueryPerformanceCounter on Windows): scene
+ * timing must not jump when the wall clock is set back or forward. */
+extern int64_t host_time_ns(void);
 #if !defined(_MSC_VER)
 #  include <strings.h>
 #  define _stricmp strcasecmp
@@ -172,7 +174,15 @@ void sub_000DB7A0(void)
         ? (const char *)((uintptr_t)name_va + g_xbox_mem_offset) : "";
 
     if (skip < 0) {
-        const char *v = recomp_config_lookup("RECOMP_PIRATES_SKIP_INTRO", "skip_intro");
+        const char *v, *f = recomp_config_lookup(NULL, "skip_intro");
+        /* A hand-written line the F2 menu does not list (true, yes, off...)
+         * is written back as the menu's 1 or 0: the menu would show such a
+         * line as its default, Play all, while it skips every movie. */
+        if (f && *f && _stricmp(f, "1") != 0 && _stricmp(f, "0") != 0 &&
+            _stricmp(f, "intro") != 0)
+            recomp_config_set("skip_intro",
+                              recomp_config_bool(NULL, "skip_intro", 0) ? "1" : "0");
+        v = recomp_config_lookup("RECOMP_PIRATES_SKIP_INTRO", "skip_intro");
         /* 2 = every movie, 1 via "intro" = the three only, 0 (the default) none. */
         if (v && _stricmp(v, "intro") == 0)
             skip = 1;
@@ -190,14 +200,18 @@ void sub_000DB7A0(void)
         return;
     }
     {   /* How long it ran, so a log shows a movie skipped with a button
-         * (seconds into it) apart from one watched to its end. The name is
-         * copied first: the caller's buffer may be reused while it plays. */
+         * (seconds into it) apart from one watched to its end. The player
+         * returns al = 0 when A or START stopped it, or it did not open;
+         * 1 when it ended, or the screen that started it stopped it (the
+         * title's attract movies). The name is copied first: the caller's
+         * buffer may be reused while it plays. */
         char shown[64];
-        int64_t t0 = (int64_t)(host_time_ns() / 1000000);
+        int64_t t0 = host_time_ns();
         snprintf(shown, sizeof shown, "%s", name);
         sub_000DB7A0_gen();
-        fprintf(stderr, "[PIRATES] movie %s: %.1f s\n", shown,
-                (double)((int64_t)(host_time_ns() / 1000000) - t0) / 1000.0);
+        fprintf(stderr, "[PIRATES] movie %s: %.1f s%s\n", shown,
+                (double)(host_time_ns() - t0) / 1e9,
+                (g_eax & 0xFFu) ? "" : " (skipped with a button, or not opened)");
         fflush(stderr);
     }
 }
@@ -293,10 +307,6 @@ static volatile int g_pirates_front = -1;   /* -1 not said yet */
 #define PIRATES_WORLD_RECENT_MS 150u
 static volatile uint32_t g_pirates_world_ms;   /* host ms of the last world frame wait */
 static volatile int      g_pirates_world_seen;
-
-/* The toolkit's monotonic clock (QueryPerformanceCounter on Windows): scene
- * timing must not jump when the wall clock is set back or forward. */
-extern int64_t host_time_ns(void);
 
 static uint32_t pirates_host_ms(void)
 {
