@@ -7,6 +7,15 @@ import numpy as np
 from PIL import Image, ImageFilter
 from texup.engine import load_upscaler
 
+def box3(x):
+    """Sum over each texel's 3x3 neighbourhood; outside the image counts as
+    nothing (no wrap, so one edge of an atlas never colours the other)."""
+    pad = [(1, 1), (1, 1)] + [(0, 0)] * (x.ndim - 2)
+    p = np.pad(x, pad)
+    h, w = x.shape[:2]
+    return sum(p[dy:dy + h, dx:dx + w] for dy in range(3) for dx in range(3))
+
+
 def bleed(rgba):
     a = rgba[..., 3]
     if a.min() > 0:
@@ -21,10 +30,10 @@ def bleed(rgba):
     w = mask.copy()
     # grow colour outwards a step at a time (box blur of colour*mask / mask)
     for _ in range(64):
-        if (w > 0).all():
+        if known.all():
             break
-        acc = sum(np.roll(np.roll(acc, dy, 0), dx, 1) for dy in (-1, 0, 1) for dx in (-1, 0, 1))
-        w = sum(np.roll(np.roll(w, dy, 0), dx, 1) for dy in (-1, 0, 1) for dx in (-1, 0, 1))
+        acc = box3(acc)
+        w = box3(w)
         fill = (~known) & (w > 0)
         out[fill] = acc[fill] / w[fill][:, None]
         known = known | fill

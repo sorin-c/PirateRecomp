@@ -1303,20 +1303,29 @@ Each one, with the reason it exists:
   widescreen, so the title can hide the compass at either shape; the title
   checks `d3d8_display_wide_now` itself for the round icons.
 - **0103-texture-packs-and-smooth-2d** (`src/d3d/d3d8_texpack.c`,
-  `src/d3d/d3d8_resources.c`, `src/d3d/d3d8_internal.h`, `src/d3d/d3d8_xbox.h`,
-  `src/d3d/CMakeLists.txt`). Texture replacement for 2D art. A texture's
-  key is a 64-bit hash of its level-0 bytes, format and size; a PNG whose
+  `src/d3d/d3d8_resources.c`, `src/d3d/d3d8_device.c`,
+  `src/d3d/d3d8_internal.h`, `src/d3d/d3d8_xbox.h`, `src/d3d/CMakeLists.txt`).
+  Sharper 2D art. `xbox_D3D8MarkStage2D(stage)` lets the title say, from
+  inside a draw (its vertex edit), that the draw's texture is 2D; only such
+  a draw samples a sharper image, bound just before it is drawn
+  (`bind_2d_views`), and the next unmarked draw gets the texture's own view
+  back, so a texture the world shares keeps its texels there. A texture's
+  key is a 64-bit hash of its level-0 bytes, format and size. A PNG whose
   name holds it (`RECOMP_TEXTURE_PACK` / `texture_pack`, default the folder
   `textures` beside the settings file) is decoded on a worker thread when
-  the texture is uploaded and sampled in its place (`d3d8_base_srv`) at the
-  PNG's size with a full mip chain, while the texture keeps its own size
-  everywhere else (`d3d8_texture_info`, the linear formats' `tex_scale`).
-  `xbox_D3D8MarkStage2D(stage)` lets the title say a draw's texture is 2D:
-  such textures are dumped once as `<w>x<h>_<fmt>_<key>.png`
-  (`RECOMP_TEXTURE_DUMP` / `texture_dump`) and, without a replacement,
-  enlarged with Catmull-Rom in premultiplied alpha (4x above 1200 output
-  lines, 2x above 480; `RECOMP_UI_UPSCALE` / `ui_upscale`, on). Decoded
-  images are cached up to `RECOMP_TEXTURE_CACHE_MB` (256). Only plain
-  colour formats (16- and 32-bit, DXT1/3/5) are replaced; luminance,
-  alpha-only, P8, render targets and screen copies are not. PNGs are read
-  and written with SDL3, now linked to `xbox_d3d8`.
+  the texture is uploaded; a marked texture without one is enlarged there
+  with Catmull-Rom in premultiplied alpha (4x above 1200 output lines, 2x
+  above 480; `RECOMP_UI_UPSCALE` / `ui_upscale`, on) and dumped once as
+  `<w>x<h>_<fmt>_<key>.png` (`RECOMP_TEXTURE_DUMP` / `texture_dump`). The
+  worker builds the mip chain; the draw thread only uploads. One image per
+  content, shared by every texture with those texels; the texture keeps its
+  own size everywhere else (`d3d8_texture_info`, the linear formats'
+  `tex_scale`). Budgets: decoded pixels `RECOMP_TEXTURE_CACHE_MB` (256, also
+  the most queued work may hold), images on the GPU `RECOMP_TEXTURE_GPU_MB`
+  (512, least recently drawn released first, never one drawn in the last
+  second), uploads `RECOMP_TEXTURE_UPLOAD_MB` (64) in any 16 ms. A PNG over
+  8192 a side or over the cache is refused from its header; one that cannot
+  be read lets smooth 2D stand in. Dumps asked for are written at exit.
+  Only plain colour formats (16- and 32-bit, DXT1/3/5) are replaced;
+  luminance, alpha-only, P8, render targets and screen copies are not.
+  PNGs are read and written with SDL3, now linked to `xbox_d3d8`.
