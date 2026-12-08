@@ -88,22 +88,6 @@ static const struct {
       "# draws it four times larger with gentler ripples. Applies at the\n"
       "# next start.\n"
       "#                                    [RECOMP_PIRATES_WATER_REFLECTION]\n" },
-    { "ui_upscale", "1",
-      "# Sharper 2D: the menus, the HUD and the text, drawn from textures\n"
-      "# made for a 480-line screen, are enlarged with a sharper filter than\n"
-      "# the graphics card's (4x above 1200 lines, 2x above 480) where no\n"
-      "# texture pack replaces them. 0 draws them as before.\n"
-      "#                                                 [RECOMP_UI_UPSCALE]\n" },
-    { "texture_pack", "1",
-      "# A folder of replacement 2D textures, PNGs named by the key in a\n"
-      "# dump's file name (below), drawn at their own size in place of the\n"
-      "# game's: 1 is the folder textures beside this file, 0 none, or a\n"
-      "# folder of your own. Read at start.            [RECOMP_TEXTURE_PACK]\n" },
-    { "texture_dump", "0",
-      "# Write each 2D texture the game draws (menus, HUD, fonts) once as a\n"
-      "# PNG, to make a texture pack from: 1 is the folder texture_dump\n"
-      "# beside this file, 0 off, or a folder of your own.\n"
-      "#                                               [RECOMP_TEXTURE_DUMP]\n" },
     { "sea_60", "0",
       "# The setting before sea_fps: 1 sails at 60 while sea_fps is 30.\n"
       "#                                              [RECOMP_PIRATES_SEA_60]\n" },
