@@ -1302,3 +1302,36 @@ Each one, with the reason it exists:
   (`xbox_D3D8SetVertexEdit`, 0090) is now asked at 4:3 too, not only in
   widescreen, so the title can hide the compass at either shape; the title
   checks `d3d8_display_wide_now` itself for the round icons.
+- **0103-texture-packs-and-smooth-2d** (`src/d3d/d3d8_texpack.c`,
+  `src/d3d/d3d8_resources.c`, `src/d3d/d3d8_device.c`,
+  `src/d3d/d3d8_internal.h`, `src/d3d/d3d8_xbox.h`, `src/d3d/CMakeLists.txt`,
+  `src/d3d/rhi_vulkan.c`).
+  Sharper 2D art. `xbox_D3D8MarkStage2D(stage)` lets the title say, from
+  inside a draw (its vertex edit), that the draw's texture is 2D; only such
+  a draw samples a sharper image, bound just before it is drawn
+  (`bind_2d_views`), and the next unmarked draw gets the texture's own view
+  back, so a texture the world shares keeps its texels there. A texture's
+  key is a 64-bit hash of its level-0 bytes, format and size. A PNG whose
+  name holds it (`RECOMP_TEXTURE_PACK` / `texture_pack`, default the folder
+  `textures` beside the settings file) is decoded on a worker thread when
+  the texture is uploaded; a marked texture without one is enlarged there
+  with Catmull-Rom in premultiplied alpha (4x above 1200 output lines, or 2x
+  where 4x would not fit the budgets; 2x
+  above 480; `RECOMP_UI_UPSCALE` / `ui_upscale`, on) and dumped once as
+  `<w>x<h>_<fmt>_<key>.png` (`RECOMP_TEXTURE_DUMP` / `texture_dump`; written
+  on the draw thread, so an exit through `ExitProcess` loses none). The
+  worker builds the mip chain; the draw thread only uploads. One image per
+  content, shared by every texture with those texels; the texture keeps its
+  own size everywhere else (`d3d8_texture_info`, the linear formats'
+  `tex_scale`). Budgets: decoded pixels `RECOMP_TEXTURE_CACHE_MB` (256, also
+  the most queued work may hold), images on the GPU `RECOMP_TEXTURE_GPU_MB`
+  (512, least recently drawn released first, never one drawn in the last
+  second), uploads `RECOMP_TEXTURE_UPLOAD_MB` (128, so a 4096x4096 PNG fits) per 16 ms upload window. A PNG over
+  8192 a side, or whose mip chain is larger than the smallest budget, is
+  refused from its header; one that cannot be read lets smooth 2D stand in.
+  Images are released before the device is (`d3d8_texpack_device_lost`).
+  Vulkan: an image given initial data is now whole or not made (a staging
+  allocation that fails no longer leaves a level unwritten).
+  Only plain colour formats (16- and 32-bit, DXT1/3/5) are replaced;
+  luminance, alpha-only, P8, render targets and screen copies are not.
+  PNGs are read and written with SDL3, now linked to `xbox_d3d8`.

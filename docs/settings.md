@@ -255,6 +255,9 @@ defaults. Every line names the environment variable that overrides it, so a
 | `fullscreen` | `0` | Fullscreen window. |
 | `anisotropy` | `0` | Anisotropic filtering: `0` off (the game's own filtering), `1`, `2`, `4`, `8` or `16`. |
 | `water_reflection` | `1` | The ship's reflection in the sea: `1` as the console (a faint rippled smear), `clear` (F2: Improved) four times larger with gentler ripples. `mirror`, `2` and `4` from older files read as `clear`. Applies at the next start. |
+| `ui_upscale` | `1` | Sharper 2D: menus, HUD and text are drawn from an enlargement of their textures made with a sharper filter (Catmull-Rom; 4x above 1200 lines, 2x above 480) where no texture pack replaces them. `0` as before. |
+| `texture_pack` | `1` | Replacement 2D textures: `1` the folder `textures` beside `pirates.ini`, `0` none, or a folder. See "Texture packs" below. |
+| `texture_dump` | `0` | Writes each 2D texture the game draws once as a PNG: `1` the folder `texture_dump` beside `pirates.ini`, `0` off, or a folder. |
 | `vrr` | `0` | Variable refresh rate. |
 | `vsync` | `1` | Wait for the monitor's refresh: no tearing, frame rate at most the refresh rate. `0` off. |
 | `hdr` | `0` | HDR output, when Windows has HDR on for the monitor. |
@@ -296,3 +299,41 @@ folder: in your build they are written to `game\UDATA`. The save folder also
 holds the emulated console's identity (`console.ini`), which the game signs
 settings and saves with. Deleting it or pointing `RECOMP_SAVE_DIR` somewhere
 new makes existing saves read as damaged, so keep one save folder per player.
+
+## Texture packs
+
+The menus, HUD, icons and text are drawn from textures made for a 480-line
+screen, so at 1440 or 2160 lines they are enlarged three to four and a half
+times. Two things make them sharper, both keyed on the textures' own texels:
+the game's layout, coordinates and texture sizes never change, and the 3D
+world is never touched.
+
+- **Sharper 2D** (`ui_upscale`, on): each 2D texture with no replacement is
+  enlarged once, on a thread of its own, with a sharper filter than the
+  graphics card's, and drawn instead.
+- **A texture pack** (`texture_pack`): a PNG in the `textures` folder beside
+  `pirates.ini` (or a folder below it) whose name holds a texture's key is
+  drawn in its place, at the PNG's own size. A pack is made at 4x.
+
+To make a pack:
+
+1. Set `texture_dump = 1` and play through the screens you want: every 2D
+   texture drawn is written once to `texture_dump` beside `pirates.ini`, as
+   `<width>x<height>_<format>_<key>.png`. The key is a hash of the texels,
+   so the same name always means the same picture.
+2. Upscale them 4x into `textures`, keeping the file names. Any tool works;
+   `tools/texture_pack/upscale_pack.py <dump> <textures> realesrgan-x4plus`
+   runs [texup](https://github.com/veryCoolTimo/texture-auto-upscaler)'s
+   models over the folder (Faithful, Real-ESRGAN x4plus, kept the lettering
+   clean in our tests; `remacri` is texup's Detailed model), after giving
+   transparent texels the colour of their opaque neighbours so edges keep
+   their colour. Touch up the ones that need it by hand. A PNG may be up to
+   8192 pixels a side, and with its mipmaps must fit the smallest of
+   `RECOMP_TEXTURE_UPLOAD_MB` (128 MB per 16 ms upload window), `RECOMP_TEXTURE_CACHE_MB`
+   (256) and `RECOMP_TEXTURE_GPU_MB` (512): 4096x4096 (85 MB) fits the
+   defaults. A larger one is refused and named in the log.
+3. Set `texture_dump = 0` again. The log says `[TEXPACK] N replacement
+   texture(s)` at start and names each one as it is drawn.
+
+Packs hold the game's art, so they are for your own copy and are not part of
+this repository or its releases.
