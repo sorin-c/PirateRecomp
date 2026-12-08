@@ -1302,3 +1302,21 @@ Each one, with the reason it exists:
   (`xbox_D3D8SetVertexEdit`, 0090) is now asked at 4:3 too, not only in
   widescreen, so the title can hide the compass at either shape; the title
   checks `d3d8_display_wide_now` itself for the round icons.
+- **0103-texture-packs-and-smooth-2d** (`src/d3d/d3d8_texpack.c`,
+  `src/d3d/d3d8_resources.c`, `src/d3d/d3d8_internal.h`, `src/d3d/d3d8_xbox.h`,
+  `src/d3d/CMakeLists.txt`). Texture replacement for 2D art. A texture's
+  key is a 64-bit hash of its level-0 bytes, format and size; a PNG whose
+  name holds it (`RECOMP_TEXTURE_PACK` / `texture_pack`, default the folder
+  `textures` beside the settings file) is decoded on a worker thread when
+  the texture is uploaded and sampled in its place (`d3d8_base_srv`) at the
+  PNG's size with a full mip chain, while the texture keeps its own size
+  everywhere else (`d3d8_texture_info`, the linear formats' `tex_scale`).
+  `xbox_D3D8MarkStage2D(stage)` lets the title say a draw's texture is 2D:
+  such textures are dumped once as `<w>x<h>_<fmt>_<key>.png`
+  (`RECOMP_TEXTURE_DUMP` / `texture_dump`) and, without a replacement,
+  enlarged with Catmull-Rom in premultiplied alpha (4x above 1200 output
+  lines, 2x above 480; `RECOMP_UI_UPSCALE` / `ui_upscale`, on). Decoded
+  images are cached up to `RECOMP_TEXTURE_CACHE_MB` (256). Only plain
+  colour formats (16- and 32-bit, DXT1/3/5) are replaced; luminance,
+  alpha-only, P8, render targets and screen copies are not. PNGs are read
+  and written with SDL3, now linked to `xbox_d3d8`.

@@ -1,0 +1,1161 @@
+diff --git a/src/d3d/CMakeLists.txt b/src/d3d/CMakeLists.txt
+index f378e59..554ee9d 100644
+--- a/src/d3d/CMakeLists.txt
++++ b/src/d3d/CMakeLists.txt
+@@ -27,6 +27,7 @@ set(XBR_D3D8_SOURCES
+     rhi_shader_cache.c
+     d3d8_menu.cpp
+     d3d8_screenshot.c
++    d3d8_texpack.c
+ )
+ 
+ # Dear ImGui (third_party/imgui, MIT): the settings menu's fonts, text and
+@@ -61,6 +62,8 @@ endif()
+ # key's PNG (d3d8_screenshot.c).
+ target_include_directories(xbox_d3d8 PRIVATE ${XBR_IMGUI_DIR}
+     ${CMAKE_CURRENT_LIST_DIR}/../../third_party/stb)
++# SDL3: texture packs read and write PNGs with its loader (d3d8_texpack.c).
++target_link_libraries(xbox_d3d8 PRIVATE SDL3::SDL3)
+ target_compile_definitions(xbox_d3d8 PRIVATE
+     IMGUI_DISABLE_DEMO_WINDOWS IMGUI_DISABLE_WIN32_FUNCTIONS)
+ 
+diff --git a/src/d3d/d3d8_internal.h b/src/d3d/d3d8_internal.h
+index ef1a701..491c812 100644
+--- a/src/d3d/d3d8_internal.h
++++ b/src/d3d/d3d8_internal.h
+@@ -154,6 +154,16 @@ typedef struct D3D8CubeInfo {
+     DWORD     usage;
+ } D3D8CubeInfo;
+ BOOL d3d8_cube_info(IDirect3DBaseTexture8 *texture, D3D8CubeInfo *info);
++/* d3d8_texpack.c: texture packs, 2D dumps and smooth 2D. uploaded runs at
++ * each level-0 upload, view at each bind (the image to sample instead, or
++ * NULL), mark_2d when the title says a draw's texture is 2D. */
++typedef struct D3D8TexPack D3D8TexPack;
++void d3d8_texpack_uploaded(D3D8TexPack **slot, D3DFORMAT fmt, UINT w, UINT h,
++                           const BYTE *bits, UINT pitch, DWORD usage);
++void d3d8_texpack_mark_2d(D3D8TexPack **slot, D3DFORMAT fmt, UINT w, UINT h,
++                          const BYTE *bits, UINT pitch, DWORD usage);
++RhiView  *d3d8_texpack_view(D3D8TexPack *pack);
++void d3d8_texpack_release(D3D8TexPack *pack);
+ BOOL d3d8_texture_level(IDirect3DBaseTexture8 *texture, UINT level,
+                         const BYTE **bits, UINT *pitch, UINT *rows);
+ /* One face and level of a cube's system-memory copy, the bytes its LockRect
+@@ -208,6 +218,7 @@ typedef struct D3D8Texture {
+     BOOL                    dirty;
+     UINT                    palette;    /* Palette index (texture stage) this P8 texture bakes */
+     BOOL                    screen_copy; /* the frame was copied into it (d3d8_screencopy.c) */
++    struct D3D8TexPack     *pack;       /* its replacement or smooth 2D image (d3d8_texpack.c) */
+ } D3D8Texture;
+ 
+ typedef struct D3D8Surface {
+diff --git a/src/d3d/d3d8_resources.c b/src/d3d/d3d8_resources.c
+index c2439ec..933501f 100644
+--- a/src/d3d/d3d8_resources.c
++++ b/src/d3d/d3d8_resources.c
+@@ -1074,6 +1074,7 @@ static ULONG __stdcall tex_Release(IDirect3DTexture8 *self)
+     D3D8Texture *tex = tex_from_iface(self);
+     LONG ref = InterlockedDecrement(&tex->ref_count);
+     if (ref <= 0) {
++        d3d8_texpack_release(tex->pack);
+         rhi_view_destroy(tex->srv);
+         rhi_image_destroy(tex->image);
+         free(tex->sys_mem);
+@@ -1514,6 +1515,12 @@ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *self, UINT Level)
+                           tex_level_height(tex, Level), Level,
+                           tex->sys_mem + tex_level_offset(tex, Level),
+                           tex_level_pitch(tex, Level), tex->palette);
++    /* New texels: a pack's replacement or the smooth 2D image is for the
++     * old ones, so it goes, and the new ones are looked up. Level 0 is
++     * what they are known by. */
++    if (Level == 0)
++        d3d8_texpack_uploaded(&tex->pack, tex->d3d8_format, tex->width, tex->height,
++                              tex->sys_mem, tex_level_pitch(tex, 0), tex->usage);
+     return S_OK;
+ }
+ 
+@@ -1530,6 +1537,18 @@ static const IDirect3DTexture8Vtbl g_tex_vtbl = {
+  * differently, so they are refused rather than misread. Going through
+  * LockRect instead would work, but UnlockRect re-uploads the level to the GPU
+  * even for a read-only lock. */
++/* xbox_D3D8MarkStage2D: the title says the draw it is making samples the
++ * stage's texture as 2D art (menus, HUD, text), for dumping and smooth 2D. */
++void xbox_D3D8MarkStage2D(DWORD stage)
++{
++    D3D8Texture *tex = (D3D8Texture *)d3d8_GetStageTexture(stage);
++
++    if (!tex || tex->iface.lpVtbl != &g_tex_vtbl || !tex->sys_mem || tex->screen_copy)
++        return;
++    d3d8_texpack_mark_2d(&tex->pack, tex->d3d8_format, tex->width, tex->height,
++                         tex->sys_mem, tex_level_pitch(tex, 0), tex->usage);
++}
++
+ BOOL d3d8_texture_info(IDirect3DBaseTexture8 *texture, D3D8TextureInfo *info)
+ {
+     const D3D8Texture *tex = (const D3D8Texture *)texture;
+@@ -1717,6 +1736,16 @@ RhiView *d3d8_base_srv(IDirect3DBaseTexture8 *texture)
+ {
+     if (!texture) return NULL;
+     d3d8_check_overlay();
++    /* A 2D texture with a sharper image of its texels (d3d8_texpack.c): that
++     * is sampled instead, at its own size. Coordinates are unchanged: 0..1,
++     * or texels of the title's size for a linear format (tex_scale uses the
++     * texture's size, not the image's). */
++    if (((D3D8Texture *)texture)->iface.lpVtbl == &g_tex_vtbl) {
++        D3D8Texture *tex = (D3D8Texture *)texture;
++        RhiView *hd = tex->pack && !tex->screen_copy ? d3d8_texpack_view(tex->pack) : NULL;
++        if (hd)
++            return hd;
++    }
+     return *(RhiView **)((BYTE *)texture + offsetof(D3D8Texture, srv));
+ }
+ 
+diff --git a/src/d3d/d3d8_texpack.c b/src/d3d/d3d8_texpack.c
+new file mode 100644
+index 0000000..905b1c3
+--- /dev/null
++++ b/src/d3d/d3d8_texpack.c
+@@ -0,0 +1,1024 @@
++/*
++ * Texture packs: sharper 2D art for a title drawn at many times its size.
++ *
++ * A title made for a 480-line screen draws its menus, HUD and text from
++ * textures sized for 480 lines. At 2160 lines each texel covers four and a
++ * half pixels and the bilinear filter smears it, so the 2D looks soft next
++ * to a 3D world that is rendered at full size. Three things here, all
++ * keyed on the texels themselves, so the title's geometry, coordinates and
++ * texture sizes are never touched:
++ *
++ *  - Replacement (RECOMP_TEXTURE_PACK=<folder>, ini texture_pack; default
++ *    the folder "textures" beside the settings file, "0" or "off" for
++ *    none). A texture's key is a 64-bit hash of its level-0 bytes, its
++ *    format and its size, written as 16 hex digits. A PNG in the folder
++ *    (or a folder below it) whose name holds that key is drawn in its
++ *    place, at the PNG's own size: 4x is what a pack is made at, but any
++ *    size works, since the title samples it in 0..1 (or, for a linear
++ *    format, in texels of the size it made, see tex_scale). The pack is
++ *    listed once; a match is decoded on a thread of its own when the title
++ *    uploads the texture, so a load never waits on a PNG.
++ *
++ *  - Dumping (RECOMP_TEXTURE_DUMP=1 or <folder>, ini texture_dump; default
++ *    off; 1 = the folder "texture_dump" beside the settings file). Each
++ *    texture the title marks as 2D (xbox_D3D8MarkStage2D: its menus, HUD
++ *    and fonts) is written once as a PNG named <w>x<h>_<format>_<key>.png,
++ *    the name a pack reads. 3D textures are never dumped.
++ *
++ *  - Smooth 2D (RECOMP_UI_UPSCALE / ini ui_upscale: 1 on, the default; 0
++ *    off). A 2D texture with no replacement is enlarged on that thread
++ *    with a sharper filter than the GPU's bilinear (Catmull-Rom, in
++ *    premultiplied alpha so edges do not darken), 4x at more than 1200
++ *    output lines and 2x above 480, and drawn instead, until a pack has one.
++ *
++ * Only formats the host samples as plain colour are replaced (32-, 16-bit
++ * and DXT colour); luminance, alpha-only and palette textures, render
++ * targets and the frame are left alone.
++ */
++#ifndef _CRT_SECURE_NO_WARNINGS
++#define _CRT_SECURE_NO_WARNINGS   /* fopen, strcpy: MSVC's C4996 */
++#endif
++#include "d3d8_internal.h"
++#include "d3d8_display.h"
++#include "d3d8_swizzle.h"
++#include "recomp_config.h"
++#include <SDL3/SDL.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <ctype.h>
++#if defined(_WIN32)
++#include <windows.h>
++#else
++#include <dirent.h>
++#include <sys/stat.h>
++#endif
++
++/* ------------------------------------------------------------ the table */
++
++/* One texture content, by key: where its PNG is, and what has been made of
++ * it. Entries are never removed; their pixels are dropped when the cache is
++ * over budget. */
++enum { TP_NONE = 0, TP_QUEUED, TP_READY, TP_FAILED };
++typedef struct {
++    uint64_t key;
++    char    *path;          /* in the pack, or NULL */
++    int      state;         /* TP_*: of rgba */
++    int      made;          /* rgba is the smooth enlargement, not the pack's */
++    uint8_t *rgba;          /* RGBA8, w x h, level 0 only */
++    uint32_t w, h;
++    uint64_t used;          /* g_tick at its last use, for the budget */
++    int      dumped;
++} TpEntry;
++
++static TpEntry  *g_tab;
++static uint32_t  g_tab_cap, g_tab_count;
++static uint64_t  g_tick;
++static size_t    g_cache_bytes;
++static SDL_Mutex     *g_lock;
++static SDL_Condition *g_wake;
++static SDL_Thread    *g_thread;
++
++static int  g_inited;
++static int  g_pack_on, g_dump_on, g_smooth_on;
++static char g_pack_dir[1024], g_dump_dir[1024];
++static uint32_t g_pack_files;
++static size_t g_cache_budget;
++
++/* Work for the thread: decode a pack PNG, enlarge guest texels, or write a
++ * dump. Guest texels are decoded to RGBA on the draw thread first. */
++enum { JOB_LOAD = 1, JOB_SMOOTH, JOB_DUMP };
++typedef struct TpJob {
++    int       kind;
++    uint64_t  key;
++    uint8_t  *rgba;
++    uint32_t  w, h, scale;
++    char      path[1100];
++    struct TpJob *next;
++} TpJob;
++static TpJob *g_jobs, *g_jobs_tail;
++
++static uint64_t mix64(uint64_t h)
++{
++    h ^= h >> 33; h *= 0xFF51AFD7ED558CCDull;
++    h ^= h >> 33; h *= 0xC4CEB9FE1A85EC53ull;
++    h ^= h >> 33;
++    return h;
++}
++
++/* The entry for key, made if missing (make) or NULL. Under g_lock. */
++static TpEntry *tab_find(uint64_t key, int make)
++{
++    uint32_t i;
++
++    if (!g_tab_cap) {
++        if (!make)
++            return NULL;
++        g_tab_cap = 1024;
++        g_tab = (TpEntry *)calloc(g_tab_cap, sizeof *g_tab);
++        if (!g_tab) { g_tab_cap = 0; return NULL; }
++    }
++    if (key == 0)
++        key = 1;                             /* 0 marks an empty slot */
++    for (i = (uint32_t)mix64(key) & (g_tab_cap - 1); g_tab[i].key;
++         i = (i + 1) & (g_tab_cap - 1))
++        if (g_tab[i].key == key)
++            return &g_tab[i];
++    if (!make)
++        return NULL;
++    if ((g_tab_count + 1) * 4 > g_tab_cap * 3) {     /* grow at 3/4 */
++        TpEntry *old = g_tab;
++        uint32_t oc = g_tab_cap, k;
++        g_tab = (TpEntry *)calloc((size_t)oc * 2, sizeof *g_tab);
++        if (!g_tab) { g_tab = old; return NULL; }
++        g_tab_cap = oc * 2;
++        for (k = 0; k < oc; k++) {
++            if (!old[k].key) continue;
++            for (i = (uint32_t)mix64(old[k].key) & (g_tab_cap - 1); g_tab[i].key;
++                 i = (i + 1) & (g_tab_cap - 1))
++                ;
++            g_tab[i] = old[k];
++        }
++        free(old);
++        return tab_find(key, 1);
++    }
++    g_tab[i].key = key;
++    g_tab_count++;
++    return &g_tab[i];
++}
++
++/* Drop decoded pixels, least recently used first, until under budget. A
++ * queued entry is the thread's and stays. Under g_lock. */
++static void cache_trim(void)
++{
++    while (g_cache_bytes > g_cache_budget) {
++        TpEntry *old = NULL;
++        uint32_t i;
++        for (i = 0; i < g_tab_cap; i++)
++            if (g_tab[i].key && g_tab[i].state == TP_READY && g_tab[i].rgba &&
++                (!old || g_tab[i].used < old->used))
++                old = &g_tab[i];
++        if (!old)
++            return;
++        g_cache_bytes -= (size_t)old->w * old->h * 4u;
++        free(old->rgba);
++        old->rgba = NULL;
++        old->state = TP_NONE;
++        old->made = 0;
++    }
++}
++
++/* ------------------------------------------------------------ the thread */
++
++static int write_png(const char *path, const uint8_t *rgba, uint32_t w, uint32_t h)
++{
++    char tmp[1200];
++    SDL_Surface *s = SDL_CreateSurfaceFrom((int)w, (int)h, SDL_PIXELFORMAT_RGBA32,
++                                           (void *)rgba, (int)(w * 4u));
++    int ok = 0;
++
++    if (!s)
++        return 0;
++    snprintf(tmp, sizeof tmp, "%s.part", path);
++    remove(tmp);
++    if (SDL_SavePNG(s, tmp)) {
++        remove(path);
++        ok = rename(tmp, path) == 0;
++    }
++    if (!ok)
++        remove(tmp);
++    SDL_DestroySurface(s);
++    return ok;
++}
++
++static uint8_t *load_png(const char *path, uint32_t *w, uint32_t *h)
++{
++    SDL_Surface *s = SDL_LoadPNG(path), *c;
++    uint8_t *out = NULL;
++    int y;
++
++    if (!s)
++        return NULL;
++    c = SDL_ConvertSurface(s, SDL_PIXELFORMAT_RGBA32);
++    SDL_DestroySurface(s);
++    if (!c)
++        return NULL;
++    out = (uint8_t *)malloc((size_t)c->w * c->h * 4u);
++    if (out)
++        for (y = 0; y < c->h; y++)
++            memcpy(out + (size_t)y * c->w * 4u, (const uint8_t *)c->pixels + (size_t)y * c->pitch,
++                   (size_t)c->w * 4u);
++    *w = (uint32_t)c->w;
++    *h = (uint32_t)c->h;
++    SDL_DestroySurface(c);
++    return out;
++}
++
++/* Catmull-Rom weights for a sample t (0..1) past texel 1 of four. */
++static void cr_weights(float t, float wt[4])
++{
++    float t2 = t * t, t3 = t2 * t;
++    wt[0] = -0.5f * t3 + t2 - 0.5f * t;
++    wt[1] = 1.5f * t3 - 2.5f * t2 + 1.0f;
++    wt[2] = -1.5f * t3 + 2.0f * t2 + 0.5f * t;
++    wt[3] = 0.5f * t3 - 0.5f * t2;
++}
++
++static float clamp01(float v) { return v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v; }
++
++/* rgba (w x h) enlarged k times with Catmull-Rom, separable, in
++ * premultiplied alpha; edges clamp, as an atlas's outer edge would. */
++static uint8_t *smooth_upscale(const uint8_t *rgba, uint32_t w, uint32_t h, uint32_t k)
++{
++    uint32_t ow = w * k, oh = h * k, x, y, c;
++    float *pm = (float *)malloc((size_t)w * h * 4u * sizeof(float));
++    float *mid = (float *)malloc((size_t)ow * h * 4u * sizeof(float));
++    uint8_t *out = (uint8_t *)malloc((size_t)ow * oh * 4u);
++
++    if (!pm || !mid || !out) {
++        free(pm); free(mid); free(out);
++        return NULL;
++    }
++    for (y = 0; y < w * h; y++) {
++        float a = rgba[y * 4u + 3u] / 255.0f;
++        for (c = 0; c < 3u; c++)
++            pm[y * 4u + c] = rgba[y * 4u + c] / 255.0f * a;
++        pm[y * 4u + 3u] = a;
++    }
++    for (x = 0; x < ow; x++) {                    /* across */
++        float sx = ((float)x + 0.5f) / (float)k - 0.5f, wt[4];
++        int x0 = (int)floorf(sx), i;
++        cr_weights(sx - (float)x0, wt);
++        for (y = 0; y < h; y++) {
++            float acc[4] = { 0, 0, 0, 0 };
++            for (i = 0; i < 4; i++) {
++                int xi = x0 - 1 + i;
++                const float *p;
++                xi = xi < 0 ? 0 : xi >= (int)w ? (int)w - 1 : xi;
++                p = pm + ((size_t)y * w + (uint32_t)xi) * 4u;
++                for (c = 0; c < 4u; c++)
++                    acc[c] += wt[i] * p[c];
++            }
++            memcpy(mid + ((size_t)y * ow + x) * 4u, acc, sizeof acc);
++        }
++    }
++    for (y = 0; y < oh; y++) {                    /* down */
++        float sy = ((float)y + 0.5f) / (float)k - 0.5f, wt[4];
++        int y0 = (int)floorf(sy), i;
++        cr_weights(sy - (float)y0, wt);
++        for (x = 0; x < ow; x++) {
++            float acc[4] = { 0, 0, 0, 0 }, a;
++            uint8_t *o = out + ((size_t)y * ow + x) * 4u;
++            for (i = 0; i < 4; i++) {
++                int yi = y0 - 1 + i;
++                const float *p;
++                yi = yi < 0 ? 0 : yi >= (int)h ? (int)h - 1 : yi;
++                p = mid + ((size_t)(uint32_t)yi * ow + x) * 4u;
++                for (c = 0; c < 4u; c++)
++                    acc[c] += wt[i] * p[c];
++            }
++            a = clamp01(acc[3]);
++            for (c = 0; c < 3u; c++)
++                o[c] = (uint8_t)(clamp01(a > 0.0f ? acc[c] / a : 0.0f) * 255.0f + 0.5f);
++            o[3] = (uint8_t)(a * 255.0f + 0.5f);
++        }
++    }
++    free(pm);
++    free(mid);
++    return out;
++}
++
++static int SDLCALL worker(void *arg)
++{
++    (void)arg;
++    for (;;) {
++        TpJob *j;
++        uint8_t *px = NULL;
++        uint32_t w = 0, h = 0;
++
++        SDL_LockMutex(g_lock);
++        while (!g_jobs)
++            SDL_WaitCondition(g_wake, g_lock);
++        j = g_jobs;
++        g_jobs = j->next;
++        if (!g_jobs)
++            g_jobs_tail = NULL;
++        SDL_UnlockMutex(g_lock);
++
++        if (j->kind == JOB_DUMP) {
++            if (write_png(j->path, j->rgba, j->w, j->h))
++                fprintf(stderr, "[TEXPACK] dumped %ux%u -> %s\n", j->w, j->h, j->path);
++            else
++                fprintf(stderr, "[TEXPACK] could not write %s\n", j->path);
++            fflush(stderr);
++            free(j->rgba);
++            free(j);
++            continue;
++        }
++        if (j->kind == JOB_LOAD) {
++            px = load_png(j->path, &w, &h);
++            if (!px)
++                fprintf(stderr, "[TEXPACK] could not read %s: %s\n", j->path, SDL_GetError());
++        } else {
++            px = smooth_upscale(j->rgba, j->w, j->h, j->scale);
++            w = j->w * j->scale;
++            h = j->h * j->scale;
++            free(j->rgba);
++        }
++        SDL_LockMutex(g_lock);
++        {
++            TpEntry *e = tab_find(j->key, 0);
++            if (e && e->state == TP_QUEUED) {
++                e->state = px ? TP_READY : TP_FAILED;
++                e->rgba = px;
++                e->w = w;
++                e->h = h;
++                e->made = j->kind == JOB_SMOOTH;
++                e->used = g_tick;
++                if (px)
++                    g_cache_bytes += (size_t)w * h * 4u;
++                px = NULL;
++                cache_trim();
++            }
++        }
++        SDL_UnlockMutex(g_lock);
++        free(px);
++        free(j);
++    }
++    return 0;
++}
++
++static void job_push(TpJob *j)
++{
++    j->next = NULL;
++    if (g_jobs_tail)
++        g_jobs_tail->next = j;
++    else
++        g_jobs = j;
++    g_jobs_tail = j;
++    SDL_SignalCondition(g_wake);
++}
++
++/* ------------------------------------------------------------ setup */
++
++/* The folder the settings file is in, with a separator, or "". */
++static void settings_dir(char *out, size_t n)
++{
++    const char *p = recomp_config_path();
++    const char *s1, *s2, *slash;
++
++    out[0] = '\0';
++    if (!p || !*p)
++        return;
++    s1 = strrchr(p, '\\');
++    s2 = strrchr(p, '/');
++    slash = s1 > s2 ? s1 : s2;
++    if (!slash)
++        return;
++    snprintf(out, n, "%.*s", (int)(slash - p + 1), p);
++}
++
++static int hexval(int c)
++{
++    return c >= '0' && c <= '9' ? c - '0' :
++           c >= 'a' && c <= 'f' ? c - 'a' + 10 :
++           c >= 'A' && c <= 'F' ? c - 'A' + 10 : -1;
++}
++
++/* The key in a pack file's name: the last run of exactly 16 hex digits. */
++static int name_key(const char *name, uint64_t *key)
++{
++    size_t n = strlen(name), i, run = 0;
++    int found = 0;
++
++    if (n < 4 || (strcmp(name + n - 4, ".png") != 0 && strcmp(name + n - 4, ".PNG") != 0))
++        return 0;
++    n -= 4;
++    for (i = 0; i <= n; i++) {
++        if (i < n && hexval((unsigned char)name[i]) >= 0) {
++            run++;
++            continue;
++        }
++        if (run == 16) {
++            uint64_t k = 0;
++            size_t j;
++            for (j = i - 16; j < i; j++)
++                k = (k << 4) | (uint64_t)hexval((unsigned char)name[j]);
++            *key = k;
++            found = 1;
++        }
++        run = 0;
++    }
++    return found;
++}
++
++static void add_file(const char *dir, const char *name)
++{
++    uint64_t key;
++    TpEntry *e;
++    char path[1100];
++
++    if (!name_key(name, &key))
++        return;
++    snprintf(path, sizeof path, "%s%s", dir, name);
++    e = tab_find(key, 1);
++    if (!e || e->path)
++        return;                              /* the first of two for a key */
++    e->path = (char *)malloc(strlen(path) + 1);
++    if (e->path) {
++        strcpy(e->path, path);
++        g_pack_files++;
++    }
++}
++
++/* Every PNG in dir (ending in a separator) and its folders, depth limited. */
++static void scan_dir(const char *dir, int depth)
++{
++#if defined(_WIN32)
++    char pat[1100];
++    WIN32_FIND_DATAA fd;
++    HANDLE h;
++
++    snprintf(pat, sizeof pat, "%s*", dir);
++    h = FindFirstFileA(pat, &fd);
++    if (h == INVALID_HANDLE_VALUE)
++        return;
++    do {
++        if (fd.cFileName[0] == '.')
++            continue;
++        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
++            if (depth < 4) {
++                char sub[1100];
++                snprintf(sub, sizeof sub, "%s%s\\", dir, fd.cFileName);
++                scan_dir(sub, depth + 1);
++            }
++        } else {
++            add_file(dir, fd.cFileName);
++        }
++    } while (FindNextFileA(h, &fd));
++    FindClose(h);
++#else
++    DIR *d = opendir(dir);
++    struct dirent *de;
++
++    if (!d)
++        return;
++    while ((de = readdir(d)) != NULL) {
++        char sub[1100];
++        struct stat st;
++        if (de->d_name[0] == '.')
++            continue;
++        snprintf(sub, sizeof sub, "%s%s", dir, de->d_name);
++        if (stat(sub, &st) == 0 && S_ISDIR(st.st_mode)) {
++            if (depth < 4) {
++                snprintf(sub, sizeof sub, "%s%s/", dir, de->d_name);
++                scan_dir(sub, depth + 1);
++            }
++        } else {
++            add_file(dir, de->d_name);
++        }
++    }
++    closedir(d);
++#endif
++}
++
++/* A folder setting: "0"/"off"/"" none, "1"/"on" the default name beside
++ * the settings file, anything else a folder. Ends in a separator. */
++static int folder_setting(const char *env, const char *key, const char *fallback_on,
++                          int default_on, char *out, size_t n)
++{
++    const char *v = recomp_config_lookup(env, key);
++    char base[1024];
++    size_t l;
++
++    if (!v)
++        v = default_on ? "1" : "0";
++    if (!*v || strcmp(v, "0") == 0 || SDL_strcasecmp(v, "off") == 0)
++        return 0;
++    if (strcmp(v, "1") == 0 || SDL_strcasecmp(v, "on") == 0) {
++        settings_dir(base, sizeof base);
++        snprintf(out, n, "%s%s", base, fallback_on);
++    } else {
++        snprintf(out, n, "%s", v);
++    }
++    l = strlen(out);
++    if (l && out[l - 1] != '/' && out[l - 1] != '\\' && l + 1 < n) {
++#if defined(_WIN32)
++        out[l] = '\\';
++#else
++        out[l] = '/';
++#endif
++        out[l + 1] = '\0';
++    }
++    return 1;
++}
++
++static void tp_init(void)
++{
++    const char *mb;
++
++    if (g_inited)
++        return;
++    g_inited = 1;
++    g_pack_on = folder_setting("RECOMP_TEXTURE_PACK", "texture_pack", "textures", 1,
++                               g_pack_dir, sizeof g_pack_dir);
++    g_dump_on = folder_setting("RECOMP_TEXTURE_DUMP", "texture_dump", "texture_dump", 0,
++                               g_dump_dir, sizeof g_dump_dir);
++    g_smooth_on = recomp_config_bool("RECOMP_UI_UPSCALE", "ui_upscale", 1);
++    mb = getenv("RECOMP_TEXTURE_CACHE_MB");
++    g_cache_budget = (size_t)(mb && atoi(mb) > 0 ? atoi(mb) : 256) << 20;
++
++    g_lock = SDL_CreateMutex();
++    g_wake = SDL_CreateCondition();
++    if (!g_lock || !g_wake) {
++        g_pack_on = g_dump_on = g_smooth_on = 0;
++        return;
++    }
++    if (g_pack_on) {
++        scan_dir(g_pack_dir, 0);
++        fprintf(stderr, "[TEXPACK] %u replacement texture(s) in %s\n", g_pack_files, g_pack_dir);
++        if (!g_pack_files)
++            g_pack_on = 0;
++    }
++    if (g_dump_on) {
++        recomp_make_dirs(g_dump_dir);
++        fprintf(stderr, "[TEXPACK] dumping 2D textures to %s\n", g_dump_dir);
++    }
++    if (g_smooth_on)
++        fprintf(stderr, "[TEXPACK] smooth 2D on (ui_upscale = 0 turns it off)\n");
++    if (g_pack_on || g_dump_on || g_smooth_on) {
++        g_thread = SDL_CreateThread(worker, "texpack", NULL);
++        if (!g_thread)
++            g_pack_on = g_dump_on = g_smooth_on = 0;
++    }
++    fflush(stderr);
++}
++
++/* ------------------------------------------------------------ texels */
++
++/* Formats drawn from as plain colour, which an RGBA image can stand in for. */
++static int replaceable(D3DFORMAT fmt)
++{
++    switch ((unsigned)fmt) {
++    case 0x02: case 0x03: case 0x04: case 0x05: case 0x06: case 0x07:
++    case 0x0C: case 0x0E: case 0x0F:
++    case 0x10: case 0x11: case 0x12: case 0x1C: case 0x1D: case 0x1E:
++        return 1;
++    default:
++        return 0;
++    }
++}
++
++static int opaque_format(D3DFORMAT fmt)
++{
++    switch ((unsigned)fmt) {
++    case 0x03: case 0x05: case 0x07: case 0x11: case 0x1C: case 0x1E:
++        return 1;
++    default:
++        return 0;
++    }
++}
++
++static uint32_t level0_bytes(D3DFORMAT fmt, UINT w, UINT h, UINT pitch)
++{
++    return pitch * (d3d8_format_is_compressed(fmt) ? (h + 3u) / 4u : h);
++}
++
++static uint64_t content_key(D3DFORMAT fmt, UINT w, UINT h, const BYTE *bits, UINT pitch)
++{
++    uint64_t hsh = 0xCBF29CE484222325ull ^ ((uint64_t)fmt << 48) ^ ((uint64_t)w << 24) ^ h, wd;
++    uint32_t n = level0_bytes(fmt, w, h, pitch), i;
++
++    for (i = 0; i + 8 <= n; i += 8) {
++        memcpy(&wd, bits + i, 8);
++        hsh = (hsh ^ wd) * 0x100000001B3ull;
++        hsh ^= hsh >> 29;
++    }
++    for (; i < n; i++)
++        hsh = (hsh ^ bits[i]) * 0x100000001B3ull;
++    return mix64(hsh);
++}
++
++static void rgb565(uint32_t v, uint8_t *o)
++{
++    o[0] = (uint8_t)(((v >> 11) & 31) * 255 / 31);
++    o[1] = (uint8_t)(((v >> 5) & 63) * 255 / 63);
++    o[2] = (uint8_t)((v & 31) * 255 / 31);
++}
++
++static void dxt_colour_block(const BYTE *b, uint8_t out[16][4], int dxt1)
++{
++    uint32_t c0 = b[0] | b[1] << 8, c1 = b[2] | b[3] << 8, bits = b[4] | b[5] << 8 |
++                  b[6] << 16 | (uint32_t)b[7] << 24, i, k;
++    uint8_t pal[4][4];
++
++    rgb565(c0, pal[0]); pal[0][3] = 255;
++    rgb565(c1, pal[1]); pal[1][3] = 255;
++    if (!dxt1 || c0 > c1) {
++        for (k = 0; k < 3; k++) {
++            pal[2][k] = (uint8_t)((2 * pal[0][k] + pal[1][k]) / 3);
++            pal[3][k] = (uint8_t)((pal[0][k] + 2 * pal[1][k]) / 3);
++        }
++        pal[2][3] = pal[3][3] = 255;
++    } else {
++        for (k = 0; k < 3; k++) {
++            pal[2][k] = (uint8_t)((pal[0][k] + pal[1][k]) / 2);
++            pal[3][k] = 0;
++        }
++        pal[2][3] = 255;
++        pal[3][3] = 0;
++    }
++    for (i = 0; i < 16; i++)
++        memcpy(out[i], pal[(bits >> (2 * i)) & 3], 4);
++}
++
++/* Level 0 as RGBA8, or NULL for a format not decoded here. */
++static uint8_t *decode_rgba(D3DFORMAT fmt, UINT w, UINT h, const BYTE *bits, UINT pitch)
++{
++    uint8_t *out = (uint8_t *)malloc((size_t)w * h * 4u);
++    BYTE *lin = NULL;
++    const BYTE *src = bits;
++    UINT bpp, x, y;
++    unsigned f = (unsigned)fmt;
++
++    if (!out)
++        return NULL;
++    if (f == 0x0C || f == 0x0E || f == 0x0F) {
++        UINT bw = (w + 3u) / 4u, bh = (h + 3u) / 4u, bx, by, i;
++        UINT bsize = f == 0x0C ? 8u : 16u;
++        for (by = 0; by < bh; by++)
++            for (bx = 0; bx < bw; bx++) {
++                const BYTE *b = bits + (size_t)by * pitch + (size_t)bx * bsize;
++                uint8_t px[16][4];
++                dxt_colour_block(b + (bsize - 8u), px, f == 0x0C);
++                if (f == 0x0E) {
++                    for (i = 0; i < 16; i++)
++                        px[i][3] = (uint8_t)(((b[i / 2] >> ((i & 1) * 4)) & 15) * 17);
++                } else if (f == 0x0F) {
++                    uint8_t a[8];
++                    uint64_t ab = 0;
++                    a[0] = b[0]; a[1] = b[1];
++                    for (i = 0; i < 6; i++)
++                        ab |= (uint64_t)b[2 + i] << (8 * i);
++                    if (a[0] > a[1])
++                        for (i = 1; i < 7; i++)
++                            a[i + 1] = (uint8_t)(((7 - i) * a[0] + i * a[1]) / 7);
++                    else {
++                        for (i = 1; i < 5; i++)
++                            a[i + 1] = (uint8_t)(((5 - i) * a[0] + i * a[1]) / 5);
++                        a[6] = 0; a[7] = 255;
++                    }
++                    for (i = 0; i < 16; i++)
++                        px[i][3] = a[(ab >> (3 * i)) & 7];
++                }
++                for (i = 0; i < 16; i++) {
++                    UINT xx = bx * 4u + (i & 3u), yy = by * 4u + i / 4u;
++                    if (xx < w && yy < h)
++                        memcpy(out + ((size_t)yy * w + xx) * 4u, px[i], 4);
++                }
++            }
++        return out;
++    }
++    bpp = (f == 0x06 || f == 0x07 || f == 0x12 || f == 0x1E) ? 4u : 2u;
++    if (d3d8_format_is_swizzled(f)) {
++        lin = (BYTE *)malloc((size_t)w * h * bpp);
++        if (!lin) { free(out); return NULL; }
++        xbox_unswizzle_rect(lin, bits, w, h, bpp);
++        src = lin;
++        pitch = w * bpp;
++    }
++    for (y = 0; y < h; y++)
++        for (x = 0; x < w; x++) {
++            const BYTE *p = src + (size_t)y * pitch + (size_t)x * bpp;
++            uint8_t *o = out + ((size_t)y * w + x) * 4u;
++            uint32_t v = bpp == 4u ? (uint32_t)(p[0] | p[1] << 8 | p[2] << 16 | (uint32_t)p[3] << 24)
++                                   : (uint32_t)(p[0] | p[1] << 8);
++            switch (f) {
++            case 0x06: case 0x12: case 0x07: case 0x1E:
++                o[0] = (uint8_t)(v >> 16); o[1] = (uint8_t)(v >> 8); o[2] = (uint8_t)v;
++                o[3] = (f == 0x06 || f == 0x12) ? (uint8_t)(v >> 24) : 255;
++                break;
++            case 0x04: case 0x1D:
++                o[0] = (uint8_t)(((v >> 8) & 15) * 17); o[1] = (uint8_t)(((v >> 4) & 15) * 17);
++                o[2] = (uint8_t)((v & 15) * 17); o[3] = (uint8_t)(((v >> 12) & 15) * 17);
++                break;
++            case 0x05: case 0x11:
++                rgb565(v, o); o[3] = 255;
++                break;
++            default:                         /* 1-5-5-5, with or without alpha */
++                o[0] = (uint8_t)(((v >> 10) & 31) * 255 / 31);
++                o[1] = (uint8_t)(((v >> 5) & 31) * 255 / 31);
++                o[2] = (uint8_t)((v & 31) * 255 / 31);
++                o[3] = (f == 0x02 || f == 0x10) ? ((v & 0x8000u) ? 255 : 0) : 255;
++                break;
++            }
++        }
++    free(lin);
++    return out;
++}
++
++/* ------------------------------------------------------------ per texture */
++
++struct D3D8TexPack {
++    uint64_t key;
++    int      keyed;
++    int      want;          /* an image is coming: the pack's, or the smooth one */
++    int      marked;        /* drawn as 2D since the last upload */
++    D3DFORMAT fmt;
++    UINT     w, h;
++    RhiImage *image;
++    RhiView  *srv;
++};
++
++static void drop_image(D3D8TexPack *p)
++{
++    if (p->srv) rhi_view_destroy(p->srv);
++    if (p->image) rhi_image_destroy(p->image);
++    p->srv = NULL;
++    p->image = NULL;
++}
++
++/* Ask the thread for the pack's PNG for key, unless it is in hand. */
++static int request_pack(uint64_t key)
++{
++    TpEntry *e;
++    int asked = 0;
++
++    SDL_LockMutex(g_lock);
++    e = tab_find(key, 0);
++    if (e && e->path) {
++        asked = 1;
++        if (e->state == TP_READY && e->made) {        /* the smooth one: the pack wins */
++            g_cache_bytes -= (size_t)e->w * e->h * 4u;
++            free(e->rgba);
++            e->rgba = NULL;
++            e->state = TP_NONE;
++            e->made = 0;
++        }
++        if (e->state == TP_NONE) {
++            TpJob *j = (TpJob *)calloc(1, sizeof *j);
++            if (j) {
++                j->kind = JOB_LOAD;
++                j->key = key;
++                snprintf(j->path, sizeof j->path, "%s", e->path);
++                e->state = TP_QUEUED;
++                job_push(j);
++            }
++        }
++    }
++    SDL_UnlockMutex(g_lock);
++    return asked;
++}
++
++void d3d8_texpack_uploaded(D3D8TexPack **slot, D3DFORMAT fmt, UINT w, UINT h,
++                           const BYTE *bits, UINT pitch, DWORD usage)
++{
++    D3D8TexPack *p = *slot;
++
++    tp_init();
++    if (!g_pack_on && !g_dump_on && !g_smooth_on)
++        return;
++    if (p) {
++        drop_image(p);
++        p->keyed = p->want = p->marked = 0;
++    }
++    if (!replaceable(fmt) || (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) ||
++        !bits || w < 4u || h < 4u)
++        return;
++    if (!p) {
++        p = (D3D8TexPack *)calloc(1, sizeof *p);
++        if (!p)
++            return;
++        *slot = p;
++    }
++    p->fmt = fmt;
++    p->w = w;
++    p->h = h;
++    /* Keyed now only when a pack is there to match (a cheap pass over bytes
++     * just copied); otherwise when it is first drawn as 2D. */
++    if (g_pack_on) {
++        p->key = content_key(fmt, w, h, bits, pitch);
++        p->keyed = 1;
++        p->want = request_pack(p->key);
++    }
++}
++
++void d3d8_texpack_mark_2d(D3D8TexPack **slot, D3DFORMAT fmt, UINT w, UINT h,
++                          const BYTE *bits, UINT pitch, DWORD usage)
++{
++    D3D8TexPack *p;
++    TpEntry *e;
++    uint8_t *rgba = NULL;
++    int dump = 0, smooth = 0;
++    UINT rows = d3d8_display_policy()->rows;
++    uint32_t scale = rows > 1200u ? 4u : rows > 480u ? 2u : 0u;
++
++    tp_init();
++    if (!g_dump_on && !g_smooth_on)
++        return;
++    if (!*slot)                          /* never uploaded through LockRect */
++        return;
++    p = *slot;
++    if (p->marked || !replaceable(fmt) || (usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)))
++        return;
++    p->marked = 1;
++    if (!p->keyed) {
++        p->key = content_key(fmt, w, h, bits, pitch);
++        p->keyed = 1;
++    }
++    SDL_LockMutex(g_lock);
++    e = tab_find(p->key, 1);
++    if (e) {
++        dump = g_dump_on && !e->dumped;
++        if (dump)
++            e->dumped = 1;
++        smooth = g_smooth_on && scale && !e->path && e->state == TP_NONE &&
++                 (w * scale <= 4096u && h * scale <= 4096u);
++        if (smooth)
++            e->state = TP_QUEUED;
++        if (!e->path && g_smooth_on && scale && e->state != TP_FAILED)
++            p->want = 1;
++    }
++    SDL_UnlockMutex(g_lock);
++    if (!dump && !smooth)
++        return;
++    rgba = decode_rgba(fmt, w, h, bits, pitch);
++    SDL_LockMutex(g_lock);
++    if (dump && rgba) {
++        TpJob *j = (TpJob *)calloc(1, sizeof *j);
++        uint8_t *copy = (uint8_t *)malloc((size_t)w * h * 4u);
++        if (j && copy) {
++            memcpy(copy, rgba, (size_t)w * h * 4u);
++            j->kind = JOB_DUMP;
++            j->rgba = copy;
++            j->w = w;
++            j->h = h;
++            snprintf(j->path, sizeof j->path, "%s%ux%u_%02X_%016llX.png", g_dump_dir, w, h,
++                     (unsigned)fmt, (unsigned long long)p->key);
++            job_push(j);
++        } else {
++            free(j);
++            free(copy);
++        }
++    }
++    if (smooth) {
++        TpJob *j = rgba ? (TpJob *)calloc(1, sizeof *j) : NULL;
++        if (j) {
++            j->kind = JOB_SMOOTH;
++            j->key = p->key;
++            j->rgba = rgba;
++            j->w = w;
++            j->h = h;
++            j->scale = scale;
++            rgba = NULL;
++            job_push(j);
++        } else {
++            e = tab_find(p->key, 0);
++            if (e)
++                e->state = TP_FAILED;
++        }
++    }
++    SDL_UnlockMutex(g_lock);
++    free(rgba);
++}
++
++/* Levels of an RGBA8 image, each a 2x2 average of the one above (in
++ * premultiplied alpha), down to 1x1. */
++static RhiImage *make_image(const uint8_t *rgba, uint32_t w, uint32_t h, int opaque)
++{
++    RhiImageDesc td;
++    RhiImage *img;
++    uint8_t *cur, *next;
++    uint32_t levels = 1, lw = w, lh = h, l;
++
++    while (lw > 1 || lh > 1) {
++        lw = lw > 1 ? lw / 2 : 1;
++        lh = lh > 1 ? lh / 2 : 1;
++        levels++;
++    }
++    memset(&td, 0, sizeof td);
++    td.type = RHI_IMAGE_2D;
++    td.width = w;
++    td.height = h;
++    td.depth = 1;
++    td.mip_levels = levels;
++    td.format = RHI_FORMAT_R8G8B8A8_UNORM;
++    td.samples = 1;
++    td.usage = RHI_USAGE_DEFAULT;
++    td.bind = RHI_BIND_SAMPLED;
++    img = rhi_image_create(&td, NULL);
++    if (!img)
++        return NULL;
++    cur = (uint8_t *)malloc((size_t)w * h * 4u);
++    if (!cur) {
++        rhi_image_destroy(img);
++        return NULL;
++    }
++    memcpy(cur, rgba, (size_t)w * h * 4u);
++    if (opaque)
++        for (l = 0; l < w * h; l++)
++            cur[l * 4u + 3u] = 255;
++    lw = w;
++    lh = h;
++    for (l = 0; l < levels; l++) {
++        uint32_t nw = lw > 1 ? lw / 2 : 1, nh = lh > 1 ? lh / 2 : 1, x, y, c;
++        rhi_image_update(img, l, NULL, cur, lw * 4u, lw * lh * 4u);
++        if (l + 1 == levels)
++            break;
++        next = (uint8_t *)malloc((size_t)nw * nh * 4u);
++        if (!next)
++            break;
++        for (y = 0; y < nh; y++)
++            for (x = 0; x < nw; x++) {
++                uint32_t sx0 = x * 2u, sy0 = y * 2u;
++                uint32_t sx1 = sx0 + 1u < lw ? sx0 + 1u : sx0, sy1 = sy0 + 1u < lh ? sy0 + 1u : sy0;
++                const uint8_t *q[4];
++                uint32_t a = 0, k;
++                q[0] = cur + ((size_t)sy0 * lw + sx0) * 4u;
++                q[1] = cur + ((size_t)sy0 * lw + sx1) * 4u;
++                q[2] = cur + ((size_t)sy1 * lw + sx0) * 4u;
++                q[3] = cur + ((size_t)sy1 * lw + sx1) * 4u;
++                for (k = 0; k < 4; k++)
++                    a += q[k][3];
++                for (c = 0; c < 3u; c++) {
++                    uint32_t s = 0;
++                    for (k = 0; k < 4; k++)
++                        s += (uint32_t)q[k][c] * q[k][3];
++                    next[((size_t)y * nw + x) * 4u + c] = (uint8_t)(a ? (s + a / 2) / a : 0);
++                }
++                next[((size_t)y * nw + x) * 4u + 3u] = (uint8_t)((a + 2) / 4);
++            }
++        free(cur);
++        cur = next;
++        lw = nw;
++        lh = nh;
++    }
++    free(cur);
++    return img;
++}
++
++RhiView *d3d8_texpack_view(D3D8TexPack *p)
++{
++    TpEntry *e;
++
++    if (!p || !p->want)
++        return p ? p->srv : NULL;
++    if (p->srv)
++        return p->srv;
++    SDL_LockMutex(g_lock);
++    g_tick++;
++    e = p->keyed ? tab_find(p->key, 0) : NULL;
++    if (e && e->state == TP_NONE && !e->path) {
++        p->want = p->marked = 0;         /* smooth image dropped from the cache: */
++        SDL_UnlockMutex(g_lock);         /* made again at the next 2D draw */
++        return NULL;
++    }
++    if (e && e->state == TP_NONE && e->path) {
++        SDL_UnlockMutex(g_lock);
++        request_pack(p->key);            /* dropped from the cache since: again */
++        return NULL;
++    }
++    if (!e || e->state != TP_READY || !e->rgba) {
++        if (!e || e->state == TP_FAILED)
++            p->want = 0;
++        SDL_UnlockMutex(g_lock);
++        return NULL;
++    }
++    e->used = g_tick;
++    p->image = make_image(e->rgba, e->w, e->h, opaque_format(p->fmt));
++    if (p->image) {
++        RhiViewDesc vd;
++        RhiImageDesc d;
++        rhi_image_get_desc(p->image, &d);
++        memset(&vd, 0, sizeof vd);
++        vd.format = RHI_FORMAT_R8G8B8A8_UNORM;
++        vd.dim = RHI_VIEW_DIM_2D;
++        vd.mip_count = d.mip_levels;
++        p->srv = rhi_view_create(p->image, RHI_VIEW_SAMPLED, &vd);
++        if (!p->srv) {
++            rhi_image_destroy(p->image);
++            p->image = NULL;
++        }
++    }
++    {
++        static int said;
++        if (said < 200) {
++            said++;
++            fprintf(stderr, "[TEXPACK] %ux%u fmt 0x%02X key %016llX -> %ux%u (%s)%s\n",
++                    p->w, p->h, (unsigned)p->fmt, (unsigned long long)p->key, e->w, e->h,
++                    e->made ? "smooth" : "pack", p->srv ? "" : " FAILED");
++        }
++    }
++    if (!p->srv)
++        p->want = 0;
++    SDL_UnlockMutex(g_lock);
++    return p->srv;
++}
++
++void d3d8_texpack_release(D3D8TexPack *p)
++{
++    if (!p)
++        return;
++    drop_image(p);
++    free(p);
++}
+diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
+index 84e7b66..84318e4 100644
+--- a/src/d3d/d3d8_xbox.h
++++ b/src/d3d/d3d8_xbox.h
+@@ -1399,6 +1399,15 @@ typedef int (*XboxD3D8VertexEdit)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex
+                                   const float *projection);
+ void xbox_D3D8SetVertexEdit(XboxD3D8VertexEdit edit);
+ 
++/* Texture packs (d3d8_texpack.c). The title calls this inside a draw (its
++ * vertex edit, say) whose texture on the stage is 2D art -- menus, HUD,
++ * fonts -- and the renderer may dump it (RECOMP_TEXTURE_DUMP / ini
++ * texture_dump) and, until a pack (RECOMP_TEXTURE_PACK / texture_pack)
++ * replaces it, draw an enlargement of it made with a sharper filter than
++ * the GPU's (RECOMP_UI_UPSCALE / ui_upscale, on by default). Replacement by
++ * a pack needs no mark: it goes by the texels. */
++void xbox_D3D8MarkStage2D(DWORD stage);
++
+ /* A title's own test for which of its fixed-function draws are screen-space.
+  * The renderer knows two kinds: pre-transformed vertices, and a vertex
+  * program that does not use the projection. A title can draw its 2D a third
