@@ -1,0 +1,334 @@
+diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
+index 73bef89..5a3168c 100644
+--- a/src/hle/hle_d3d8.c
++++ b/src/hle/hle_d3d8.c
+@@ -86,6 +86,9 @@ static void held_redraw(void);   /* with the overlay's switches, below */
+ #include "../kernel/xbox_memory_layout.h"  /* the guest lock */
+ 
+ void hle_d3d8_push_constants_sync(void);   /* hle_d3d8_vertex.c */
++void *hle_d3d8_scratch(size_t bytes);        /* hle_d3d8_vertex.c */
++void *hle_d3d8_scratch_zeroed(size_t bytes);
++void  hle_d3d8_scratch_done(void *p);
+ int  hle_d3d8_pb_walking(void);             /* hle_d3d8_vertex.c */
+ void hle_d3d8_set_routed_arrays(int on);  /* hle_d3d8_state.c */
+ void hle_d3d8_apply_pending_textures(void); /* hle_d3d8_texture.c */
+@@ -6988,7 +6991,7 @@ static uint8_t *shadow_expand_vertices(const void *verts, UINT vertices, UINT *s
+             }
+         }
+         out_stride = g_ff.out_stride;
+-        out = calloc((size_t)vertices, out_stride);
++        out = hle_d3d8_scratch_zeroed((size_t)vertices * out_stride);
+         if (!out) {
+             *failed = 1;
+             return NULL;
+@@ -7066,7 +7069,7 @@ static uint8_t *shadow_expand_vertices(const void *verts, UINT vertices, UINT *s
+         UINT span = g_draw_overread;
+ 
+         out_stride = (span + 3u) & ~3u;
+-        out = calloc((size_t)vertices, out_stride);
++        out = hle_d3d8_scratch_zeroed((size_t)vertices * out_stride);
+         if (!out) {
+             *failed = 1;
+             return NULL;
+@@ -7109,7 +7112,7 @@ static uint8_t *shadow_expand_vertices(const void *verts, UINT vertices, UINT *s
+         UINT span = g_draw_overread > in_stride ? g_draw_overread : in_stride;
+         out_stride = shift + ((span + 3u) & ~3u);
+     }
+-    out = calloc((size_t)vertices, out_stride);
++    out = hle_d3d8_scratch_zeroed((size_t)vertices * out_stride);
+     if (!out) {
+         *failed = 1;
+         return NULL;
+@@ -7210,9 +7213,9 @@ void hle_d3d8_shadow_draw(uint32_t xpt, uint32_t count, const void *verts,
+     if (expanded)
+         verts = expanded;
+     if (xpt == XPT_LINELOOP) {           /* close the loop: repeat vertex 0 */
+-        loop = malloc((size_t)(count + 1) * host_stride);
++        loop = hle_d3d8_scratch((size_t)(count + 1) * host_stride);
+         if (!loop) {
+-            free(expanded);
++            hle_d3d8_scratch_done(expanded);
+             g_draws_failed++;
+             return;
+         }
+@@ -7221,8 +7224,8 @@ void hle_d3d8_shadow_draw(uint32_t xpt, uint32_t count, const void *verts,
+         verts = loop;
+     }
+     hr = host_DrawPrimitiveUP(g_shadow, pt, prims, verts, host_stride);
+-    free(loop);
+-    free(expanded);
++    hle_d3d8_scratch_done(loop);
++    hle_d3d8_scratch_done(expanded);
+     if (FAILED(hr))
+         g_draws_failed++;
+     else if (from_buffer)
+@@ -7282,7 +7285,7 @@ void hle_d3d8_shadow_draw_indexed(uint32_t xpt, uint32_t count, const uint16_t *
+     switch (xpt) {
+     case XPT_TRIANGLEFAN:
+     case XPT_POLYGON:
+-        list = malloc((size_t)prims * 3 * sizeof *list);
++        list = hle_d3d8_scratch((size_t)prims * 3 * sizeof *list);
+         for (i = 0; list && i < prims; i++) {
+             list[n++] = (uint16_t)(idx[0] - min_index);
+             list[n++] = (uint16_t)(idx[i + 1] - min_index);
+@@ -7291,7 +7294,7 @@ void hle_d3d8_shadow_draw_indexed(uint32_t xpt, uint32_t count, const uint16_t *
+         pt = D3DPT_TRIANGLELIST;
+         break;
+     case XPT_QUADLIST:
+-        list = malloc((size_t)prims * 6 * sizeof *list);
++        list = hle_d3d8_scratch((size_t)prims * 6 * sizeof *list);
+         for (i = 0; list && i < prims; i++) {
+             const uint16_t *q = idx + i * 4;
+             uint16_t a = (uint16_t)(q[0] - min_index), b = (uint16_t)(q[1] - min_index);
+@@ -7303,7 +7306,7 @@ void hle_d3d8_shadow_draw_indexed(uint32_t xpt, uint32_t count, const uint16_t *
+         prims *= 2;
+         break;
+     case XPT_LINELOOP:
+-        list = malloc(((size_t)count + 1) * sizeof *list);
++        list = hle_d3d8_scratch(((size_t)count + 1) * sizeof *list);
+         for (i = 0; list && i < count; i++)
+             list[i] = (uint16_t)(idx[i] - min_index);
+         if (list)
+@@ -7311,7 +7314,7 @@ void hle_d3d8_shadow_draw_indexed(uint32_t xpt, uint32_t count, const uint16_t *
+         break;
+     default:
+         if (min_index) {
+-            list = malloc((size_t)count * sizeof *list);
++            list = hle_d3d8_scratch((size_t)count * sizeof *list);
+             for (i = 0; list && i < count; i++)
+                 list[i] = (uint16_t)(idx[i] - min_index);
+         }
+@@ -7328,15 +7331,15 @@ void hle_d3d8_shadow_draw_indexed(uint32_t xpt, uint32_t count, const uint16_t *
+                                       &failed);
+     g_draw_first = NO_FIRST_VERTEX;
+     if (failed) {
+-        free(list);
++        hle_d3d8_scratch_done(list);
+         g_draws_failed++;
+         return;
+     }
+     hr = host_DrawIndexedPrimitiveUP(
+         g_shadow, pt, 0, vertices, prims, list ? list : idx, D3DFMT_INDEX16,
+         expanded ? expanded : verts, host_stride);
+-    free(list);
+-    free(expanded);
++    hle_d3d8_scratch_done(list);
++    hle_d3d8_scratch_done(expanded);
+     if (FAILED(hr))
+         g_draws_failed++;
+     else if (from_buffer)
+diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
+index 9880564..94961db 100644
+--- a/src/hle/hle_d3d8_vertex.c
++++ b/src/hle/hle_d3d8_vertex.c
+@@ -215,6 +215,79 @@ static uint8_t *push_gather(uint32_t first, uint32_t vertices, uint32_t *stride)
+     return push_gather_from(g_push_off, g_push_fmt, g_push_known, first, vertices, stride);
+ }
+ 
++/* A draw's vertices and indices while they are put together, freed when it has
++ * been handed over. Every frame asks for the same few blocks, a large one
++ * straight from the system: fresh pages to fault in and to give back, each
++ * time. So blocks are kept, a few of them, for the next draw that fits.
++ * One over SCRATCH_KEEP is not kept. NULL as malloc's. */
++#define SCRATCH_SLOTS 8
++#define SCRATCH_KEEP  (16u << 20)
++#define SCRATCH_HEAD  16u           /* before the block: its slot, or none */
++static struct { uint8_t *p; size_t cap; volatile LONG used; } g_scratch[SCRATCH_SLOTS];
++
++void *hle_d3d8_scratch(size_t bytes)
++{
++    int32_t spare = -1;
++    uint8_t *p;
++    int i;
++
++    /* A slot is its claimer's alone, so threads can share them. */
++    for (i = 0; bytes <= SCRATCH_KEEP && i < SCRATCH_SLOTS; i++) {
++        if (InterlockedCompareExchange(&g_scratch[i].used, 1, 0))
++            continue;
++        if (g_scratch[i].p && g_scratch[i].cap >= bytes) {
++            if (spare >= 0)
++                InterlockedExchange(&g_scratch[spare].used, 0);
++            return g_scratch[i].p + SCRATCH_HEAD;
++        }
++        if (spare < 0)
++            spare = i;                          /* grown if none fits */
++        else
++            InterlockedExchange(&g_scratch[i].used, 0);
++    }
++    if (spare >= 0) {
++        size_t cap = 4096u;
++
++        while (cap < bytes)
++            cap *= 2u;
++        bytes = cap;
++        free(g_scratch[spare].p);
++        g_scratch[spare].p = NULL;
++    }
++    p = bytes <= SIZE_MAX - SCRATCH_HEAD ? (uint8_t *)malloc(bytes + SCRATCH_HEAD) : NULL;
++    if (p)
++        memcpy(p, &spare, sizeof spare);
++    if (spare >= 0) {
++        g_scratch[spare].p = p;
++        g_scratch[spare].cap = bytes;
++        if (!p)
++            InterlockedExchange(&g_scratch[spare].used, 0);
++    }
++    return p ? p + SCRATCH_HEAD : NULL;
++}
++
++void *hle_d3d8_scratch_zeroed(size_t bytes)
++{
++    void *p = hle_d3d8_scratch(bytes);
++
++    if (p)
++        memset(p, 0, bytes);
++    return p;
++}
++
++void hle_d3d8_scratch_done(void *p)
++{
++    int32_t slot;
++
++    if (!p)
++        return;
++    memcpy(&slot, (uint8_t *)p - SCRATCH_HEAD, sizeof slot);
++    if (slot >= 0)
++        InterlockedExchange(&g_scratch[slot].used, 0);
++    else
++        free((uint8_t *)p - SCRATCH_HEAD);
++}
++
+ uint32_t hle_d3d8_shadow_fvf(void);      /* hle_d3d8.c */
+ void hle_d3d8_set_routed_arrays(int on); /* hle_d3d8_state.c */
+ 
+@@ -263,7 +336,7 @@ static uint8_t *push_gather_fvf(const uint32_t off[16], const uint32_t fmt[16],
+     }
+     if (!extent || extent > 256u)
+         return NULL;
+-    out = calloc((size_t)vertices, extent);
++    out = hle_d3d8_scratch_zeroed((size_t)vertices * extent);
+     if (!out)
+         return NULL;
+     for (i = 0; i < nfield; i++) {
+@@ -276,7 +349,7 @@ static uint8_t *push_gather_fvf(const uint32_t off[16], const uint32_t fmt[16],
+         if (psize && psize < size)
+             size = psize;
+         if (!guest_readable(va, (uint64_t)(first + vertices - 1u) * pstride + size)) {
+-            free(out);
++            hle_d3d8_scratch_done(out);
+             return NULL;
+         }
+         for (v = 0; v < vertices; v++)
+@@ -322,7 +395,7 @@ static uint8_t *push_gather_from(const uint32_t off[16], const uint32_t fmt[16],
+         if (!inl_size || (uint64_t)(first + vertices) * inl_size > g_gather_inline_bytes)
+             return NULL;
+     }
+-    out = calloc((size_t)vertices, extent);
++    out = hle_d3d8_scratch_zeroed((size_t)vertices * extent);
+     if (!out)
+         return NULL;
+     for (i = 0; i < 16u; i++) {
+@@ -765,7 +838,7 @@ static float (*w_gather_regs(uint32_t first, uint32_t vertices, const uint8_t *i
+     }
+     if (inl && (!packed || (uint64_t)(first + vertices) * packed > inl_bytes))
+         return NULL;
+-    out = malloc((size_t)vertices * sizeof *out);
++    out = hle_d3d8_scratch((size_t)vertices * sizeof *out);
+     if (!out)
+         return NULL;
+     hle_d3d8_current_registers(cur);
+@@ -782,7 +855,7 @@ static float (*w_gather_regs(uint32_t first, uint32_t vertices, const uint8_t *i
+             continue;
+         }
+         if (!guest_readable(va, (uint64_t)(first + vertices - 1u) * stride + size)) {
+-            free(out);
++            hle_d3d8_scratch_done(out);
+             return NULL;
+         }
+         w_convert_run(fmt, (const uint8_t *)HLE_PTR(va + first * stride), stride, vertices,
+@@ -840,7 +913,7 @@ static void w_group_end(void)
+         }
+         {   /* under a vertex program: the registers, as the NV2A reads them */
+             float (*regs)[16][4] = w_gather_regs(lo, hi - lo + 1u, NULL, 0);
+-            uint16_t *rb = regs ? (uint16_t *)malloc((size_t)g_w_nidx * sizeof *rb) : NULL;
++            uint16_t *rb = regs ? (uint16_t *)hle_d3d8_scratch((size_t)g_w_nidx * sizeof *rb) : NULL;
+             int drawn = 0;
+             if (rb) {
+                 for (i = 0; i < g_w_nidx; i++)
+@@ -848,15 +921,15 @@ static void w_group_end(void)
+                 drawn = hle_d3d8_draw_registers(g_w_prim, hi - lo + 1u,
+                                                 (const float (*)[16][4])regs, rb, g_w_nidx);
+             }
+-            free(rb);
+-            free(regs);
++            hle_d3d8_scratch_done(rb);
++            hle_d3d8_scratch_done(regs);
+             if (drawn) {
+                 g_w_draws++;
+                 return;
+             }
+         }
+         gathered = push_gather_from(g_w_off, g_w_fmt, g_w_known, lo, hi - lo + 1u, &stride);
+-        rebased = (uint16_t *)malloc((size_t)g_w_nidx * sizeof *rebased);
++        rebased = (uint16_t *)hle_d3d8_scratch((size_t)g_w_nidx * sizeof *rebased);
+         if (gathered && rebased) {
+             for (i = 0; i < g_w_nidx; i++)
+                 rebased[i] = (uint16_t)(g_w_idx[i] - lo);
+@@ -867,8 +940,8 @@ static void w_group_end(void)
+         } else {
+             g_w_failed++;
+         }
+-        free(gathered);
+-        free(rebased);
++        hle_d3d8_scratch_done(gathered);
++        hle_d3d8_scratch_done(rebased);
+     } else if (g_w_ninl) {
+         uint32_t packed = 0;
+         for (i = 0; i < 16u; i++)
+@@ -883,7 +956,7 @@ static void w_group_end(void)
+                                                  (const uint8_t *)g_w_inl, g_w_ninl * 4u);
+             int drawn = regs && hle_d3d8_draw_registers(g_w_prim, g_w_ninl * 4u / packed,
+                                                         (const float (*)[16][4])regs, NULL, 0);
+-            free(regs);
++            hle_d3d8_scratch_done(regs);
+             if (drawn) {
+                 g_w_draws++;
+                 return;
+@@ -898,7 +971,7 @@ static void w_group_end(void)
+             hle_d3d8_set_routed_arrays(1);
+             hle_d3d8_shadow_draw(g_w_prim, g_w_ninl * 4u / packed, gathered, stride, 0);
+             hle_d3d8_set_routed_arrays(0);
+-            free(gathered);
++            hle_d3d8_scratch_done(gathered);
+             g_w_draws++;
+         } else {
+             g_w_failed++;
+@@ -1504,7 +1577,7 @@ HLE_EXPORT(D3DDevice_DrawVertices)
+             hle_d3d8_set_routed_arrays(1);
+             hle_d3d8_shadow_draw(xpt, count, gathered, stride, 0);
+             hle_d3d8_set_routed_arrays(0);
+-            free(gathered);
++            hle_d3d8_scratch_done(gathered);
+             g_push_draws++;
+         } else {
+             g_push_failed++;
+@@ -1582,7 +1655,7 @@ HLE_EXPORT(D3DDevice_DrawIndexedVertices)
+              * rewriting its own offsets, which it has not done. Only the
+              * range the indices use is gathered, rebased to zero. */
+             uint32_t lo = 0xFFFFu, stride;
+-            uint16_t *rebased = malloc((size_t)count * sizeof *rebased);
++            uint16_t *rebased = hle_d3d8_scratch((size_t)count * sizeof *rebased);
+             uint8_t *gathered = NULL;
+ 
+             for (i = 0; i < count; i++)
+@@ -1600,8 +1673,8 @@ HLE_EXPORT(D3DDevice_DrawIndexedVertices)
+             } else {
+                 g_push_failed++;
+             }
+-            free(gathered);
+-            free(rebased);
++            hle_d3d8_scratch_done(gathered);
++            hle_d3d8_scratch_done(rebased);
+             report();
+             return;
+         }
