@@ -1302,3 +1302,13 @@ Each one, with the reason it exists:
   (`xbox_D3D8SetVertexEdit`, 0090) is now asked at 4:3 too, not only in
   widescreen, so the title can hide the compass at either shape; the title
   checks `d3d8_display_wide_now` itself for the round icons.
+- **0103-guest-lock-wake-host-waiter** (`src/kernel/xbox_memory_layout.c`).
+  The guest lock wakes a host thread that waits for it. A guest thread
+  stands aside for a waiting host thread (the vblank's interrupt and DPC),
+  and that thread slept 1 ms, or up to a timer tick, between two looks, so
+  the lock was often free while nobody ran. Now letting go of the lock
+  sets an event that the host thread waits on; it still retries after a
+  requested 1 ms, for a wake it missed. At sea on a 9800X3D, 1080p: a frame's work p99
+  10-14 ms -> 3.5 ms, mean 3.5-4.2 -> 2.8 ms. The priority rules are
+  unchanged. Windows only: elsewhere, and with
+  `RECOMP_GUEST_LOCK_HOST_WAKE=0`, it polls as before.
