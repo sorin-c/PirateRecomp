@@ -1,0 +1,212 @@
+diff --git a/src/kernel/kernel.h b/src/kernel/kernel.h
+index 84f27b5..b48e9f9 100644
+--- a/src/kernel/kernel.h
++++ b/src/kernel/kernel.h
+@@ -684,6 +684,9 @@ void xbox_SetCrtLockTable(uint32_t table_va, uint32_t count);
+ VOID    __stdcall xbox_RtlEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection);
+ VOID    __stdcall xbox_RtlLeaveCriticalSection(PRTL_CRITICAL_SECTION CriticalSection);
+ BOOLEAN __stdcall xbox_RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION CriticalSection);
++/* Enter (leave = 0) or Leave (1) without ever blocking, for a caller that
++ * keeps the guest lock: 1 when done, 0 to take the usual way. */
++int xbox_RtlCriticalSectionQuick(PRTL_CRITICAL_SECTION CriticalSection, int leave);
+ VOID    __stdcall xbox_RtlInitializeCriticalSection(PRTL_CRITICAL_SECTION CriticalSection);
+ 
+ ULONG   __stdcall xbox_RtlNtStatusToDosError(NTSTATUS Status);
+diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
+index 3850e77..4d71124 100644
+--- a/src/kernel/kernel_bridge.c
++++ b/src/kernel/kernel_bridge.c
+@@ -11533,6 +11533,42 @@ static void kpoll_check(const char *when, ULONG ordinal, uint32_t ret)
+     }
+ }
+ 
++/* RtlEnterCriticalSection on a free section, or RtlLeaveCriticalSection,
++ * while nobody waits for the guest lock: done without letting go of it.
++ *
++ * The lock is dropped around a kernel call so that a thread never blocks with
++ * it. Neither of these blocks (a section that is taken goes the long way
++ * round), and with no waiter the drop lets nobody in, so it was only its own
++ * cost -- and they are nine kernel calls in ten in some titles (Pirates! at
++ * sea: 150,000 pairs a second). A thread that begins to wait meanwhile is let
++ * in at the end. An enter still starts the thread's quantum over, as coming
++ * back from one did.
++ * RECOMP_GUEST_CS_FAST=0 switches it off. */
++static int s_cs_fast;                   /* bridge_cs_fast_init, at start */
++
++static void bridge_cs_fast_init(void)
++{
++    s_cs_fast = xbox_EnvSwitch("RECOMP_GUEST_CS_FAST", 1) &&
++                !getenv("RECOMP_CS_TRACE_CRT") && !xbox_FpsWaitProfileOn();
++}
++
++static int bridge_cs_fast(ULONG ordinal)
++{
++    if (!s_cs_fast || (ordinal != 277 && ordinal != 294))
++        return 0;
++    if (g_kpoll_n || !xbox_GuestLockUncontended())
++        return 0;
++    if (!xbox_RtlCriticalSectionQuick(
++            (PRTL_CRITICAL_SECTION)XBOX_TO_NATIVE(STACK_ARG(0)), ordinal == 294))
++        return 0;
++    if (!xbox_GuestLockUncontended())
++        xbox_GuestLockLetIn(bridge_may_block(ordinal), ordinal);
++    else if (ordinal == 277)
++        xbox_GuestLockNewQuantum();
++    g_eax = 0;
++    return 1;
++}
++
+ static void kernel_thunk_dispatch(void)
+ {
+     int slot = g_kernel_dispatch_slot;
+@@ -11658,7 +11694,9 @@ static void kernel_thunk_dispatch(void)
+         }
+     }
+ 
+-    if (bridge) {
++    if (bridge && bridge_cs_fast(ordinal)) {
++        /* done */
++    } else if (bridge) {
+         /* A bridge reads its arguments with STACK_ARG and leaves the cleanup
+          * to the line below, so it should never move g_esp itself. The few
+          * that run guest code -- an APC, a synchronize routine -- must come
+@@ -11874,6 +11912,7 @@ void xbox_kernel_bridge_init(void)
+ 
+     /* Initialize kernel data export values first */
+     kernel_data_init();
++    bridge_cs_fast_init();
+ 
+     for (i = 0; i < g_thunk_table_count; i++) {
+         uint32_t va = g_thunk_table_base + i * 4;
+diff --git a/src/kernel/kernel_rtl.c b/src/kernel/kernel_rtl.c
+index ebfef2a..56d8b90 100644
+--- a/src/kernel/kernel_rtl.c
++++ b/src/kernel/kernel_rtl.c
+@@ -207,6 +207,16 @@ typedef struct {
+ 
+ static XBOX_CS_SLOT g_cs_table[XBOX_CS_TABLE_SIZE];
+ 
++/* A slot's key, set once its lock is made; and that read without the table's
++ * lock (xbox_RtlCriticalSectionQuick). */
++#if defined(__GNUC__) || defined(__clang__)
++#define CS_KEY_PUBLISH(s, k) __atomic_store_n(&(s)->key, (k), __ATOMIC_RELEASE)
++#define CS_KEY_PEEK(s)       __atomic_load_n(&(s)->key, __ATOMIC_ACQUIRE)
++#else                                   /* MSVC: volatile is enough on x86 */
++#define CS_KEY_PUBLISH(s, k) (*(volatile uintptr_t *)&(s)->key = (k))
++#define CS_KEY_PEEK(s)       (*(volatile uintptr_t *)&(s)->key)
++#endif
++
+ /* The slot a shadow lock lives in, or NULL if it is not one of ours --
+  * RECOMP_CS_MODE=single hands out a lock that belongs to no slot. */
+ static XBOX_CS_SLOT* xbox_cs_slot_of(CRITICAL_SECTION* cs)
+@@ -288,7 +298,7 @@ static CRITICAL_SECTION* xbox_cs_shadow(PRTL_CRITICAL_SECTION guest)
+         if (slot->key == key) { found = &slot->cs; break; }
+         if (slot->key == 0) {
+             InitializeCriticalSection(&slot->cs);
+-            slot->key = key;             /* published last: a shared reader
++            CS_KEY_PUBLISH(slot, key);   /* published last: a shared reader
+                                           * that sees the key sees a live
+                                           * lock behind it */
+             found = &slot->cs;
+@@ -550,6 +560,44 @@ BOOLEAN __stdcall xbox_RtlTryEnterCriticalSection(PRTL_CRITICAL_SECTION Critical
+     return TRUE;
+ }
+ 
++int xbox_RtlCriticalSectionQuick(PRTL_CRITICAL_SECTION CriticalSection, int leave)
++{
++#if defined(_M_X64) || defined(__x86_64__)
++    /* The table without its lock, so the caller cannot be held up by a thread
++     * that has it. Entries are only ever added, and the key goes in after the
++     * lock behind it is made. */
++    uintptr_t key = (uintptr_t)CriticalSection;
++    XBOX_CS_SLOT* slot = NULL;
++    size_t home = (size_t)((key >> 4) % XBOX_CS_TABLE_SIZE), i;
++
++    /* RECOMP_CS_MODE=single puts nothing in the table, so it is missed. */
++    if (!key)
++        return 0;
++    for (i = 0; i < XBOX_CS_TABLE_SIZE; i++) {
++        XBOX_CS_SLOT* s = &g_cs_table[(home + i) % XBOX_CS_TABLE_SIZE];
++        uintptr_t k = CS_KEY_PEEK(s);
++        if (k == key) { slot = s; break; }
++        if (k == 0) break;
++    }
++    if (!slot)
++        return 0;
++    if (!leave) {
++        if (!TryEnterCriticalSection(&slot->cs))
++            return 0;
++        InterlockedIncrement(&g_cs_enters);
++        xbox_cs_note_owner(&slot->cs);
++    } else {
++        InterlockedIncrement(&g_cs_leaves);
++        xbox_cs_clear_owner(&slot->cs);
++        LeaveCriticalSection(&slot->cs);
++    }
++    return 1;
++#else
++    (void)CriticalSection; (void)leave;
++    return 0;
++#endif
++}
++
+ VOID __stdcall xbox_RtlInitializeCriticalSection(PRTL_CRITICAL_SECTION CriticalSection)
+ {
+     /* Creating the shadow here is not required -- Enter does it -- but doing
+diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
+index 1138258..82aeda5 100644
+--- a/src/kernel/xbox_memory_layout.c
++++ b/src/kernel/xbox_memory_layout.c
+@@ -2156,6 +2156,31 @@ void xbox_GuestLockRestoreForKernel(int held)
+         g_guest_since_ns = t_resv_since;    /* nobody else ran: same turn */
+ }
+ 
++int xbox_GuestLockUncontended(void)
++{
++#if defined(__GNUC__) || defined(__clang__)
++    int32_t waiters = __atomic_load_n(&g_guest_lock_waiters, __ATOMIC_ACQUIRE);
++#else
++    int32_t waiters = g_guest_lock_waiters;
++#endif
++
++    return xbox_GuestLockOn() && g_guest_cs_ready && g_guest_thread &&
++           g_guest_depth > 0 && waiters == 0 &&
++           !park_on() && !xbox_GuestConcurrencyOn();
++}
++
++void xbox_GuestLockNewQuantum(void)
++{
++    g_guest_since_ns = host_time_ns();
++}
++
++void xbox_GuestLockLetIn(int may_block, uint32_t ordinal)
++{
++    int held = xbox_GuestLockDropForKernel(may_block, ordinal);
++    t_resv_at = INT64_MIN;      /* every waiter there is began during the call */
++    xbox_GuestLockRestoreForKernel(held);
++}
++
+ /* A host sleep from guest context -- a title override that waits on a flag
+  * between passes. Sleep() is a host call, not a kernel call, so nothing else
+  * releases the guest lock around it, and no back edge is reached while it
+diff --git a/src/kernel/xbox_memory_layout.h b/src/kernel/xbox_memory_layout.h
+index 1a2789a..c667f8b 100644
+--- a/src/kernel/xbox_memory_layout.h
++++ b/src/kernel/xbox_memory_layout.h
+@@ -261,6 +261,16 @@ void xbox_GuestLockRestore(int held);
+  * during the call. */
+ int  xbox_GuestLockDropForKernel(int may_block, uint32_t ordinal);
+ void xbox_GuestLockRestoreForKernel(int held);
++/* May this thread keep the lock across a kernel call known not to block?
++ * Only when it is a guest thread that holds it and nobody is waiting, so that
++ * letting go would have let nobody in. */
++int  xbox_GuestLockUncontended(void);
++/* Start this thread's quantum over, as dropping and retaking the lock does. */
++void xbox_GuestLockNewQuantum(void);
++/* At the end of a call that kept the lock, nobody having waited at its start:
++ * drop and restore it as the call would have, so that a thread that has begun
++ * to wait since, perhaps readied by the call, gets in on the same terms. */
++void xbox_GuestLockLetIn(int may_block, uint32_t ordinal);
+ /* Sleep ms from guest context (a title override's wait loop) without holding
+  * the guest lock: Drop, leave lifted code, Sleep, Restore, enter -- a
+  * blocking point, as a blocking kernel call is, so the highest-priority

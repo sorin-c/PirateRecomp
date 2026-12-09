@@ -1312,3 +1312,17 @@ Each one, with the reason it exists:
   10-14 ms -> 3.5 ms, mean 3.5-4.2 -> 2.8 ms. The priority rules are
   unchanged. Windows only: elsewhere, and with
   `RECOMP_GUEST_LOCK_HOST_WAKE=0`, it polls as before.
+- **0104-uncontended-critical-sections-keep-guest-lock**
+  (`src/kernel/kernel_bridge.c`, `src/kernel/kernel_rtl.c`,
+  `src/kernel/kernel.h`, `src/kernel/xbox_memory_layout.c/.h`).
+  RtlEnterCriticalSection on a free section and RtlLeaveCriticalSection are
+  done without dropping and retaking the guest lock, when nobody waits for
+  it (letting go would let nobody in). Other hosts
+  than x86-64, and anything else, take the old path. At
+  sea that is about 1,000 pairs a frame: 0.1 ms of about 2.8 ms on a
+  9800X3D. `RECOMP_GUEST_CS_FAST=0` switches it off.
+- **0105-draw-scratch-memory-reused** (`src/hle/hle_d3d8.c`,
+  `src/hle/hle_d3d8_vertex.c`). The vertices and indices a draw is put
+  together in come from a few blocks that are kept, rather than a malloc
+  and a free a draw (a large one went to the system for fresh pages every
+  time). About 0.18 ms of a frame at sea, same machine.
