@@ -1,0 +1,358 @@
+diff --git a/src/d3d/d3d8_vsh.c b/src/d3d/d3d8_vsh.c
+index 6a3f584..b2d5251 100644
+--- a/src/d3d/d3d8_vsh.c
++++ b/src/d3d/d3d8_vsh.c
+@@ -1900,6 +1900,18 @@ HRESULT d3d8_vsh_set_declaration(DWORD handle, const D3D8VshInput *inputs, int c
+     return S_OK;
+ }
+ 
++int d3d8_vsh_get_declaration(DWORD handle, D3D8VshInput out[16])
++{
++    int slot = (int)(handle - 0x10000);
++
++    if (!d3d8_vsh_is_programmable(handle) || slot < 0 || slot >= NV2A_VS_MAX_SLOTS ||
++        !g_vsh_slots[slot].in_use)
++        return 0;
++    memcpy(out, g_vsh_slots[slot].decl,
++           (size_t)g_vsh_slots[slot].decl_count * sizeof(*out));
++    return g_vsh_slots[slot].decl_count;
++}
++
+ void d3d8_vsh_set_screenspace(const float scale[4], const float offset[4])
+ {
+     if (!scale || !offset)
+diff --git a/src/d3d/d3d8_vsh.h b/src/d3d/d3d8_vsh.h
+index 32be920..23fd551 100644
+--- a/src/d3d/d3d8_vsh.h
++++ b/src/d3d/d3d8_vsh.h
+@@ -201,6 +201,9 @@ BOOL d3d8_vsh_is_programmable(DWORD handle);
+  */
+ HRESULT d3d8_vsh_set_declaration(DWORD handle, const D3D8VshInput *inputs, int count);
+ 
++/** The declaration it has now, into `out`: how many entries, 0 for none. */
++int d3d8_vsh_get_declaration(DWORD handle, D3D8VshInput out[16]);
++
+ /**
+  * Xbox vertex programs write oPos in render-target pixels. With a scale and
+  * offset set, every program undoes that before the rasteriser:
+diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
+index 5a3168c..c6b23c8 100644
+--- a/src/hle/hle_d3d8.c
++++ b/src/hle/hle_d3d8.c
+@@ -4997,57 +4997,96 @@ void hle_d3d8_shadow_draw_indexed(uint32_t xpt, uint32_t count, const uint16_t *
+  * programs that have none, and its draws were skipped as "program without
+  * layout". Drawn under the current program with the sixteen-register layout
+  * the immediate-mode path already uses, and its own declaration put back.
++ *
++ * Only the registers in `mask` are there, packed in register order: the ones
++ * the program reads (hle_d3d8_registers_read), as no other reaches it. All
++ * sixteen are 256 bytes a vertex, and Pirates!' sea reads five of them: at
++ * two thousand vertices a draw, most of 17 MB a frame written for nothing.
+  * 1 when drawn; 0 when no host program is selected (the caller then falls
+  * back to the declaration path). `idx` NULL for a non-indexed draw. */
+-static int draw_registers(uint32_t xpt, uint32_t nverts, const float (*verts)[16][4],
++static int draw_registers(uint32_t xpt, uint32_t nverts, const void *verts, uint32_t mask,
+                           const uint16_t *idx, uint32_t nidx);
+ 
++/* The input registers a draw made now by the walk would read: 0 when no host
++ * program would run (hle_d3d8_draw_registers would draw nothing, and there is
++ * no use in gathering the vertices for it), all of them when the program is
++ * not known. The program is the one hle_d3d8_draw_registers draws with. */
++uint32_t hle_d3d8_registers_read(void)
++{
++    uint32_t reads;
++    int slot;
++
++    if (!g_shadow)
++        return 0;
++    if (g_pushed_active && g_pushed_entry >= 0)
++        slot = g_pushed_entry;
++    else if (g_shadow_vs_is_program && g_shadow_vs_kind == SHADER_HOST_PROGRAM)
++        slot = g_shadow_vs_slot;
++    else
++        return 0;
++    if (slot < 0)
++        return 0;
++    /* A draw kept to be drawn later (hle_d3d8_record.c) finds the program with
++     * whatever declaration it has by then: always the same one, then. */
++    if (hle_d3d8_defer_recording() || hle_d3d8_interp_rec)
++        return 0xFFFFu;
++    reads = d3d8_vsh_inputs_read(g_programs[slot].host);
++    return reads ? reads : 0xFFFFu;
++}
++
+ /* Only the walk draws this way, so a program the title started itself
+  * applies (pushed_program_begin). */
+-int hle_d3d8_draw_registers(uint32_t xpt, uint32_t nverts, const float (*verts)[16][4],
++int hle_d3d8_draw_registers(uint32_t xpt, uint32_t nverts, const void *verts, uint32_t mask,
+                             const uint16_t *idx, uint32_t nidx)
+ {
+     PushedProgramSave s;
+     int drawn;
+ 
+     pushed_program_begin(&s);
+-    drawn = draw_registers(xpt, nverts, verts, idx, nidx);
++    drawn = draw_registers(xpt, nverts, verts, mask, idx, nidx);
+     pushed_program_end(&s);
+     return drawn;
+ }
+ 
+-static int draw_registers(uint32_t xpt, uint32_t nverts, const float (*verts)[16][4],
++static int draw_registers(uint32_t xpt, uint32_t nverts, const void *verts, uint32_t mask,
+                           const uint16_t *idx, uint32_t nidx)
+ {
+     struct shadow_program *p, saved;
+-    D3D8VshInput in[16];
+-    int i;
++    D3D8VshInput in[16], was[16];
++    int i, n = 0, had;
+ 
+     if (!g_shadow || !g_shadow_vs_is_program || g_shadow_vs_kind != SHADER_HOST_PROGRAM ||
+         g_shadow_vs_slot < 0)
+         return 0;
+     p = &g_programs[g_shadow_vs_slot];
++    had = d3d8_vsh_get_declaration(p->host, was);
+     for (i = 0; i < 16; i++) {
+-        in[i].reg = i;
+-        in[i].format = RHI_FORMAT_R32G32B32A32_FLOAT;
+-        in[i].offset = (UINT)i * 16u;
++        if (!(mask & (1u << i)))
++            continue;
++        in[n].reg = i;
++        in[n].format = RHI_FORMAT_R32G32B32A32_FLOAT;
++        in[n].offset = (UINT)n * 16u;
++        n++;
+     }
+-    if (FAILED(host_vsh_set_declaration(p->host, in, 16)))
++    if (!n || FAILED(host_vsh_set_declaration(p->host, in, n)))
+         return 0;
+     saved = *p;
+     p->has_declaration = 1;
+-    p->extent = 16u * 16u;
++    p->extent = (UINT)n * 16u;
+     p->packed_count = 0;
+     p->other_streams = 0;
+     p->expanded_bytes = 0;
+     p->base_stream = 0;
+     if (idx)
+-        hle_d3d8_shadow_draw_indexed(xpt, nidx, idx, verts, 16u * 16u, 0);
++        hle_d3d8_shadow_draw_indexed(xpt, nidx, idx, verts, (uint32_t)n * 16u, 0);
+     else
+-        hle_d3d8_shadow_draw(xpt, nverts, verts, 16u * 16u, 0);
++        hle_d3d8_shadow_draw(xpt, nverts, verts, (uint32_t)n * 16u, 0);
+     *p = saved;
+     if (saved.has_declaration)
+         shadow_read_declaration(g_shadow_vs_slot, g_shadow_vs);
++    else if (!hle_d3d8_defer_recording() && !hle_d3d8_interp_rec)
++        /* A host program can be another shader's too (g_slot_programs). */
++        host_vsh_set_declaration(p->host, was, had);
+     return 1;
+ }
+ 
+diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
+index 94961db..9839571 100644
+--- a/src/hle/hle_d3d8_vertex.c
++++ b/src/hle/hle_d3d8_vertex.c
+@@ -731,12 +731,17 @@ static int w_grow(uint32_t **buf, uint32_t *cap, uint32_t need)
+ 
+ static void w_index(uint32_t i)
+ {
++    if (g_w_nidx < g_w_cidx && g_w_nidx < (1u << 22)) {  /* room: nearly every one */
++        g_w_idx[g_w_nidx++] = i;
++        return;
++    }
+     if (g_w_nidx < (1u << 22) && w_grow(&g_w_idx, &g_w_cidx, g_w_nidx + 1u))
+         g_w_idx[g_w_nidx++] = i;
+ }
+ 
+-int  hle_d3d8_draw_registers(uint32_t xpt, uint32_t nverts, const float (*verts)[16][4],
++int  hle_d3d8_draw_registers(uint32_t xpt, uint32_t nverts, const void *verts, uint32_t mask,
+                              const uint16_t *idx, uint32_t nidx);
++uint32_t hle_d3d8_registers_read(void);
+ void hle_d3d8_current_registers(float out[16][4]);
+ 
+ /* One attribute as the NV2A reads it into a float4 input register, from its
+@@ -791,43 +796,70 @@ static void w_convert(uint32_t fmt, const uint8_t *src, float out[4])
+     memcpy(out, v, sizeof v);
+ }
+ 
+-/* w_convert over `count` vertices `stride` bytes apart, into out[v][reg]:
+- * the format decided once rather than once a vertex, for the formats a
+- * draw's arrays mostly are (whole floats and D3D colours). The same values
+- * as w_convert, which the rest still go through. */
++/* w_convert over `count` vertices `stride` bytes apart, into the float4s at
++ * `out` and every `ostride` bytes after it: the format decided once rather
++ * than once a vertex, for the formats a draw's arrays mostly are (whole
++ * floats, D3D colours and bytes). The same values as w_convert, which the
++ * rest still go through. */
+ static void w_convert_run(uint32_t fmt, const uint8_t *src, size_t stride, uint32_t count,
+-                          float (*out)[16][4], uint32_t reg)
++                          uint8_t *out, size_t ostride)
+ {
+-    uint32_t type = fmt & 0xFu, n = (fmt >> 4) & 0xFu, v;
++    uint32_t type = fmt & 0xFu, n = (fmt >> 4) & 0xFu, v, k;
+ 
+     if (type == 2u && n >= 1u && n <= 4u) {                /* F */
+-        for (v = 0; v < count; v++, src += stride) {
+-            float *o = out[v][reg];
+-            o[0] = 0.0f; o[1] = 0.0f; o[2] = 0.0f; o[3] = 1.0f;
+-            memcpy(o, src, 4u * n);
++#define RUN_F(nb) for (v = 0; v < count; v++, src += stride) { \
++            float o[4] = { 0.0f, 0.0f, 0.0f, 1.0f }; \
++            memcpy(o, src, nb); \
++            memcpy(out + (size_t)v * ostride, o, sizeof o); \
+         }
++        switch (n) {
++        case 1u: RUN_F(4); break;
++        case 2u: RUN_F(8); break;
++        case 3u: RUN_F(12); break;
++        default: RUN_F(16); break;
++        }
++#undef RUN_F
+         return;
+     }
+-    if (type == 0u && n == 4u) {                           /* UB_D3D: B, G, R, A */
++    if ((type == 0u || type == 4u) && n >= 1u && n <= 4u) {   /* UB_D3D, UB_OGL */
++        static float unorm[256];
++        uint32_t at[4] = { 0u, 1u, 2u, 3u };
++
++        if (unorm[255] != 1.0f)
++            for (k = 0; k < 256u; k++)
++                unorm[k] = (float)k / 255.0f;
++        if (type == 0u && n == 4u) {                       /* B, G, R, A */
++            at[0] = 2u;
++            at[2] = 0u;
++        }
+         for (v = 0; v < count; v++, src += stride) {
+-            float *o = out[v][reg];
+-            o[0] = src[2] / 255.0f; o[1] = src[1] / 255.0f;
+-            o[2] = src[0] / 255.0f; o[3] = src[3] / 255.0f;
++            float o[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
++            for (k = 0; k < n; k++)
++                o[k] = unorm[src[at[k]]];
++            memcpy(out + (size_t)v * ostride, o, sizeof o);
+         }
+         return;
+     }
+-    for (v = 0; v < count; v++, src += stride)
+-        w_convert(fmt, src, out[v][reg]);
++    for (v = 0; v < count; v++, src += stride) {
++        uint8_t *to = out + (size_t)v * ostride;
++        float o[4];
++
++        memcpy(o, to, sizeof o);                           /* kept if it reads nothing */
++        w_convert(fmt, src, o);
++        memcpy(to, o, sizeof o);
++    }
+ }
+ 
+-/* `vertices` vertices from `first` as sixteen input registers, from the walk's
+- * arrays (or the packed inline vertices when `inl`). NULL when an array cannot
+- * be read. */
+-static float (*w_gather_regs(uint32_t first, uint32_t vertices, const uint8_t *inl,
+-                             uint32_t inl_bytes))[16][4]
++/* `vertices` vertices from `first` as the input registers in `mask`, a float4
++ * each, packed in register order; from the walk's arrays (or the packed inline
++ * vertices when `inl`). A register no array feeds has its current value. NULL
++ * when an array cannot be read. */
++static uint8_t *w_gather_regs(uint32_t first, uint32_t vertices, const uint8_t *inl,
++                              uint32_t inl_bytes, uint32_t mask)
+ {
+-    float (*out)[16][4], cur[16][4];
+-    uint32_t i, v, packed = 0, at[16];
++    float cur[16][4];
++    uint8_t *out, *reg;
++    uint32_t i, v, packed = 0, at[16], ostride = 0;
+ 
+     if (!vertices)
+         return NULL;
+@@ -835,31 +867,39 @@ static float (*w_gather_regs(uint32_t first, uint32_t vertices, const uint8_t *i
+         at[i] = packed;
+         if ((g_w_known & (1u << i)) && (g_w_fmt[i] & 0xF0u))
+             packed += vsdt_bytes(g_w_fmt[i] & 0xFFu);
++        if (mask & (1u << i))
++            ostride += 16u;
+     }
+     if (inl && (!packed || (uint64_t)(first + vertices) * packed > inl_bytes))
+         return NULL;
+-    out = hle_d3d8_scratch((size_t)vertices * sizeof *out);
++    out = (uint8_t *)hle_d3d8_scratch((size_t)vertices * ostride);
+     if (!out)
+         return NULL;
+     hle_d3d8_current_registers(cur);
+-    for (v = 0; v < vertices; v++)
+-        memcpy(out[v], cur, sizeof cur);
+-    for (i = 0; i < 16u; i++) {
+-        uint32_t fmt = g_w_fmt[i], stride = fmt >> 8, size;
++    for (i = 0, reg = out; i < 16u; i++) {
++        uint32_t fmt = g_w_fmt[i], stride = fmt >> 8, size = 0, type = fmt & 0xFu;
+         uint32_t va = (g_w_off[i] & 0x7FFFFFFFu) | CONTIG_BASE;
+ 
+-        if (!(g_w_known & (1u << i)) || !(fmt & 0xF0u) || !(size = vsdt_bytes(fmt & 0xFFu)))
+-            continue;
+-        if (inl) {
+-            w_convert_run(fmt, inl + (size_t)first * packed + at[i], packed, vertices, out, i);
++        if (!(mask & (1u << i)))
+             continue;
++        if ((g_w_known & (1u << i)) && (fmt & 0xF0u))
++            size = vsdt_bytes(fmt & 0xFFu);
++        /* Not fed, or in a format w_convert does not write. */
++        if (!size || type == 3u || type > 6u)
++            for (v = 0; v < vertices; v++)
++                memcpy(reg + (size_t)v * ostride, cur[i], sizeof cur[i]);
++        if (size && inl) {
++            w_convert_run(fmt, inl + (size_t)first * packed + at[i], packed, vertices,
++                          reg, ostride);
++        } else if (size) {
++            if (!guest_readable(va, (uint64_t)(first + vertices - 1u) * stride + size)) {
++                hle_d3d8_scratch_done(out);
++                return NULL;
++            }
++            w_convert_run(fmt, (const uint8_t *)HLE_PTR(va + first * stride), stride,
++                          vertices, reg, ostride);
+         }
+-        if (!guest_readable(va, (uint64_t)(first + vertices - 1u) * stride + size)) {
+-            hle_d3d8_scratch_done(out);
+-            return NULL;
+-        }
+-        w_convert_run(fmt, (const uint8_t *)HLE_PTR(va + first * stride), stride, vertices,
+-                      out, i);
++        reg += 16u;
+     }
+     return out;
+ }
+@@ -912,14 +952,15 @@ static void w_group_end(void)
+             return;
+         }
+         {   /* under a vertex program: the registers, as the NV2A reads them */
+-            float (*regs)[16][4] = w_gather_regs(lo, hi - lo + 1u, NULL, 0);
++            uint32_t mask = hle_d3d8_registers_read();
++            uint8_t *regs = mask ? w_gather_regs(lo, hi - lo + 1u, NULL, 0, mask) : NULL;
+             uint16_t *rb = regs ? (uint16_t *)hle_d3d8_scratch((size_t)g_w_nidx * sizeof *rb) : NULL;
+             int drawn = 0;
+             if (rb) {
+                 for (i = 0; i < g_w_nidx; i++)
+                     rb[i] = (uint16_t)(g_w_idx[i] - lo);
+-                drawn = hle_d3d8_draw_registers(g_w_prim, hi - lo + 1u,
+-                                                (const float (*)[16][4])regs, rb, g_w_nidx);
++                drawn = hle_d3d8_draw_registers(g_w_prim, hi - lo + 1u, regs, mask,
++                                                rb, g_w_nidx);
+             }
+             hle_d3d8_scratch_done(rb);
+             hle_d3d8_scratch_done(regs);
+@@ -952,10 +993,12 @@ static void w_group_end(void)
+             return;
+         }
+         {
+-            float (*regs)[16][4] = w_gather_regs(0, g_w_ninl * 4u / packed,
+-                                                 (const uint8_t *)g_w_inl, g_w_ninl * 4u);
++            uint32_t mask = hle_d3d8_registers_read();
++            uint8_t *regs = mask ? w_gather_regs(0, g_w_ninl * 4u / packed,
++                                                 (const uint8_t *)g_w_inl, g_w_ninl * 4u, mask)
++                                 : NULL;
+             int drawn = regs && hle_d3d8_draw_registers(g_w_prim, g_w_ninl * 4u / packed,
+-                                                        (const float (*)[16][4])regs, NULL, 0);
++                                                        regs, mask, NULL, 0);
+             hle_d3d8_scratch_done(regs);
+             if (drawn) {
+                 g_w_draws++;
