@@ -1364,5 +1364,8 @@ Each one, with the reason it exists:
   picture, stays three seconds and fades out, drawn by the settings panel's
   renderer (`d3d8_notice_set`). Once per run; opening the menu ends it. Its
   clock runs only while frames are presented, so loading does not use it up.
+  `xbox_D3D8SetNoticeFont` gives it a title's lettering: `src/notice_font.c`
+  reads the menus' font from the player's `assets/Bootup.FPK`. Without it the
+  notice is in one of the host's fonts.
   The first scissored draw after a present sends the title's rectangle again
   (`d3d8_device.c`, `d3d8_states.c`); the settings panel left its own.

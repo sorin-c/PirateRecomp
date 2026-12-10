@@ -656,6 +656,12 @@ static int title_main(int argc, char **argv)
         xbox_path_init(g_game_dir, NULL);
     }
 
+    /* The start-up notice in the game's own lettering (notice_font.c). */
+    {
+        extern void pirates_notice_font(void);
+        pirates_notice_font();
+    }
+
     /* Step 5: Initialize kernel bridge (thunk table in Xbox memory) */
     printf("Initializing kernel bridge...\n");
     xbox_kernel_bridge_init();

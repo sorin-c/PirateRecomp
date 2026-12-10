@@ -25,18 +25,21 @@ index c947fa1..f832701 100644
  /* Create sampler state from TSS and apply to slot */
  void    d3d8_states_apply_sampler(DWORD stage);
 diff --git a/src/d3d/d3d8_menu.cpp b/src/d3d/d3d8_menu.cpp
-index 87be076..dbf809f 100644
+index 87be076..4a3a08d 100644
 --- a/src/d3d/d3d8_menu.cpp
 +++ b/src/d3d/d3d8_menu.cpp
-@@ -37,6 +37,7 @@
+@@ -37,7 +37,10 @@
  #include <stdlib.h>
  #include <string.h>
  
 +#include <chrono>
  #include <mutex>
++#include <new>
++#include <vector>
  
  #if defined(_WIN32)
-@@ -167,7 +168,7 @@ struct Gpu {
+ #ifndef NOMINMAX
+@@ -167,7 +170,7 @@ struct Gpu {
      RhiRasterState *raster;
      float           font_u;             /* the scale the atlas was built for */
      ImFont         *body, *body_bold, *small, *small_bold, *title, *heading;
@@ -45,7 +48,107 @@ index 87be076..dbf809f 100644
  } g;
  
  void gpu_fail(const char *what)
-@@ -321,6 +322,7 @@ bool fonts_for(float u)
+@@ -240,7 +243,7 @@ bool gpu_create()
+         sd.max_anisotropy = 1;
+         sd.compare = RHI_CMP_ALWAYS;
+         sd.min_lod = 0.0f;
+-        sd.max_lod = 0.0f;
++        sd.max_lod = 8.0f;              /* the notice's lettering has mips */
+         if (!(g.sampler = rhi_sampler_create(&sd))) { gpu_fail("the sampler"); return false; }
+     }
+     {
+@@ -304,6 +307,90 @@ ImFont *add_font(const char *const *files, float px)
+     return io.Fonts->AddFontDefault(&def);
+ }
+ 
++/* A title's own lettering for the notice (xbox_D3D8SetNoticeFont). */
++struct TitleFont {
++    std::vector<unsigned char> rgba;    /* empty: there is none */
++    unsigned w = 0, h = 0, line = 0;
++    float    middle = 0.0f;
++    short    glyphs[95][3] = {};
++    RhiImage *img = NULL;
++    RhiView  *srv = NULL;
++} g_title_font;
++
++void title_font_release()
++{
++    rhi_view_destroy(g_title_font.srv);  g_title_font.srv = NULL;
++    rhi_image_destroy(g_title_font.img); g_title_font.img = NULL;
++}
++
++/* Its texture, with two smaller levels for small windows: true when it can
++ * be drawn with. A failure is for good, and the notice is in g.notice. */
++bool title_font_ready()
++try {
++    TitleFont &t = g_title_font;
++    enum { LEVELS = 3 };
++
++    if (t.srv) return true;
++    if (t.rgba.empty()) return false;
++    std::vector<unsigned char> level[LEVELS];
++    RhiSubresourceData init[LEVELS];
++    level[0] = t.rgba;
++    for (unsigned i = 0, w = t.w, h = t.h; i < LEVELS; i++, w /= 2, h /= 2) {
++        init[i].data = level[i].data();
++        init[i].row_pitch = w * 4u;
++        init[i].slice_pitch = w * h * 4u;
++        if (i + 1 == LEVELS)
++            break;
++        /* Each texel the mean of four, the colours by their alpha. */
++        level[i + 1].resize((size_t)(w / 2) * (h / 2) * 4);
++        for (unsigned y = 0; y < h / 2; y++) {
++            for (unsigned x = 0; x < w / 2; x++) {
++                const unsigned char *p = &level[i][((size_t)y * 2 * w + x * 2) * 4];
++                const unsigned char *q[4] = { p, p + 4, p + w * 4, p + w * 4 + 4 };
++                unsigned a = 0, c[3] = { 0, 0, 0 };
++                for (int k = 0; k < 4; k++) {
++                    a += q[k][3];
++                    for (int j = 0; j < 3; j++) c[j] += q[k][j] * q[k][3];
++                }
++                unsigned char *o = &level[i + 1][((size_t)y * (w / 2) + x) * 4];
++                for (int j = 0; j < 3; j++) o[j] = (unsigned char)(a ? c[j] / a : 0);
++                o[3] = (unsigned char)(a / 4);
++            }
++        }
++    }
++    RhiImageDesc td;
++    memset(&td, 0, sizeof td);
++    td.type = RHI_IMAGE_2D;
++    td.width = t.w;
++    td.height = t.h;
++    td.depth = 1;
++    td.mip_levels = LEVELS;
++    td.format = RHI_FORMAT_R8G8B8A8_UNORM;
++    td.samples = 1;
++    td.usage = RHI_USAGE_IMMUTABLE;
++    td.bind = RHI_BIND_SAMPLED;
++    if ((t.img = rhi_image_create(&td, init)) != NULL)
++        t.srv = rhi_view_create(t.img, RHI_VIEW_SAMPLED, NULL);
++    if (!t.srv) {
++        title_font_release();
++        t.rgba.clear();
++    }
++    return t.srv != NULL;
++} catch (const std::bad_alloc &) {
++    g_title_font.rgba.clear();
++    return false;
++}
++
++/* Whether it has every letter of the notice. */
++bool title_font_has(const char *s)
++{
++    for (; *s; s++) {
++        const unsigned c = (unsigned char)*s;
++        if (c < 32 || c > 126 || g_title_font.glyphs[c - 32][2] <= 0) return false;
++    }
++    return true;
++}
++
+ void font_texture_release()
+ {
+     rhi_view_destroy(g.font_srv);  g.font_srv = NULL;
+@@ -321,6 +408,7 @@ bool fonts_for(float u)
      static const char *const regular[] = { "segoeui.ttf", "arial.ttf", NULL };
      static const char *const semibold[] = { "seguisb.ttf", "segoeuib.ttf", "arialbd.ttf", NULL };
      static const char *const bold[] = { "segoeuib.ttf", "seguisb.ttf", "arialbd.ttf", NULL };
@@ -53,7 +156,7 @@ index 87be076..dbf809f 100644
      static const char *const serif_bold[] = { "georgiab.ttf", "timesbd.ttf", "seguisb.ttf", NULL };
      ImGuiIO &io = ImGui::GetIO();
  
-@@ -336,6 +338,7 @@ bool fonts_for(float u)
+@@ -336,6 +424,7 @@ bool fonts_for(float u)
      g.tab_bold   = add_font(serif_bold, 13.0f * u);    /* buttons */
      g.card_title = add_font(serif_bold, 17.0f * u);
      g.card_text  = add_font(regular,    14.5f * u);
@@ -61,7 +164,7 @@ index 87be076..dbf809f 100644
      if (!io.Fonts->Build()) { gpu_fail("the font atlas"); return false; }
  
      unsigned char *px = NULL;
-@@ -890,6 +893,41 @@ bool submit(ImDrawData *dd, RhiView *out, unsigned w, unsigned h)
+@@ -890,6 +979,41 @@ bool submit(ImDrawData *dd, RhiView *out, unsigned w, unsigned h)
      return true;
  }
  
@@ -103,7 +206,7 @@ index 87be076..dbf809f 100644
  } /* namespace */
  
  /* ---- the C side ---------------------------------------------------------- */
-@@ -957,34 +995,84 @@ extern "C" int d3d8_menu_present(RhiView *out, unsigned w, unsigned h,
+@@ -957,39 +1081,159 @@ extern "C" int d3d8_menu_present(RhiView *out, unsigned w, unsigned h,
      if (!out || !w || !h) return 0;
      if (!gpu_create()) return 0;
  
@@ -152,7 +255,69 @@ index 87be076..dbf809f 100644
 +bool   g_notice_begun;                  /* drawn once: g_notice_last is set */
 +std::chrono::steady_clock::time_point g_notice_last;
 +
++/* Text in the title's lettering, k window pixels to one of its own. A word
++ * space is a little wider than the font's, as these are capitals. */
++inline float titled_advance(char ch, float k)
++{
++    const unsigned c = (unsigned char)ch;
++    if (c < 32 || c > 126) return 0.0f;
++    const float w = (float)g_title_font.glyphs[c - 32][2];
++    return (c == ' ' ? w + 4.0f : w > 0.0f ? w + 1.0f : 0.0f) * k;
++}
++
++float titled_w(const char *s, float k)
++{
++    float w = 0.0f;
++    for (; *s; s++) w += titled_advance(*s, k);
++    return w;
++}
++
++/* With the middle of its capitals at cy. */
++void titled_text(float x, float cy, float k, Rgba c, const char *s)
++{
++    const TitleFont &t = g_title_font;
++    const float y0 = floorf(cy - t.middle * k), h = (float)t.line * k;
++    for (; *s; s++) {
++        const unsigned ch = (unsigned char)*s;
++        if (ch > 32 && ch <= 126 && t.glyphs[ch - 32][2] > 0) {
++            const short *gl = t.glyphs[ch - 32];
++            const float x0 = floorf(x);
++            dl->AddImage((ImTextureID)(uintptr_t)t.srv,
++                         ImVec2(x0, y0), ImVec2(x0 + gl[2] * k, y0 + h),
++                         ImVec2((float)gl[0] / t.w, (float)gl[1] / t.h),
++                         ImVec2((float)(gl[0] + gl[2]) / t.w, (float)(gl[1] + (int)t.line) / t.h),
++                         col(c));
++        }
++        x += titled_advance(*s, k);
++    }
++}
++
 +} /* namespace */
++
++extern "C" int xbox_D3D8SetNoticeFont(const unsigned char *rgba, unsigned w, unsigned h,
++                                      unsigned line, float middle, const short glyphs[95][3])
++{
++    if (!rgba || !glyphs || w < 8 || h < 8 || w > 2048 || h > 2048 || !line || line > h)
++        return 0;
++    for (int i = 0; i < 95; i++) {
++        const short *gl = glyphs[i];
++        if (gl[0] < 0 || gl[1] < 0 || gl[2] < 0 ||
++            (unsigned)(gl[0] + gl[2]) > w || gl[1] + line > h)
++            return 0;
++    }
++    try {
++        g_title_font.rgba.assign(rgba, rgba + (size_t)w * h * 4);
++    } catch (const std::bad_alloc &) {
++        g_title_font.rgba.clear();
++        return 0;
++    }
++    g_title_font.w = w;
++    g_title_font.h = h;
++    g_title_font.line = line;
++    g_title_font.middle = middle;
++    memcpy(g_title_font.glyphs, glyphs, sizeof g_title_font.glyphs);
++    return 1;
++}
 +
 +extern "C" void d3d8_notice_set(const char *s)
 +{
@@ -197,19 +362,32 @@ index 87be076..dbf809f 100644
 +
 +    /* A dark strip around the line, in the middle and 16 units up from the
 +     * bottom of the picture. */
-+    const float u = U, sp = 1.4f * u, bh = 29.0f * u;
-+    const float tw = spaced_w(g.notice, g_notice, sp), bw = tw + 16.0f * u;
++    const bool titled = title_font_has(g_notice) && title_font_ready();
++    const float u = U, sp = titled ? 0.0f : 1.4f * u, bh = 29.0f * u;
++    const float k = titled ? 20.0f * u / (float)g_title_font.line : 0.0f;
++    const float tw = titled ? titled_w(g_notice, k) : spaced_w(g.notice, g_notice, sp);
++    const float bw = tw + 20.0f * u;
 +    const float bottom = pic_h ? (float)(pic_y + pic_h) : (float)h;
 +    const float x0 = floorf(((float)w - bw) * 0.5f), y1 = floorf(bottom - 16.0f * u);
 +    Rgba back = hex(0x08101E, 0.74f), ink = hex(0xDFE6F5);
 +    back.a *= a;
 +    ink.a *= a;
 +    rect(Box{ x0, y1 - bh, x0 + bw, y1 }, back);
-+    spaced(g.notice, x0 + 8.0f * u, y1 - bh * 0.5f - g.notice->FontSize * 0.5f, ink, g_notice, sp);
++    const float cy = y1 - bh * 0.5f;
++    if (titled)
++        titled_text(x0 + 10.0f * u, cy, k, ink, g_notice);
++    else
++        spaced(g.notice, x0 + 10.0f * u, cy - g.notice->FontSize * 0.5f, ink, g_notice, sp);
 +    end_frame(out, w, h);
  }
  
  extern "C" void d3d8_menu_shutdown(void)
+ {
+     font_texture_release();
++    title_font_release();
+     rhi_buffer_destroy(g.vb);  g.vb = NULL; g.vb_cap = 0;
+     rhi_buffer_destroy(g.ib);  g.ib = NULL; g.ib_cap = 0;
+     rhi_buffer_destroy(g.cb);  g.cb = NULL;
 diff --git a/src/d3d/d3d8_overlay.c b/src/d3d/d3d8_overlay.c
 index ce1c2eb..1825b2d 100644
 --- a/src/d3d/d3d8_overlay.c
@@ -288,6 +466,26 @@ index 0dd2e0b..9de6dfa 100644
  
      /* Apply samplers for all 4 texture stages */
      {
+diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
+index 84e7b66..edc9f5e 100644
+--- a/src/d3d/d3d8_xbox.h
++++ b/src/d3d/d3d8_xbox.h
+@@ -1475,6 +1475,15 @@ void xbox_D3D8InterpEnd(void);
+    register and nothing is taken for affine. */
+ void xbox_D3D8SetInterpRegisters(int projection, int affine_first, int affine_count);
+ 
++/* A title's own lettering for the notices over the picture (d3d8_notice_set
++   in d3d8_overlay.h; otherwise one of the host's fonts): `rgba`, width x
++   height, white letters `line` pixels tall, the middle of a capital `middle`
++   pixels down. glyphs[c - 32] is the x, y and width of character c in it, a
++   width of 0 for one it has not; a space has only the width. Copied. 0 when
++   it cannot be used. Before the first frame. */
++int xbox_D3D8SetNoticeFont(const unsigned char *rgba, unsigned width, unsigned height,
++                           unsigned line, float middle, const short glyphs[95][3]);
++
+ /**
+  * Present frame and pump window messages.
+  * Called from recompiled game code (replaces RW driver Present path).
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
 index 934cccc..abc385e 100644
 --- a/src/hle/hle_d3d8.c
