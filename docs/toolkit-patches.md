@@ -1343,3 +1343,17 @@ Each one, with the reason it exists:
   depth and raster states made once are kept; a pushed run of indices is
   copied in one go; SetViewport's trace switch is looked up once. Within
   measuring noise on the same machine.
+- **0108-lifted-registers-in-locals** (`tools/recomp/localregs.py`, its
+  test, `translator.py`; `tools/conformance` lifts the same way). The game's
+  own code keeps the guest's registers in C locals, which the compiler keeps
+  in the CPU's registers. Every use of one was a load or a store of a
+  thread-local global. A function copies in the ones it uses, puts them back
+  before a call, a hook or a return, and copies them in again after a call;
+  a function that uses anything `localregs.py` does not know to be safe is
+  left on the globals (about 1 in 100). Work per frame on a 9800X3D, MSVC:
+  at sea 2.8 -> 1.6 ms, a ship battle 3.3 -> 2.4 ms, the governor's house
+  5.0 -> 3.5 ms. Built with clang the cut is similar or larger.
+  A crash report's or watchpoint's (`RECOMP_WATCH_WRITE`) registers and
+  guest stack are now those of the last call rather than of the
+  instruction; lifting with `RECOMP_LOCAL_REGS=0` in the environment gets
+  them exact.
