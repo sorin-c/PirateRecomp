@@ -107,14 +107,6 @@ Other revisions and the Xbox 360 and PC versions are not supported.
    each version.
 5. Press **Set Sail**, then **Play**.
 
-> [!WARNING]
-> **Updating from v0.4.x:** the old updater can delete files you keep inside the
-> PirateRecomp folder, such as a disc image beside `PirateRecomp.exe`. Move them out of
-> that folder before you press **Update**, or unpack the new zip into a new folder.
-> From v0.5.0 on, updates keep extra files and folders beside the launcher whose names
-> the new release doesn't use. Still keep your own files out of the release's own
-> folders (such as `bin`), which are replaced whole.
-
 ### Where your files are
 
 The game, `pirates.ini` and your saves (in `game\UDATA`) go in
