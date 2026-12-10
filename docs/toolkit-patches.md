@@ -1357,3 +1357,15 @@ Each one, with the reason it exists:
   guest stack are now those of the last call rather than of the
   instruction; lifting with `RECOMP_LOCAL_REGS=0` in the environment gets
   them exact.
+- **0109-start-up-settings-notice** (`src/d3d/d3d8_menu.cpp`,
+  `d3d8_overlay.c/.h`, `d3d8_device.c`, `d3d8_states.c`, `d3d8_internal.h`,
+  `src/hle/hle_d3d8.c`). As the game starts, "Press F2
+  or Select + Start to open the Settings" fades in at the bottom of the
+  picture, stays three seconds and fades out, drawn by the settings panel's
+  renderer (`d3d8_notice_set`). Once per run; opening the menu ends it. Its
+  clock runs only while frames are presented, so loading does not use it up.
+  `xbox_D3D8SetNoticeFont` gives it a title's lettering: `src/notice_font.c`
+  reads the menus' font from the player's `assets/Bootup.FPK`. Without it the
+  notice is in one of the host's fonts.
+  The first scissored draw after a present sends the title's rectangle again
+  (`d3d8_device.c`, `d3d8_states.c`); the settings panel left its own.

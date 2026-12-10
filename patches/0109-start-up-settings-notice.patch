@@ -1,0 +1,507 @@
+diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
+index 16b6249..967949f 100644
+--- a/src/d3d/d3d8_device.c
++++ b/src/d3d/d3d8_device.c
+@@ -880,6 +880,9 @@ static void present_scene(void)
+      * stretch: white text stays at paper white. */
+     rhi_swapchain_mark_scene();
+     d3d8_overlay_present(rhi_swapchain_view(), s->swap_width, s->swap_height, fit.x, fit.y, fit.h);
++    /* The settings panel and the start-up notice set a scissor of their own:
++     * the next draw that wants the title's sends it again. */
++    d3d8_states_forget_scissor();
+     d3d8_touch_draw(rhi_swapchain_view(), s->swap_width, s->swap_height);
+     keep_presented();
+ }
+diff --git a/src/d3d/d3d8_internal.h b/src/d3d/d3d8_internal.h
+index c947fa1..f832701 100644
+--- a/src/d3d/d3d8_internal.h
++++ b/src/d3d/d3d8_internal.h
+@@ -438,6 +438,7 @@ void    d3d8_states_shutdown(void);
+ 
+ /* Apply current D3D8 render states as D3D11 state objects */
+ void    d3d8_states_apply(void);
++void    d3d8_states_forget_scissor(void);    /* something else set it: send the title's again */
+ 
+ /* Create sampler state from TSS and apply to slot */
+ void    d3d8_states_apply_sampler(DWORD stage);
+diff --git a/src/d3d/d3d8_menu.cpp b/src/d3d/d3d8_menu.cpp
+index 87be076..d15cc89 100644
+--- a/src/d3d/d3d8_menu.cpp
++++ b/src/d3d/d3d8_menu.cpp
+@@ -37,7 +37,10 @@
+ #include <stdlib.h>
+ #include <string.h>
+ 
++#include <chrono>
+ #include <mutex>
++#include <new>
++#include <vector>
+ 
+ #if defined(_WIN32)
+ #ifndef NOMINMAX
+@@ -167,7 +170,7 @@ struct Gpu {
+     RhiRasterState *raster;
+     float           font_u;             /* the scale the atlas was built for */
+     ImFont         *body, *body_bold, *small, *small_bold, *title, *heading;
+-    ImFont         *tab, *tab_bold, *card_title, *card_text;
++    ImFont         *tab, *tab_bold, *card_title, *card_text, *notice;
+ } g;
+ 
+ void gpu_fail(const char *what)
+@@ -240,7 +243,7 @@ bool gpu_create()
+         sd.max_anisotropy = 1;
+         sd.compare = RHI_CMP_ALWAYS;
+         sd.min_lod = 0.0f;
+-        sd.max_lod = 0.0f;
++        sd.max_lod = 8.0f;              /* the notice's lettering has mips */
+         if (!(g.sampler = rhi_sampler_create(&sd))) { gpu_fail("the sampler"); return false; }
+     }
+     {
+@@ -304,6 +307,90 @@ ImFont *add_font(const char *const *files, float px)
+     return io.Fonts->AddFontDefault(&def);
+ }
+ 
++/* A title's own lettering for the notice (xbox_D3D8SetNoticeFont). */
++struct TitleFont {
++    std::vector<unsigned char> rgba;    /* empty: there is none */
++    unsigned w = 0, h = 0, line = 0;
++    float    middle = 0.0f;
++    short    glyphs[95][3] = {};
++    RhiImage *img = NULL;
++    RhiView  *srv = NULL;
++} g_title_font;
++
++void title_font_release()
++{
++    rhi_view_destroy(g_title_font.srv);  g_title_font.srv = NULL;
++    rhi_image_destroy(g_title_font.img); g_title_font.img = NULL;
++}
++
++/* Its texture, with two smaller levels for small windows: true when it can
++ * be drawn with. A failure is for good, and the notice is in g.notice. */
++bool title_font_ready()
++try {
++    TitleFont &t = g_title_font;
++    enum { LEVELS = 3 };
++
++    if (t.srv) return true;
++    if (t.rgba.empty()) return false;
++    std::vector<unsigned char> level[LEVELS];
++    RhiSubresourceData init[LEVELS];
++    level[0] = t.rgba;
++    for (unsigned i = 0, w = t.w, h = t.h; i < LEVELS; i++, w /= 2, h /= 2) {
++        init[i].data = level[i].data();
++        init[i].row_pitch = w * 4u;
++        init[i].slice_pitch = w * h * 4u;
++        if (i + 1 == LEVELS)
++            break;
++        /* Each texel the mean of four, the colours by their alpha. */
++        level[i + 1].resize((size_t)(w / 2) * (h / 2) * 4);
++        for (unsigned y = 0; y < h / 2; y++) {
++            for (unsigned x = 0; x < w / 2; x++) {
++                const unsigned char *p = &level[i][((size_t)y * 2 * w + x * 2) * 4];
++                const unsigned char *q[4] = { p, p + 4, p + w * 4, p + w * 4 + 4 };
++                unsigned a = 0, c[3] = { 0, 0, 0 };
++                for (int k = 0; k < 4; k++) {
++                    a += q[k][3];
++                    for (int j = 0; j < 3; j++) c[j] += q[k][j] * q[k][3];
++                }
++                unsigned char *o = &level[i + 1][((size_t)y * (w / 2) + x) * 4];
++                for (int j = 0; j < 3; j++) o[j] = (unsigned char)(a ? c[j] / a : 0);
++                o[3] = (unsigned char)(a / 4);
++            }
++        }
++    }
++    RhiImageDesc td;
++    memset(&td, 0, sizeof td);
++    td.type = RHI_IMAGE_2D;
++    td.width = t.w;
++    td.height = t.h;
++    td.depth = 1;
++    td.mip_levels = LEVELS;
++    td.format = RHI_FORMAT_R8G8B8A8_UNORM;
++    td.samples = 1;
++    td.usage = RHI_USAGE_IMMUTABLE;
++    td.bind = RHI_BIND_SAMPLED;
++    if ((t.img = rhi_image_create(&td, init)) != NULL)
++        t.srv = rhi_view_create(t.img, RHI_VIEW_SAMPLED, NULL);
++    if (!t.srv) {
++        title_font_release();
++        t.rgba.clear();
++    }
++    return t.srv != NULL;
++} catch (const std::bad_alloc &) {
++    g_title_font.rgba.clear();
++    return false;
++}
++
++/* Whether it has every letter of the notice. */
++bool title_font_has(const char *s)
++{
++    for (; *s; s++) {
++        const unsigned c = (unsigned char)*s;
++        if (c < 32 || c > 126 || g_title_font.glyphs[c - 32][2] <= 0) return false;
++    }
++    return true;
++}
++
+ void font_texture_release()
+ {
+     rhi_view_destroy(g.font_srv);  g.font_srv = NULL;
+@@ -321,6 +408,7 @@ bool fonts_for(float u)
+     static const char *const regular[] = { "segoeui.ttf", "arial.ttf", NULL };
+     static const char *const semibold[] = { "seguisb.ttf", "segoeuib.ttf", "arialbd.ttf", NULL };
+     static const char *const bold[] = { "segoeuib.ttf", "seguisb.ttf", "arialbd.ttf", NULL };
++    static const char *const narrow[] = { "bahnschrift.ttf", "segoeui.ttf", "arial.ttf", NULL };
+     static const char *const serif_bold[] = { "georgiab.ttf", "timesbd.ttf", "seguisb.ttf", NULL };
+     ImGuiIO &io = ImGui::GetIO();
+ 
+@@ -336,6 +424,7 @@ bool fonts_for(float u)
+     g.tab_bold   = add_font(serif_bold, 13.0f * u);    /* buttons */
+     g.card_title = add_font(serif_bold, 17.0f * u);
+     g.card_text  = add_font(regular,    14.5f * u);
++    g.notice     = add_font(narrow,     15.0f * u);
+     if (!io.Fonts->Build()) { gpu_fail("the font atlas"); return false; }
+ 
+     unsigned char *px = NULL;
+@@ -890,6 +979,41 @@ bool submit(ImDrawData *dd, RhiView *out, unsigned w, unsigned h)
+     return true;
+ }
+ 
++/* A frame of ImGui's over a w x h window whose picture is pic_h tall, with
++ * the fonts at its size; `dl` and `U` are set for drawing. end_frame draws
++ * it over `out`; both are false when they could not. */
++bool begin_frame(unsigned w, unsigned h, unsigned pic_h)
++{
++    /* One layout unit: the design is 1280x720; the panel stays inside the
++     * window whatever its shape, and follows the picture's height. */
++    float u = (float)(pic_h ? pic_h : h) / 720.0f;
++    if (u * (PANEL_W + 40.0f) > (float)w) u = (float)w / (PANEL_W + 40.0f);
++    if (u * (PANEL_H + 20.0f) > (float)h) u = (float)h / (PANEL_H + 20.0f);
++    if (u < 0.25f) u = 0.25f;           /* only a window too small to read anyway */
++    ImGui::SetCurrentContext(g.ctx);
++    if (!fonts_for(u)) return false;
++    U = u;
++
++    ImGuiIO &io = ImGui::GetIO();
++    io.DisplaySize = ImVec2((float)w, (float)h);
++    io.DeltaTime = 1.0f / 60.0f;
++    ImGui::NewFrame();
++    dl = ImGui::GetForegroundDrawList();
++    return true;
++}
++
++bool end_frame(RhiView *out, unsigned w, unsigned h)
++{
++    ImGui::Render();
++    if (g.failed) return false;
++
++    RhiOutputState saved;
++    rhi_output_save(&saved);
++    bool drawn = submit(ImGui::GetDrawData(), out, w, h);
++    rhi_output_restore(&saved);
++    return drawn && !g.failed;
++}
++
+ } /* namespace */
+ 
+ /* ---- the C side ---------------------------------------------------------- */
+@@ -957,39 +1081,163 @@ extern "C" int d3d8_menu_present(RhiView *out, unsigned w, unsigned h,
+     if (!out || !w || !h) return 0;
+     if (!gpu_create()) return 0;
+ 
+-    /* One layout unit: the design is 1280x720; the panel stays inside the
+-     * window whatever its shape, and follows the picture's height. */
+-    float u = (float)(pic_h ? pic_h : h) / 720.0f;
+-    if (u * (PANEL_W + 40.0f) > (float)w) u = (float)w / (PANEL_W + 40.0f);
+-    if (u * (PANEL_H + 20.0f) > (float)h) u = (float)h / (PANEL_H + 20.0f);
+-    if (u < 0.25f) u = 0.25f;           /* only a window too small to read anyway */
+-    ImGui::SetCurrentContext(g.ctx);
+-    if (!fonts_for(u)) return 0;
+-    U = u;
+-
+-    ImGuiIO &io = ImGui::GetIO();
+-    io.DisplaySize = ImVec2((float)w, (float)h);
+-    io.DeltaTime = 1.0f / 60.0f;
+-    ImGui::NewFrame();
+-    dl = ImGui::GetForegroundDrawList();
++    if (!begin_frame(w, h, pic_h)) return 0;
++    const float u = U;
+     float px0 = floorf(((float)w - PANEL_W * u) * 0.5f);
+     float pic_cy = pic_h ? (float)pic_y + (float)pic_h * 0.5f : (float)h * 0.5f;
+     float py0 = floorf(pic_cy - PANEL_H * u * 0.5f);
+     if (py0 < 0) py0 = 0;
+     layout_and_draw(m, (float)w, (float)h, px0, py0);
+-    ImGui::Render();
+-    if (g.failed) return 0;
++    return end_frame(out, w, h) ? 1 : 0;
++}
+ 
+-    RhiOutputState saved;
+-    rhi_output_save(&saved);
+-    bool drawn = submit(ImGui::GetDrawData(), out, w, h);
+-    rhi_output_restore(&saved);
+-    return drawn && !g.failed ? 1 : 0;
++/* ---- the notice ----------------------------------------------------------
++ *
++ * Presenting thread only. */
++
++namespace {
++
++const double NOTICE_IN = 0.5, NOTICE_HOLD = 3.0, NOTICE_OUT = 1.0;     /* seconds */
++
++char   g_notice[96];                    /* in capitals; empty for none */
++double g_notice_shown;                  /* seconds of it shown so far */
++bool   g_notice_begun;                  /* drawn once: g_notice_last is set */
++std::chrono::steady_clock::time_point g_notice_last;
++
++/* Text in the title's lettering, k window pixels to one of its own. A word
++ * space is a little wider than the font's, as these are capitals, and the
++ * plus larger. */
++const float PLUS_SCALE = 2.0f; /* Sirona's is under half a capital tall */
++
++inline float titled_advance(char ch, float k)
++{
++    const unsigned c = (unsigned char)ch;
++    if (c < 32 || c > 126) return 0.0f;
++    const float w = (float)g_title_font.glyphs[c - 32][2];
++    if (c == '+') return w * PLUS_SCALE * k;
++    return (c == ' ' ? w + 4.0f : w > 0.0f ? w + 1.0f : 0.0f) * k;
++}
++
++float titled_w(const char *s, float k)
++{
++    float w = 0.0f;
++    for (; *s; s++) w += titled_advance(*s, k);
++    return w;
++}
++
++/* With the middle of its capitals at cy. */
++void titled_text(float x, float cy, float k, Rgba c, const char *s)
++{
++    const TitleFont &t = g_title_font;
++    for (; *s; s++) {
++        const unsigned ch = (unsigned char)*s;
++        if (ch > 32 && ch <= 126 && t.glyphs[ch - 32][2] > 0) {
++            const short *gl = t.glyphs[ch - 32];
++            const float x0 = floorf(x), gk = ch == '+' ? k * PLUS_SCALE : k;
++            const float y0 = floorf(cy - t.middle * gk);
++            dl->AddImage((ImTextureID)(uintptr_t)t.srv,
++                         ImVec2(x0, y0), ImVec2(x0 + gl[2] * gk, y0 + (float)t.line * gk),
++                         ImVec2((float)gl[0] / t.w, (float)gl[1] / t.h),
++                         ImVec2((float)(gl[0] + gl[2]) / t.w, (float)(gl[1] + (int)t.line) / t.h),
++                         col(c));
++        }
++        x += titled_advance(*s, k);
++    }
++}
++
++} /* namespace */
++
++extern "C" int xbox_D3D8SetNoticeFont(const unsigned char *rgba, unsigned w, unsigned h,
++                                      unsigned line, float middle, const short glyphs[95][3])
++{
++    if (!rgba || !glyphs || w < 8 || h < 8 || w > 2048 || h > 2048 || !line || line > h)
++        return 0;
++    for (int i = 0; i < 95; i++) {
++        const short *gl = glyphs[i];
++        if (gl[0] < 0 || gl[1] < 0 || gl[2] < 0 ||
++            (unsigned)(gl[0] + gl[2]) > w || gl[1] + line > h)
++            return 0;
++    }
++    try {
++        g_title_font.rgba.assign(rgba, rgba + (size_t)w * h * 4);
++    } catch (const std::bad_alloc &) {
++        g_title_font.rgba.clear();
++        return 0;
++    }
++    g_title_font.w = w;
++    g_title_font.h = h;
++    g_title_font.line = line;
++    g_title_font.middle = middle;
++    memcpy(g_title_font.glyphs, glyphs, sizeof g_title_font.glyphs);
++    return 1;
++}
++
++extern "C" void d3d8_notice_set(const char *s)
++{
++    size_t i;
++    for (i = 0; s && s[i] && i < sizeof g_notice - 1; i++)
++        g_notice[i] = (s[i] >= 'a' && s[i] <= 'z') ? (char)(s[i] - 32) : s[i];
++    g_notice[i] = '\0';
++    g_notice_shown = 0.0;
++    g_notice_begun = false;
++}
++
++extern "C" void d3d8_notice_present(RhiView *out, unsigned w, unsigned h,
++                                    unsigned pic_x, unsigned pic_y, unsigned pic_h)
++{
++    (void)pic_x;                        /* the picture is centred across the window */
++    if (!g_notice[0] || !out || !w || !h) return;
++
++    /* The time since the last present, a long gap between two (the title
++     * loading, its window being dragged) counting as a quarter of a second.
++     * Read before the fonts are made, which the first frame may spend more
++     * than one on. */
++    const auto now = std::chrono::steady_clock::now();
++    if (g_notice_begun) {
++        const double dt = std::chrono::duration<double>(now - g_notice_last).count();
++        g_notice_shown += dt < 0.25 ? dt : 0.25;
++    }
++    g_notice_begun = true;
++    g_notice_last = now;
++
++    const double t = g_notice_shown, out_at = NOTICE_IN + NOTICE_HOLD;
++    if (t >= out_at + NOTICE_OUT) {
++        g_notice[0] = '\0';
++        return;
++    }
++    float a = 1.0f;
++    if (t < NOTICE_IN)
++        a = (float)(t / NOTICE_IN);
++    else if (t > out_at)
++        a = (float)(1.0 - (t - out_at) / NOTICE_OUT);
++
++    if (!gpu_create() || !begin_frame(w, h, pic_h)) return;
++
++    /* A dark strip around the line, in the middle and 16 units up from the
++     * bottom of the picture. */
++    const bool titled = title_font_has(g_notice) && title_font_ready();
++    const float u = U, sp = titled ? 0.0f : 1.4f * u, bh = 29.0f * u;
++    const float k = titled ? 20.0f * u / (float)g_title_font.line : 0.0f;
++    const float tw = titled ? titled_w(g_notice, k) : spaced_w(g.notice, g_notice, sp);
++    const float bw = tw + 20.0f * u;
++    const float bottom = pic_h ? (float)(pic_y + pic_h) : (float)h;
++    const float x0 = floorf(((float)w - bw) * 0.5f), y1 = floorf(bottom - 16.0f * u);
++    Rgba back = hex(0x08101E, 0.74f), ink = hex(0xDFE6F5);
++    back.a *= a;
++    ink.a *= a;
++    rect(Box{ x0, y1 - bh, x0 + bw, y1 }, back);
++    const float cy = y1 - bh * 0.5f;
++    if (titled)
++        titled_text(x0 + 10.0f * u, cy, k, ink, g_notice);
++    else
++        spaced(g.notice, x0 + 10.0f * u, cy - g.notice->FontSize * 0.5f, ink, g_notice, sp);
++    end_frame(out, w, h);
+ }
+ 
+ extern "C" void d3d8_menu_shutdown(void)
+ {
+     font_texture_release();
++    title_font_release();
+     rhi_buffer_destroy(g.vb);  g.vb = NULL; g.vb_cap = 0;
+     rhi_buffer_destroy(g.ib);  g.ib = NULL; g.ib_cap = 0;
+     rhi_buffer_destroy(g.cb);  g.cb = NULL;
+diff --git a/src/d3d/d3d8_overlay.c b/src/d3d/d3d8_overlay.c
+index ce1c2eb..1825b2d 100644
+--- a/src/d3d/d3d8_overlay.c
++++ b/src/d3d/d3d8_overlay.c
+@@ -446,6 +446,11 @@ void d3d8_overlay_present(RhiView *out, unsigned width, unsigned height,
+     const char *text = g_want_menu[0] ? (panel ? "" : g_want_menu) : g_want;
+     int centred = g_want_menu[0] != '\0' && !panel;
+ 
++    if (g_want_menu[0])
++        d3d8_notice_set(NULL);      /* the menu it tells of is open */
++    else
++        d3d8_notice_present(out, width, height, pic_x, pic_y, pic_h);
++
+     if (scale < 1) scale = 1;
+     if (!text[0] || !out || !width || !height)
+         return;
+diff --git a/src/d3d/d3d8_overlay.h b/src/d3d/d3d8_overlay.h
+index a360e87..d187dab 100644
+--- a/src/d3d/d3d8_overlay.h
++++ b/src/d3d/d3d8_overlay.h
+@@ -137,6 +137,18 @@ int  d3d8_menu_present(RhiView *out, unsigned w, unsigned h,
+                        unsigned pic_x, unsigned pic_y, unsigned pic_h);
+ void d3d8_menu_shutdown(void);
+ 
++/* ---- a notice at the bottom of the picture --------------------------------
++ *
++ * One line that fades in, stays three seconds and fades out, drawn with the
++ * panel's renderer and in capitals: "press F2 for the settings" as the game
++ * starts. NULL or "" takes it down. The panel opening ends it. Drawn by every
++ * present, like the line above; its clock runs only while frames are being
++ * presented, so a pause in a title's loading does not use it up. Called on
++ * the presenting thread. */
++void d3d8_notice_set(const char *text);
++void d3d8_notice_present(RhiView *out, unsigned w, unsigned h,
++                         unsigned pic_x, unsigned pic_y, unsigned pic_h);
++
+ /* Releases everything. Called from the device teardown. */
+ void d3d8_overlay_shutdown(void);
+ 
+diff --git a/src/d3d/d3d8_states.c b/src/d3d/d3d8_states.c
+index 0dd2e0b..9de6dfa 100644
+--- a/src/d3d/d3d8_states.c
++++ b/src/d3d/d3d8_states.c
+@@ -482,12 +482,19 @@ void d3d8_states_shutdown(void)
+     g_last_raster_hash = 0;
+ }
+ 
++/* The last draw had scissoring on and its rectangle is the output's still. */
++static BOOL g_scissor_sent;
++
++void d3d8_states_forget_scissor(void)
++{
++    g_scissor_sent = FALSE;
++}
++
+ void d3d8_states_apply(void)
+ {
+     const DWORD *rs = d3d8_GetRenderStates();
+     float blend_factor[4] = { 1, 1, 1, 1 };
+     static RhiRect last_scissor;
+-    static BOOL last_scissor_on;
+     RhiRect scissor;
+     BOOL scissor_on;
+ 
+@@ -507,11 +514,11 @@ void d3d8_states_apply(void)
+         rhi_set_raster_state(g_raster_state);
+     /* The rectangle only matters while the rasterizer state has scissoring
+      * on, and is re-sent only when it changes. */
+-    if (scissor_on && (!last_scissor_on || memcmp(&scissor, &last_scissor, sizeof scissor) != 0)) {
++    if (scissor_on && (!g_scissor_sent || memcmp(&scissor, &last_scissor, sizeof scissor) != 0)) {
+         rhi_set_scissor(&scissor);
+         last_scissor = scissor;
+     }
+-    last_scissor_on = scissor_on;
++    g_scissor_sent = scissor_on;
+ 
+     /* Apply samplers for all 4 texture stages */
+     {
+diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
+index 84e7b66..edc9f5e 100644
+--- a/src/d3d/d3d8_xbox.h
++++ b/src/d3d/d3d8_xbox.h
+@@ -1475,6 +1475,15 @@ void xbox_D3D8InterpEnd(void);
+    register and nothing is taken for affine. */
+ void xbox_D3D8SetInterpRegisters(int projection, int affine_first, int affine_count);
+ 
++/* A title's own lettering for the notices over the picture (d3d8_notice_set
++   in d3d8_overlay.h; otherwise one of the host's fonts): `rgba`, width x
++   height, white letters `line` pixels tall, the middle of a capital `middle`
++   pixels down. glyphs[c - 32] is the x, y and width of character c in it, a
++   width of 0 for one it has not; a space has only the width. Copied. 0 when
++   it cannot be used. Before the first frame. */
++int xbox_D3D8SetNoticeFont(const unsigned char *rgba, unsigned width, unsigned height,
++                           unsigned line, float middle, const short glyphs[95][3]);
++
+ /**
+  * Present frame and pump window messages.
+  * Called from recompiled game code (replaces RW driver Present path).
+diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
+index 934cccc..abc385e 100644
+--- a/src/hle/hle_d3d8.c
++++ b/src/hle/hle_d3d8.c
+@@ -3578,6 +3578,10 @@ static void overlay_frame(void)
+         fprintf(stderr, "[HLE-D3D8] F8 shows the frame rate on screen, F10 steps the "
+                 "frame cap (now %s)\n", xbox_Nv2aFlipGateModeName());
+         fflush(stderr);
++        /* Once, as the title starts. */
++        d3d8_notice_set(SHADOW_KEY_F2 >= 0
++                            ? "Press F2 or Select + Start to open the Settings"
++                            : "Press Select + Start to open the Settings");
+     }
+ 
+     {

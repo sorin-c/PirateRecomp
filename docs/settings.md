@@ -19,7 +19,8 @@ in either shows up in the other.
 
 Press **F2**, or **Start + Back** together on a controller, to open a settings
 panel over the game. While it is open, the game receives no input. Start or
-Back pressed alone still reaches the game as usual.
+Back pressed alone still reaches the game as usual. A notice at the bottom
+of the screen says so for a few seconds as the game starts.
 
 | Setting | Applies |
 | --- | --- |
