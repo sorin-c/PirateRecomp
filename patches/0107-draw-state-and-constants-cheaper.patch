@@ -266,17 +266,19 @@ index 74031c8..e987a2a 100644
  
      rhi_set_uniform_buffers(RHI_STAGE_PIXEL, 0, 1, &g_ps_cb);
 diff --git a/src/d3d/d3d8_states.c b/src/d3d/d3d8_states.c
-index e2a6c30..8914c31 100644
+index e2a6c30..0dd2e0b 100644
 --- a/src/d3d/d3d8_states.c
 +++ b/src/d3d/d3d8_states.c
-@@ -127,6 +127,45 @@ static DWORD hash_raster_states(const DWORD *rs, BOOL scissor)
+@@ -127,6 +127,51 @@ static DWORD hash_raster_states(const DWORD *rs, BOOL scissor)
   * State object creation
   * ================================================================ */
  
 +/* State objects made so far, by their descriptions, so that going back to one
 + * -- which a frame's draws do a hundred times over -- does not make it again.
 + * The oldest gives way; states are bound again at every draw
-+ * (d3d8_states_apply), so one given way is never left bound. */
++ * (d3d8_states_apply), so one given way is never left bound.
++ * Forgotten rather than destroyed when a device is made again without the
++ * old one's shutdown: they are the old device's. */
 +#define STATE_CACHE 32
 +#define DEFINE_STATE_CACHE(name, Desc, State, create, destroy)                  \
 +    static struct { Desc d; State *s; } name##_cache[STATE_CACHE];              \
@@ -297,6 +299,10 @@ index e2a6c30..8914c31 100644
 +        }                                                                       \
 +        return s;                                                               \
 +    }                                                                           \
++    static void name##_state_forget(void)                                       \
++    {                                                                           \
++        memset(name##_cache, 0, sizeof name##_cache);                           \
++    }                                                                           \
 +    static void name##_state_shutdown(void)                                     \
 +    {                                                                           \
 +        UINT i;                                                                 \
@@ -315,7 +321,7 @@ index e2a6c30..8914c31 100644
  static void update_blend_state(const DWORD *rs)
  {
      DWORD hash = hash_blend_states(rs);
-@@ -135,9 +174,6 @@ static void update_blend_state(const DWORD *rs)
+@@ -135,9 +180,6 @@ static void update_blend_state(const DWORD *rs)
      if (hash == g_last_blend_hash && g_blend_state) return;
      g_last_blend_hash = hash;
  
@@ -325,7 +331,7 @@ index e2a6c30..8914c31 100644
      memset(&bd, 0, sizeof(bd));
      bd.enable = rs[D3DRS_ALPHABLENDENABLE] ? 1 : 0;
      bd.src = d3d8_to_rhi_blend(rs[D3DRS_SRCBLEND]);
-@@ -148,7 +184,7 @@ static void update_blend_state(const DWORD *rs)
+@@ -148,7 +190,7 @@ static void update_blend_state(const DWORD *rs)
      bd.op_alpha = bd.op;
      bd.write_mask = rs[D3DRS_COLORWRITEENABLE] & 0x0F;
  
@@ -334,7 +340,7 @@ index e2a6c30..8914c31 100644
      if (!g_blend_state)
          fprintf(stderr, "D3D8: CreateBlendState failed\n");
  }
-@@ -175,10 +211,7 @@ static void update_depth_stencil_state(const DWORD *rs)
+@@ -175,10 +217,7 @@ static void update_depth_stencil_state(const DWORD *rs)
      /* Zeroed padding makes the complete descriptor comparable; the reference
       * is bound separately. */
      if (g_ds_state && memcmp(&dsd, &g_last_ds_desc, sizeof(dsd)) == 0) return;
@@ -346,7 +352,7 @@ index e2a6c30..8914c31 100644
      if (!g_ds_state)
          fprintf(stderr, "D3D8: CreateDepthStencilState failed\n");
      else
-@@ -216,9 +249,6 @@ static void update_rasterizer_state(const DWORD *rs, BOOL scissor)
+@@ -216,9 +255,6 @@ static void update_rasterizer_state(const DWORD *rs, BOOL scissor)
      if (hash == g_last_raster_hash && g_raster_state) return;
      g_last_raster_hash = hash;
  
@@ -356,7 +362,7 @@ index e2a6c30..8914c31 100644
      memset(&rd, 0, sizeof(rd));
  
      switch (rs[D3DRS_FILLMODE]) {
-@@ -244,7 +274,7 @@ static void update_rasterizer_state(const DWORD *rs, BOOL scissor)
+@@ -244,7 +280,7 @@ static void update_rasterizer_state(const DWORD *rs, BOOL scissor)
      rd.multisample = 0;
      rd.antialiased_lines = 0;
  
@@ -365,18 +371,16 @@ index e2a6c30..8914c31 100644
      if (!g_raster_state)
          fprintf(stderr, "D3D8: CreateRasterizerState failed\n");
  }
-@@ -423,18 +453,22 @@ void d3d8_states_apply_sampler(DWORD stage)
-  * Apply all states before draw call
-  * ================================================================ */
+@@ -425,16 +461,20 @@ void d3d8_states_apply_sampler(DWORD stage)
  
-+void d3d8_states_shutdown(void);
-+
  HRESULT d3d8_states_init(void)
  {
 -    /* States are created on first apply */
 +    /* States are created on first apply. A device made again without the old
 +     * one's shutdown starts with none of its. */
-+    d3d8_states_shutdown();
++    blend_state_forget();      g_blend_state = NULL;
++    depth_state_forget();      g_ds_state = NULL;
++    raster_state_forget();     g_raster_state = NULL;
      return S_OK;
  }
  
@@ -393,7 +397,7 @@ index e2a6c30..8914c31 100644
          g_sampler_states[i] = NULL;
      sampler_cache_shutdown();
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
-index 85a3dd2..2938569 100644
+index c6b23c8..934cccc 100644
 --- a/src/hle/hle_d3d8.c
 +++ b/src/hle/hle_d3d8.c
 @@ -5776,11 +5776,13 @@ HLE_EXPORT(D3DDevice_LightEnable)
@@ -413,7 +417,7 @@ index 85a3dd2..2938569 100644
           * where a title computes the rectangle it draws its 3D into. */
          static struct { uint32_t x, y, w, h, from; } seenvp[64];
 diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
-index 9839571..6e68536 100644
+index 9839571..eb48e76 100644
 --- a/src/hle/hle_d3d8_vertex.c
 +++ b/src/hle/hle_d3d8_vertex.c
 @@ -739,6 +739,28 @@ static void w_index(uint32_t i)
@@ -425,7 +429,7 @@ index 9839571..6e68536 100644
 +{
 +    uint32_t k;
 +
-+    if (g_w_nidx + 2u * count <= (1u << 22) &&
++    if (count && g_w_nidx + 2u * count <= (1u << 22) &&
 +        w_grow(&g_w_idx, &g_w_cidx, g_w_nidx + 2u * count)) {
 +        uint32_t *to = g_w_idx + g_w_nidx;
 +

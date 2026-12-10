@@ -36,7 +36,7 @@ index 32be920..23fd551 100644
   * Xbox vertex programs write oPos in render-target pixels. With a scale and
   * offset set, every program undoes that before the rasteriser:
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
-index 5a3168c..85a3dd2 100644
+index 5a3168c..c6b23c8 100644
 --- a/src/hle/hle_d3d8.c
 +++ b/src/hle/hle_d3d8.c
 @@ -4997,57 +4997,96 @@ void hle_d3d8_shadow_draw_indexed(uint32_t xpt, uint32_t count, const uint16_t *
@@ -143,7 +143,7 @@ index 5a3168c..85a3dd2 100644
      *p = saved;
      if (saved.has_declaration)
          shadow_read_declaration(g_shadow_vs_slot, g_shadow_vs);
-+    else if (had && !hle_d3d8_defer_recording() && !hle_d3d8_interp_rec)
++    else if (!hle_d3d8_defer_recording() && !hle_d3d8_interp_rec)
 +        /* A host program can be another shader's too (g_slot_programs). */
 +        host_vsh_set_declaration(p->host, was, had);
      return 1;
