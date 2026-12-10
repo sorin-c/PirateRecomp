@@ -25,7 +25,7 @@ index c947fa1..f832701 100644
  /* Create sampler state from TSS and apply to slot */
  void    d3d8_states_apply_sampler(DWORD stage);
 diff --git a/src/d3d/d3d8_menu.cpp b/src/d3d/d3d8_menu.cpp
-index 87be076..4a3a08d 100644
+index 87be076..d15cc89 100644
 --- a/src/d3d/d3d8_menu.cpp
 +++ b/src/d3d/d3d8_menu.cpp
 @@ -37,7 +37,10 @@
@@ -206,7 +206,7 @@ index 87be076..4a3a08d 100644
  } /* namespace */
  
  /* ---- the C side ---------------------------------------------------------- */
-@@ -957,39 +1081,159 @@ extern "C" int d3d8_menu_present(RhiView *out, unsigned w, unsigned h,
+@@ -957,39 +1081,163 @@ extern "C" int d3d8_menu_present(RhiView *out, unsigned w, unsigned h,
      if (!out || !w || !h) return 0;
      if (!gpu_create()) return 0;
  
@@ -256,12 +256,16 @@ index 87be076..4a3a08d 100644
 +std::chrono::steady_clock::time_point g_notice_last;
 +
 +/* Text in the title's lettering, k window pixels to one of its own. A word
-+ * space is a little wider than the font's, as these are capitals. */
++ * space is a little wider than the font's, as these are capitals, and the
++ * plus larger. */
++const float PLUS_SCALE = 2.0f; /* Sirona's is under half a capital tall */
++
 +inline float titled_advance(char ch, float k)
 +{
 +    const unsigned c = (unsigned char)ch;
 +    if (c < 32 || c > 126) return 0.0f;
 +    const float w = (float)g_title_font.glyphs[c - 32][2];
++    if (c == '+') return w * PLUS_SCALE * k;
 +    return (c == ' ' ? w + 4.0f : w > 0.0f ? w + 1.0f : 0.0f) * k;
 +}
 +
@@ -276,14 +280,14 @@ index 87be076..4a3a08d 100644
 +void titled_text(float x, float cy, float k, Rgba c, const char *s)
 +{
 +    const TitleFont &t = g_title_font;
-+    const float y0 = floorf(cy - t.middle * k), h = (float)t.line * k;
 +    for (; *s; s++) {
 +        const unsigned ch = (unsigned char)*s;
 +        if (ch > 32 && ch <= 126 && t.glyphs[ch - 32][2] > 0) {
 +            const short *gl = t.glyphs[ch - 32];
-+            const float x0 = floorf(x);
++            const float x0 = floorf(x), gk = ch == '+' ? k * PLUS_SCALE : k;
++            const float y0 = floorf(cy - t.middle * gk);
 +            dl->AddImage((ImTextureID)(uintptr_t)t.srv,
-+                         ImVec2(x0, y0), ImVec2(x0 + gl[2] * k, y0 + h),
++                         ImVec2(x0, y0), ImVec2(x0 + gl[2] * gk, y0 + (float)t.line * gk),
 +                         ImVec2((float)gl[0] / t.w, (float)gl[1] / t.h),
 +                         ImVec2((float)(gl[0] + gl[2]) / t.w, (float)(gl[1] + (int)t.line) / t.h),
 +                         col(c));
