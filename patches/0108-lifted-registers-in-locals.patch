@@ -1,0 +1,434 @@
+diff --git a/tools/conformance/corpus_run.py b/tools/conformance/corpus_run.py
+index 647ea2e..520251f 100644
+--- a/tools/conformance/corpus_run.py
++++ b/tools/conformance/corpus_run.py
+@@ -53,6 +53,7 @@ def lift_all(dll_bytes, map_text, wanted):
+     Returns (ordered [(symbol, C)], sections, image_base).
+     """
+     from tools.recomp import config
++    from tools.recomp import localregs
+     from tools.recomp.translator import FunctionTranslator
+ 
+     base, symbols = image.parse_map(map_text)
+@@ -95,7 +96,8 @@ def lift_all(dll_bytes, map_text, wanted):
+                 continue
+             done.add(name)
+             start, end, code = extents[name]
+-            body = translator.translate_function(start, func_db[start])
++            body = localregs.finish(
++                translator.translate_function(start, func_db[start]))
+             order.append((name, body))
+             # An instruction the lifter did not handle becomes a bare comment.
+             # That is a silent no-op: the comparison can still pass while the
+diff --git a/tools/conformance/xbe_run.py b/tools/conformance/xbe_run.py
+index a8e49ea..698aed2 100644
+--- a/tools/conformance/xbe_run.py
++++ b/tools/conformance/xbe_run.py
+@@ -239,6 +239,7 @@ def find_candidates(data, sections, limit, cs):
+ def lift(data, sections, candidates):
+     """Lift each candidate through the real FunctionTranslator."""
+     from tools.recomp import config
++    from tools.recomp import localregs
+     from tools.recomp.translator import FunctionTranslator
+     from .corpus_run import _CONFIG_GLOBALS
+ 
+@@ -255,7 +256,7 @@ def lift(data, sections, candidates):
+             kernel_thunk_addr=0, origin="conformance-xbe")
+         tr = FunctionTranslator(data, func_db)
+         for va, size, _ in candidates:
+-            body = tr.translate_function(va, func_db[va])
++            body = localregs.finish(tr.translate_function(va, func_db[va]))
+             gaps = [l.strip() for l in body.splitlines()
+                     if l.strip().startswith(("/* TODO", "/* FPU:"))]
+             if gaps:
+diff --git a/tools/recomp/localregs.py b/tools/recomp/localregs.py
+new file mode 100644
+index 0000000..bff7f39
+--- /dev/null
++++ b/tools/recomp/localregs.py
+@@ -0,0 +1,201 @@
++"""Keep a lifted function's guest registers in C locals.
++
++The guest registers are thread-local globals (recomp_cpu.h,
++recomp_types_simd.h), because a value made in one lifted function is read in
++the next. Between two calls nothing else can see them, but the C compiler
++cannot know that, so every `esi = eax` was a load and a store of memory, and a
++chain of SSE arithmetic went through memory at each step.
++
++So a lifted function works on locals: it copies the registers it uses out of
++the globals on entry, puts them back before anything that may read them (a
++call, a guest hook, a return) and copies them out again afterwards.
++localize() rewrites the C text of one finished function to do that:
++
++    eax = MEM32(esi);                 l_eax = MEM32(l_esi);
++    RECOMP_ABI_CALL(0x..u, sub_X);    rc_call(RECOMP_ABI_CALL(0x..u, sub_X));
++    return;                           rc_return;
++
++with rc_call and rc_return defined at the top of each function for the
++registers it uses, and undefined at its end.
++
++It only rewrites what it understands. A function that uses any identifier as
++a function that is not listed below as one that leaves the registers alone (the
++setjmp and C++ catch machinery, pushfd, a service trap...) is returned as it
++was, working on the globals; the two kinds mix freely.
++
++A crash report prints the globals, so with this on its registers are the ones
++of the last call rather than of the faulting instruction. Lift with
++RECOMP_LOCAL_REGS=0 in the environment to get them exact.
++"""
++
++import os
++import re
++
++_INT = ("eax", "ecx", "edx", "esp", "ebx", "esi", "edi")
++_XMM = tuple("xmm%d" % i for i in range(8))
++REGISTERS = _INT + _XMM
++
++# Macros and functions that neither read nor write a guest register, other
++# than the ones named in their arguments.
++_PLAIN = re.compile(
++    r"(?:S?MEM(?:8|16|32|64|F|D)|XBOX_PTR|CMP_\w+|TEST_\w+|XMM_\w+|MMX_\w+"
++    r"|SET_(?:LO8|HI8|LO16)|LO8|HI8|LO16|[SZ]X(?:8|16)|PUSH32|POP32|BSWAP32"
++    r"|RO[LR](?:8|16|32)|RC_ROT|fp_(?:push|pop|top|st|st1)"
++    r"|RECOMP_(?:BACKEDGE|FP_PC|FCMP|FCMP_CC|PARITY8|DF_STEP|DIV_CHECK"
++    r"|IDIV_CHECK|ATOMIC_\w+|UNIMPL|UNLIKELY|ICALL_GUARD_HIT|ICALL_GUARD_MISS)"
++    r"|recomp_(?:cvtt?s[sd]2si|fist|frndint|fxam|f80_load|f80_store"
++    r"|int3_reached)"
++    r"|xbox_ReadTimeStampCounter|memcpy|memset"
++    r"|fabs|sqrtf?|sin|cos|tan|atan2?|log2|exp2|pow|fmod|ldexp"
++    r"|if|for|while|switch|return|sizeof|u?int(?:8|16|32|64)_t|float|double"
++    r"|int|uintptr_t)\Z")
++
++# Guest code runs here.
++_CALL_MACRO = re.compile(
++    r"RECOMP_(?:ABI_CALL(?:_POP)?|ICALL(?:_SAFE(?:_AT)?(?:_CC)?)?|ITAIL"
++    r"|GUEST_HOOK)\Z")
++
++# Comments and string literals, which are left alone; then identifiers.
++_TOKEN = re.compile(r"/\*.*?\*/|\"(?:[^\"\\]|\\.)*\"|(?<![\w.])[A-Za-z_]\w*")
++_REG_USE = re.compile(r"\b(?:%s)\b" % "|".join(REGISTERS))
++# The globals by their own names. g_esp is the only one the lifter writes
++# (_fixup_icall_esp_save); it is the register, so it becomes the local too.
++_GLOBAL_USE = re.compile(r"\bg_(?:%s)\b" % "|".join(
++    r for r in REGISTERS if r != "esp"))
++_STRIP = re.compile(r"/\*.*?\*/|\"(?:[^\"\\]|\\.)*\"")
++
++
++class _Unknown(Exception):
++    """Something in the function this does not know to be safe."""
++
++
++def enabled():
++    return os.environ.get("RECOMP_LOCAL_REGS", "1") != "0"
++
++
++def finish(code):
++    """A lifted function's C text (or None) as the build gets it."""
++    return localize(code) if code and enabled() else code
++
++
++def _close_paren(text, i):
++    """Index of the ')' that closes the '(' at text[i]."""
++    depth = 0
++    for k in range(i, len(text)):
++        if text[k] == "(":
++            depth += 1
++        elif text[k] == ")":
++            depth -= 1
++            if depth == 0:
++                return k
++    raise _Unknown(text)
++
++
++def _written(reg, text):
++    """Whether `text` may assign `reg`. Errs toward yes, which only costs a
++    store: any first or last macro argument counts as assigned."""
++    r = r"\b%s\b(?:\.\w+\[[^\]]*\])?" % reg
++    return re.search(
++        r + r"\s*(?:=(?!=)|[-+*/%&|^]=|<<=|>>=|\+\+|--)"
++        r"|(?:\+\+|--|&)\s*\(?\s*" + r +
++        r"|\w\(\s*\(?\s*" + r + r"\s*\)?\s*,"
++        r"|,\s*\(?\s*" + r + r"\s*\)", text) is not None
++
++
++def _rewrite(line):
++    """One line of a function body, with locals for registers and its calls
++    and returns wrapped."""
++    out, pos = [], 0
++    while True:
++        m = _TOKEN.search(line, pos)
++        if not m:
++            out.append(line[pos:])
++            return "".join(out)
++        out.append(line[pos:m.start()])
++        tok, pos = m.group(), m.end()
++        if tok[0] in "/\"":
++            out.append(tok)
++            continue
++        if tok in REGISTERS or tok == "g_esp":
++            out.append("l_" + (tok[2:] if tok == "g_esp" else tok))
++            continue
++        if tok == "return" and line[pos:pos + 1] == ";":
++            out.append("rc_return")
++            continue
++        if line[pos:pos + 1] != "(":
++            out.append(tok)
++            continue
++        if _CALL_MACRO.match(tok) or (line[pos:pos + 2] == "()"
++                                      and not _PLAIN.match(tok)):
++            end = _close_paren(line, pos)
++            if line[end + 1:end + 2] != ";":
++                raise _Unknown(line)
++            call = tok + _rewrite(line[pos:end + 1])
++            out.append("rc_call(" + call + ")")
++            pos = end + 1
++            # A tail call leaves the registers as its callee did.
++            if line.startswith("; return;", pos):
++                out.append("; return;")
++                pos += len("; return;")
++            continue
++        if not _PLAIN.match(tok):
++            raise _Unknown(tok)
++        out.append(tok)
++
++
++def _macro(head, parts):
++    """`#define head do { parts } while (0)`, wrapped at 78 columns."""
++    lines, cur = [], "    #define %s do {" % head
++    for part in list(parts) + ["} while (0)"]:
++        if len(cur) + 1 + len(part) > 76:
++            lines.append(cur + " \\")
++            cur = "        " + part
++        else:
++            cur += " " + part
++    lines.append(cur)
++    return lines
++
++
++def localize(code):
++    """`code` (the C text of one lifted function) working on locals, or
++    unchanged where that is not known to be safe."""
++    lines = code.split("\n")
++    opens = [i for i, ln in enumerate(lines) if ln == "{"]
++    closes = [i for i, ln in enumerate(lines) if ln == "}"]
++    if len(opens) != 1 or len(closes) != 1 or closes[0] < opens[0]:
++        return code
++    start, stop = opens[0] + 1, closes[0]
++    body = lines[start:stop]
++    text = _STRIP.sub(" ", "\n".join(body))
++    if _GLOBAL_USE.search(text):
++        return code
++    found = set(_REG_USE.findall(text))
++    if re.search(r"\bg_esp\b", text):
++        found.add("esp")
++    used = [r for r in REGISTERS if r in found]
++    if not used:
++        return code
++    try:
++        # A preprocessor line is one of the x87 stack macros' (which name no
++        # register); their continuation lines go through like any other.
++        new = [ln if ln.lstrip().startswith("#") or ln.endswith("\\")
++               else _rewrite(ln) for ln in body]
++    except _Unknown:
++        return code
++
++    put = ["g_%s = l_%s;" % (r, r) for r in used
++           if r == "esp" or _written(r, text)]
++    get = ["l_%s = g_%s;" % (r, r) for r in used]
++    ints = [r for r in used if r in _INT]
++    xmms = [r for r in used if r in _XMM]
++    head = []
++    if ints:
++        head.append("    uint32_t %s;" % ", ".join(
++            "l_%s = g_%s" % (r, r) for r in ints))
++    if xmms:
++        head.append("    RecompXmm %s;" % ", ".join(
++            "l_%s = g_%s" % (r, r) for r in xmms))
++    head += _macro("rc_call(...)", put + ["__VA_ARGS__;"] + get)
++    head += _macro("rc_return", put + ["return;"])
++    tail = ["    rc_return;", "    #undef rc_call", "    #undef rc_return"]
++    return "\n".join(lines[:start] + head + new + tail + lines[stop:])
+diff --git a/tools/recomp/test_localregs.py b/tools/recomp/test_localregs.py
+new file mode 100644
+index 0000000..a8617e8
+--- /dev/null
++++ b/tools/recomp/test_localregs.py
+@@ -0,0 +1,147 @@
++"""Lifted functions work on locals (localregs.py): what is rewritten, and
++what is left alone.
++
++That the rewritten code still computes what the guest code does is what
++tools/conformance checks; it lifts through the same pass.
++"""
++
++import os
++import unittest
++from unittest import mock
++
++from . import localregs
++
++
++def _function(*body):
++    return "\n".join(["/**", " * sub_00011000: eax, esi", " */",
++                      "void sub_00011000(void)", "{",
++                      *("    " + ln for ln in body), "}", ""])
++
++
++def _body(code):
++    """The lines of the function after the generated macros."""
++    lines = code.split("\n")
++    at = next(i for i, ln in enumerate(lines) if "#define rc_return" in ln)
++    while lines[at].endswith("\\"):
++        at += 1
++    end = next(i for i, ln in enumerate(lines) if "#undef rc_call" in ln)
++    return [ln.strip() for ln in lines[at + 1:end]]
++
++
++def _macro(code, name):
++    lines = code.split("\n")
++    at = next(i for i, ln in enumerate(lines) if f"#define {name}" in ln)
++    out = []
++    while True:
++        out.append(lines[at].rstrip("\\").strip())
++        if not lines[at].endswith("\\"):
++            return " ".join(out)
++        at += 1
++
++
++class LocalRegistersTest(unittest.TestCase):
++
++    def test_registers_become_locals(self):
++        out = localregs.localize(_function(
++            "PUSH32(esp, esi);", "eax = MEM32(esi + 4);",
++            "xmm0 = XMM_SCALAR(MEMF(eax));", "SET_LO8(eax, LO8(ecx));"))
++        self.assertEqual(_body(out), [
++            "PUSH32(l_esp, l_esi);", "l_eax = MEM32(l_esi + 4);",
++            "l_xmm0 = XMM_SCALAR(MEMF(l_eax));",
++            "SET_LO8(l_eax, LO8(l_ecx));", "rc_return;"])
++        self.assertIn("uint32_t l_eax = g_eax, l_ecx = g_ecx, l_esp = g_esp, "
++                      "l_esi = g_esi;", out)
++        self.assertIn("RecompXmm l_xmm0 = g_xmm0;", out)
++
++    def test_comments_and_strings_keep_the_guest_names(self):
++        out = localregs.localize(_function(
++            'eax = 1; /* mov eax, ecx */',
++            'RECOMP_UNIMPL("rcpss xmm0, eax", 0x1u); /* TODO: eax */'))
++        self.assertEqual(_body(out)[:2], [
++            'l_eax = 1; /* mov eax, ecx */',
++            'RECOMP_UNIMPL("rcpss xmm0, eax", 0x1u); /* TODO: eax */'])
++        self.assertNotIn("l_ecx", out)
++
++    def test_a_call_puts_the_registers_back_and_takes_them_again(self):
++        out = localregs.localize(_function(
++            "eax = esi;",
++            "PUSH32(esp, 0x5u); RECOMP_ABI_CALL_POP(0x1u, sub_00012000, 4u);"
++            " /* call */"))
++        self.assertEqual(_body(out)[1],
++                         "PUSH32(l_esp, 0x5u); rc_call(RECOMP_ABI_CALL_POP("
++                         "0x1u, sub_00012000, 4u)); /* call */")
++        self.assertEqual(
++            _macro(out, "rc_call"),
++            "#define rc_call(...) do { g_eax = l_eax; g_esp = l_esp; "
++            "__VA_ARGS__; l_eax = g_eax; l_esp = g_esp; l_esi = g_esi; "
++            "} while (0)")
++
++    def test_every_call_on_a_line(self):
++        # What a guarded indirect call site looks like, and a hook.
++        out = localregs.localize(_function(
++            "{ uint32_t _icall_esp = g_esp;",
++            "if (_t == 0x1u) { RECOMP_ICALL_GUARD_HIT(); RECOMP_ABI_CALL(0x1u,"
++            " sub_A); } else { RECOMP_ICALL_GUARD_MISS(); "
++            "RECOMP_ICALL_SAFE_AT(_t, _icall_esp, 0x2u); } }",
++            "g_ebp = ebp; RECOMP_GUEST_HOOK(0x3u); ebp = g_ebp;"))
++        self.assertEqual(_body(out)[:3], [
++            "{ uint32_t _icall_esp = l_esp;",
++            "if (_t == 0x1u) { RECOMP_ICALL_GUARD_HIT(); rc_call("
++            "RECOMP_ABI_CALL(0x1u, sub_A)); } else { RECOMP_ICALL_GUARD_MISS();"
++            " rc_call(RECOMP_ICALL_SAFE_AT(_t, _icall_esp, 0x2u)); } }",
++            "g_ebp = ebp; rc_call(RECOMP_GUEST_HOOK(0x3u)); ebp = g_ebp;"])
++
++    def test_a_tail_call_returns_with_what_its_callee_left(self):
++        out = localregs.localize(_function(
++            "if (eax) { g_seh_ebp = ebp; sub_00012000(); return; }",
++            "RECOMP_ITAIL(MEM32(eax + 8)); return;", "esp += 4; return;"))
++        self.assertEqual(_body(out)[:3], [
++            "if (l_eax) { g_seh_ebp = ebp; rc_call(sub_00012000()); return; }",
++            "rc_call(RECOMP_ITAIL(MEM32(l_eax + 8))); return;",
++            "l_esp += 4; rc_return;"])
++
++    def test_a_function_it_does_not_understand_is_left_alone(self):
++        for line in ("int _v = setjmp(*recomp_setjmp_slot(MEM32(esp)));",
++                     "PUSH32(esp, recomp_eflags_push());",
++                     "recomp_debug_service(0x1u); eax = 0;",
++                     "if (RECOMP_CXX_SETJMP(_cxf->jb)) { eax = 0; }",
++                     "g_eax = 0; eax = 1;"):
++            code = _function(line, "return;")
++            self.assertEqual(localregs.localize(code), code)
++        # Two functions in one text: a try block's body and its wrapper.
++        code = _function("eax = 0;") + _function("eax = 1;")
++        self.assertEqual(localregs.localize(code), code)
++        # No register at all.
++        code = _function("return;")
++        self.assertEqual(localregs.localize(code), code)
++
++    def test_what_counts_as_written(self):
++        for text in ("eax = 1;", "eax += 2;", "eax <<= 3;", "eax++;", "--eax;",
++                     "POP32(esp, eax);", "SET_LO8(eax, 1);", "f(&eax);",
++                     "eax.f[0] = 1;", "XMM_LOAD_LOW(eax, 4);",
++                     "POP32(esp, (eax));"):
++            self.assertTrue(localregs._written("eax", text), text)
++        for text in ("ecx = eax;", "if (eax == 1) ;", "if (eax <= ecx) ;",
++                     "PUSH32(esp, MEM32(eax + 4));", "ecx = eax.u[0];"):
++            self.assertFalse(localregs._written("eax", text), text)
++
++    def test_the_x87_macros_are_left_alone(self):
++        macro = ["#define fp_push(v) do { double _v = (v); \\",
++                 "    g_fp_top = 1; } while (0)"]
++        out = localregs.localize(_function(
++            *macro, "fp_push(MEMF(eax));", "#undef fp_push"))
++        self.assertEqual(_body(out), [
++            macro[0], macro[1].strip(), "fp_push(MEMF(l_eax));",
++            "#undef fp_push", "rc_return;"])
++
++    def test_it_can_be_switched_off(self):
++        code = _function("eax = 1;")
++        with mock.patch.dict(os.environ, {"RECOMP_LOCAL_REGS": "0"}):
++            self.assertEqual(localregs.finish(code), code)
++        with mock.patch.dict(os.environ, clear=True):
++            self.assertIn("l_eax = 1;", localregs.finish(code))
++        self.assertIsNone(localregs.finish(None))
++
++
++if __name__ == "__main__":
++    unittest.main()
+diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
+index 2fbea08..040f66c 100644
+--- a/tools/recomp/translator.py
++++ b/tools/recomp/translator.py
+@@ -25,6 +25,7 @@ from .config import va_to_file_offset, is_code_address
+ from .runtime_headers import (NO_SIMD_DEFINE, refresh_runtime_headers,
+                               simd_opt_out)
+ from . import config as _config
++from . import localregs
+ from .disasm import Disassembler
+ from .lifter import (Lifter, lift_basic_block, detect_seh_helpers,
+                      _RESULT_SNAPSHOT_SETTERS,
+@@ -1412,7 +1413,7 @@ class FunctionTranslator:
+         """
+         self.lifter.referenced_calls = {}
+         self.lifter.unimplemented = {}
+-        code = self.translate_function(func_addr, func_info)
++        code = localregs.finish(self.translate_function(func_addr, func_info))
+         return (code, list(self.lifter.referenced_calls.items()),
+                 self.lifter.unimplemented)
+ 
+@@ -2992,7 +2993,8 @@ class BatchTranslator:
+                 if progress and (i % 500 == 0 or i == len(work) - 1):
+                     print(f"  [{i+1}/{len(work)}] Translating {name}...",
+                           file=sys.stderr)
+-                codes.append(self.translator.translate_function(addr, func_info))
++                codes.append(localregs.finish(
++                    self.translator.translate_function(addr, func_info)))
+             return codes
+ 
+         import multiprocessing
