@@ -1,5 +1,5 @@
 diff --git a/src/d3d/d3d8_combiners.c b/src/d3d/d3d8_combiners.c
-index f170846..3179cae 100644
+index f170846..94eded3 100644
 --- a/src/d3d/d3d8_combiners.c
 +++ b/src/d3d/d3d8_combiners.c
 @@ -55,6 +55,8 @@ static BOOL g_dirty = TRUE;
@@ -11,7 +11,15 @@ index f170846..3179cae 100644
  
  /* ================================================================
   * Shader Cache
-@@ -1587,6 +1589,7 @@ void d3d8_combiners_shutdown(void)
+@@ -1551,6 +1553,7 @@ HRESULT d3d8_combiners_init(void)
+     g_ps_token = 0;
+     g_dirty = TRUE;
+     forget_last_shaders();
++    g_combiner_have = FALSE;
+     g_frame_counter = 0;
+ 
+     /* Create the PS constant buffer for combiner shaders.
+@@ -1587,6 +1590,7 @@ void d3d8_combiners_shutdown(void)
  
      rhi_buffer_destroy(g_combiner_cb);
      g_combiner_cb = NULL;
@@ -19,7 +27,7 @@ index f170846..3179cae 100644
  
      fprintf(stderr, "NV2A combiners: Shut down\n");
  }
-@@ -1621,7 +1624,6 @@ void d3d8_combiners_mark_dirty(void)
+@@ -1621,7 +1625,6 @@ void d3d8_combiners_mark_dirty(void)
  BOOL d3d8_combiners_prepare_draw(void)
  {
      RhiShader *ps;
@@ -27,7 +35,7 @@ index f170846..3179cae 100644
      const DWORD *rs;
      int i;
  
-@@ -1725,13 +1727,14 @@ BOOL d3d8_combiners_prepare_draw(void)
+@@ -1725,13 +1728,14 @@ BOOL d3d8_combiners_prepare_draw(void)
       *
       * Even though the shader structure doesn't change, the constant
       * values (C0, C1, fog, alpha ref) can change every frame via
@@ -46,7 +54,7 @@ index f170846..3179cae 100644
          /* Per-stage constants */
          for (i = 0; i < NV2A_MAX_COMBINER_STAGES; i++) {
              d3dcolor_to_float4(g_combiner_state.c0[i], cb->c0[i]);
-@@ -1899,7 +1902,8 @@ BOOL d3d8_combiners_prepare_draw(void)
+@@ -1899,7 +1903,8 @@ BOOL d3d8_combiners_prepare_draw(void)
              }
          }
  
@@ -70,15 +78,27 @@ index ef1a701..c947fa1 100644
 +
  #endif /* BURNOUT3_D3D8_INTERNAL_H */
 diff --git a/src/d3d/d3d8_shaders.c b/src/d3d/d3d8_shaders.c
-index 74031c8..00c4924 100644
+index 74031c8..e987a2a 100644
 --- a/src/d3d/d3d8_shaders.c
 +++ b/src/d3d/d3d8_shaders.c
-@@ -1023,9 +1023,13 @@ HRESULT d3d8_shaders_init(void)
-     return S_OK;
- }
+@@ -977,12 +977,16 @@ static void mat4_inverse(float *out, const float *m)
+  * Initialization / Shutdown
+  * ================================================================ */
  
 +static void forget_held_constants(void);
 +
+ HRESULT d3d8_shaders_init(void)
+ {
+     RhiShaderSource ss;
+     RhiBufferDesc cbd;
+     char err[4096];
+ 
++    forget_held_constants();
++
+     /* Compile vertex shader */
+     memset(&ss, 0, sizeof ss);
+     ss.hlsl = g_vs_source;
+@@ -1026,6 +1030,8 @@ HRESULT d3d8_shaders_init(void)
  void d3d8_shaders_shutdown(void)
  {
      int i;
@@ -87,7 +107,7 @@ index 74031c8..00c4924 100644
      for (i = 0; i < g_layout_cache_count; i++)
          rhi_vertex_layout_destroy(g_layout_cache[i].layout);
      g_layout_cache_count = 0;
-@@ -1044,10 +1048,43 @@ void d3d8_shaders_shutdown(void)
+@@ -1044,10 +1050,43 @@ void d3d8_shaders_shutdown(void)
   * Pre-draw binding
   * ================================================================ */
  
@@ -132,7 +152,7 @@ index 74031c8..00c4924 100644
      const D3DMATRIX *world, *view, *proj;
      const DWORD *rs;
      UINT tex_count;
-@@ -1065,9 +1102,8 @@ static void ff_vs_prepare_draw(DWORD fvf)
+@@ -1065,9 +1104,8 @@ static void ff_vs_prepare_draw(DWORD fvf)
          rhi_set_vertex_layout(layout);
  
      /* ---- VS Transform CB (b0) ---- */
@@ -144,7 +164,7 @@ index 74031c8..00c4924 100644
          UINT i;
          memset(cb, 0, sizeof(*cb));
  
-@@ -1141,17 +1177,23 @@ static void ff_vs_prepare_draw(DWORD fvf)
+@@ -1141,17 +1179,23 @@ static void ff_vs_prepare_draw(DWORD fvf)
               * rotate, were lit from behind -- dark faces, with only the
               * teal fill lights at their backs reaching them -- in the sword
               * duel. Untouched where the world matrix has no rotation. */
@@ -172,7 +192,7 @@ index 74031c8..00c4924 100644
  
              cb->screen_w = (float)d3d8_GetGuestWidth();
              cb->screen_h = (float)d3d8_GetGuestHeight();
-@@ -1159,8 +1201,15 @@ static void ff_vs_prepare_draw(DWORD fvf)
+@@ -1159,8 +1203,15 @@ static void ff_vs_prepare_draw(DWORD fvf)
  
              /* Compute eye position from inverse view matrix */
              {
@@ -190,7 +210,7 @@ index 74031c8..00c4924 100644
                  cb->eye_pos[0] = view_inv[12];
                  cb->eye_pos[1] = view_inv[13];
                  cb->eye_pos[2] = view_inv[14];
-@@ -1251,13 +1300,12 @@ static void ff_vs_prepare_draw(DWORD fvf)
+@@ -1251,13 +1302,12 @@ static void ff_vs_prepare_draw(DWORD fvf)
           * buffer the title runs) gets each stage's own set from the HLE
           * (hle_d3d8_shadow_apply_states), not a second routing here. */
  
@@ -207,7 +227,7 @@ index 74031c8..00c4924 100644
          const D3DMATERIAL8 *mat = d3d8_GetMaterial();
          UINT i, active_count = 0;
          memset(lb, 0, sizeof(*lb));
-@@ -1316,7 +1364,7 @@ static void ff_vs_prepare_draw(DWORD fvf)
+@@ -1316,7 +1366,7 @@ static void ff_vs_prepare_draw(DWORD fvf)
          }
          lb->num_lights = active_count;
  
@@ -216,7 +236,7 @@ index 74031c8..00c4924 100644
      }
  
      {
-@@ -1350,7 +1398,6 @@ static int ff_op_reads_texture(DWORD op, DWORD arg1, DWORD arg2)
+@@ -1350,7 +1400,6 @@ static int ff_op_reads_texture(DWORD op, DWORD arg1, DWORD arg2)
  void d3d8_shaders_prepare_draw(DWORD handle)
  {
      RhiShader *ps;
@@ -224,7 +244,7 @@ index 74031c8..00c4924 100644
      const DWORD *rs;
  
      if (!rhi_device_ready()) return;
-@@ -1389,9 +1436,8 @@ void d3d8_shaders_prepare_draw(DWORD handle)
+@@ -1389,9 +1438,8 @@ void d3d8_shaders_prepare_draw(DWORD handle)
      rs = d3d8_GetRenderStates();
  
      /* ---- PS Constant Buffer ---- */
@@ -236,7 +256,7 @@ index 74031c8..00c4924 100644
          UINT stage;
          memset(pc, 0, sizeof(*pc));
  
-@@ -1500,7 +1546,7 @@ void d3d8_shaders_prepare_draw(DWORD handle)
+@@ -1500,7 +1548,7 @@ void d3d8_shaders_prepare_draw(DWORD handle)
                  pc->stage_color[stage][0] = D3DTOP_DISABLE;
          }
  
@@ -246,7 +266,7 @@ index 74031c8..00c4924 100644
  
      rhi_set_uniform_buffers(RHI_STAGE_PIXEL, 0, 1, &g_ps_cb);
 diff --git a/src/d3d/d3d8_states.c b/src/d3d/d3d8_states.c
-index e2a6c30..5ea0d63 100644
+index e2a6c30..8914c31 100644
 --- a/src/d3d/d3d8_states.c
 +++ b/src/d3d/d3d8_states.c
 @@ -127,6 +127,45 @@ static DWORD hash_raster_states(const DWORD *rs, BOOL scissor)
@@ -345,7 +365,21 @@ index e2a6c30..5ea0d63 100644
      if (!g_raster_state)
          fprintf(stderr, "D3D8: CreateRasterizerState failed\n");
  }
-@@ -432,9 +462,9 @@ HRESULT d3d8_states_init(void)
+@@ -423,18 +453,22 @@ void d3d8_states_apply_sampler(DWORD stage)
+  * Apply all states before draw call
+  * ================================================================ */
+ 
++void d3d8_states_shutdown(void);
++
+ HRESULT d3d8_states_init(void)
+ {
+-    /* States are created on first apply */
++    /* States are created on first apply. A device made again without the old
++     * one's shutdown starts with none of its. */
++    d3d8_states_shutdown();
+     return S_OK;
+ }
+ 
  void d3d8_states_shutdown(void)
  {
      int i;
@@ -359,10 +393,10 @@ index e2a6c30..5ea0d63 100644
          g_sampler_states[i] = NULL;
      sampler_cache_shutdown();
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
-index 8ade66b..2a5f4e6 100644
+index 85a3dd2..2938569 100644
 --- a/src/hle/hle_d3d8.c
 +++ b/src/hle/hle_d3d8.c
-@@ -5768,11 +5768,13 @@ HLE_EXPORT(D3DDevice_LightEnable)
+@@ -5776,11 +5776,13 @@ HLE_EXPORT(D3DDevice_LightEnable)
   * Four DWORDs and two floats on both, so it is copied whole. */
  HLE_EXPORT(D3DDevice_SetViewport)
  {
@@ -379,7 +413,7 @@ index 8ade66b..2a5f4e6 100644
           * where a title computes the rectangle it draws its 3D into. */
          static struct { uint32_t x, y, w, h, from; } seenvp[64];
 diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
-index a27f103..cce6f56 100644
+index 9839571..6e68536 100644
 --- a/src/hle/hle_d3d8_vertex.c
 +++ b/src/hle/hle_d3d8_vertex.c
 @@ -739,6 +739,28 @@ static void w_index(uint32_t i)
@@ -411,7 +445,7 @@ index a27f103..cce6f56 100644
  int  hle_d3d8_draw_registers(uint32_t xpt, uint32_t nverts, const void *verts, uint32_t mask,
                               const uint16_t *idx, uint32_t nidx);
  uint32_t hle_d3d8_registers_read(void);
-@@ -1256,7 +1278,16 @@ void hle_d3d8_push_constants_sync(void)
+@@ -1258,7 +1280,16 @@ void hle_d3d8_push_constants_sync(void)
  
              if (!guest_readable(va + 4u, 4ull * count))
                  goto resync;

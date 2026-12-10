@@ -1327,6 +1327,7 @@ Each one, with the reason it exists:
   and a free a draw (a large one went to the system for fresh pages every
   time). About 0.18 ms of a frame at sea, same machine.
 - **0106-pushed-draws-gather-what-they-use** (`src/hle/hle_d3d8.c`,
+  `src/d3d/d3d8_vsh.c/.h`,
   `src/hle/hle_d3d8_vertex.c`). A draw whose arrays the title pushed had all
   sixteen registers of every vertex put together, 256 bytes a vertex, before
   it was known whether a vertex program would read them. Now a fixed-function
