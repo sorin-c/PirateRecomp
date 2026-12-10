@@ -43,10 +43,10 @@ index a8e49ea..698aed2 100644
              if gaps:
 diff --git a/tools/recomp/localregs.py b/tools/recomp/localregs.py
 new file mode 100644
-index 0000000..bff7f39
+index 0000000..253fc6f
 --- /dev/null
 +++ b/tools/recomp/localregs.py
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,210 @@
 +"""Keep a lifted function's guest registers in C locals.
 +
 +The guest registers are thread-local globals (recomp_cpu.h,
@@ -72,9 +72,10 @@ index 0000000..bff7f39
 +setjmp and C++ catch machinery, pushfd, a service trap...) is returned as it
 +was, working on the globals; the two kinds mix freely.
 +
-+A crash report prints the globals, so with this on its registers are the ones
-+of the last call rather than of the faulting instruction. Lift with
-+RECOMP_LOCAL_REGS=0 in the environment to get them exact.
++A crash report and a watchpoint (RECOMP_WATCH_WRITE) read the globals, so with
++this on their registers and guest stack are the ones of the last call rather
++than of the instruction. Lift with RECOMP_LOCAL_REGS=0 in the environment to
++get them exact. Lifting a single function to look at it is never rewritten.
 +"""
 +
 +import os
@@ -98,6 +99,14 @@ index 0000000..bff7f39
 +    r"|fabs|sqrtf?|sin|cos|tan|atan2?|log2|exp2|pow|fmod|ldexp"
 +    r"|if|for|while|switch|return|sizeof|u?int(?:8|16|32|64)_t|float|double"
 +    r"|int|uintptr_t)\Z")
++
++# The ones of those that take no arguments. Any other name with an empty ()
++# is a lifted function (they all are void(void)), whatever it is called: a
++# guest symbol may well be named like one of the above.
++_PLAIN_NO_ARGS = frozenset((
++    "fp_pop", "fp_top", "fp_st1", "XMM_ZERO", "MMX_ZERO",
++    "RECOMP_BACKEDGE", "RECOMP_ICALL_GUARD_HIT", "RECOMP_ICALL_GUARD_MISS",
++    "xbox_ReadTimeStampCounter"))
 +
 +# Guest code runs here.
 +_CALL_MACRO = re.compile(
@@ -174,8 +183,8 @@ index 0000000..bff7f39
 +        if line[pos:pos + 1] != "(":
 +            out.append(tok)
 +            continue
-+        if _CALL_MACRO.match(tok) or (line[pos:pos + 2] == "()"
-+                                      and not _PLAIN.match(tok)):
++        no_args = line[pos:pos + 2] == "()"
++        if _CALL_MACRO.match(tok) or (no_args and tok not in _PLAIN_NO_ARGS):
 +            end = _close_paren(line, pos)
 +            if line[end + 1:end + 2] != ";":
 +                raise _Unknown(line)
@@ -250,10 +259,10 @@ index 0000000..bff7f39
 +    return "\n".join(lines[:start] + head + new + tail + lines[stop:])
 diff --git a/tools/recomp/test_localregs.py b/tools/recomp/test_localregs.py
 new file mode 100644
-index 0000000..a8617e8
+index 0000000..777cdd9
 --- /dev/null
 +++ b/tools/recomp/test_localregs.py
-@@ -0,0 +1,147 @@
+@@ -0,0 +1,159 @@
 +"""Lifted functions work on locals (localregs.py): what is rewritten, and
 +what is left alone.
 +
@@ -356,6 +365,18 @@ index 0000000..a8617e8
 +            "rc_call(RECOMP_ITAIL(MEM32(l_eax + 8))); return;",
 +            "l_esp += 4; rc_return;"])
 +
++    def test_a_guest_function_named_like_a_helper_is_a_call(self):
++        for name in ("CMP_guest", "XMM_load", "memcpy", "fabs"):
++            out = localregs.localize(_function(
++                f"eax = 1; g_seh_ebp = ebp; {name}(); return;"))
++            self.assertEqual(
++                _body(out)[0], "l_eax = 1; g_seh_ebp = ebp; "
++                f"rc_call({name}()); return;")
++        out = localregs.localize(_function(
++            "fp_top() = eax; fp_pop(); RECOMP_BACKEDGE();"))
++        self.assertEqual(_body(out)[0],
++                         "fp_top() = l_eax; fp_pop(); RECOMP_BACKEDGE();")
++
 +    def test_a_function_it_does_not_understand_is_left_alone(self):
 +        for line in ("int _v = setjmp(*recomp_setjmp_slot(MEM32(esp)));",
 +                     "PUSH32(esp, recomp_eflags_push());",
@@ -402,7 +423,7 @@ index 0000000..a8617e8
 +if __name__ == "__main__":
 +    unittest.main()
 diff --git a/tools/recomp/translator.py b/tools/recomp/translator.py
-index 2fbea08..040f66c 100644
+index 2fbea08..b182701 100644
 --- a/tools/recomp/translator.py
 +++ b/tools/recomp/translator.py
 @@ -25,6 +25,7 @@ from .config import va_to_file_offset, is_code_address
@@ -422,7 +443,17 @@ index 2fbea08..040f66c 100644
          return (code, list(self.lifter.referenced_calls.items()),
                  self.lifter.unimplemented)
  
-@@ -2992,7 +2993,8 @@ class BatchTranslator:
+@@ -2546,7 +2547,8 @@ class BatchTranslator:
+             if verbose and (i % 100 == 0 or i == len(func_list) - 1):
+                 print(f"  [{i+1}/{len(func_list)}] Translating {name} at 0x{addr:08X}...")
+ 
+-            code = self.translator.translate_function(addr, func_info)
++            code = localregs.finish(
++                self.translator.translate_function(addr, func_info))
+             if code:
+                 c_chunks.append(code)
+                 stats["translated"] += 1
+@@ -2992,7 +2994,8 @@ class BatchTranslator:
                  if progress and (i % 500 == 0 or i == len(work) - 1):
                      print(f"  [{i+1}/{len(work)}] Translating {name}...",
                            file=sys.stderr)

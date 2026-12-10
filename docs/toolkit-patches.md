@@ -1352,6 +1352,8 @@ Each one, with the reason it exists:
   a function that uses anything `localregs.py` does not know to be safe is
   left on the globals (about 1 in 100). Work per frame on a 9800X3D, MSVC:
   at sea 2.8 -> 1.6 ms, a ship battle 3.3 -> 2.4 ms, the governor's house
-  5.0 -> 3.5 ms. A crash report's registers are now those of the last call
-  rather than of the faulting instruction; lifting with
-  `RECOMP_LOCAL_REGS=0` in the environment gets them exact.
+  5.0 -> 3.5 ms. Built with clang the cut is similar or larger.
+  A crash report's or watchpoint's (`RECOMP_WATCH_WRITE`) registers and
+  guest stack are now those of the last call rather than of the
+  instruction; lifting with `RECOMP_LOCAL_REGS=0` in the environment gets
+  them exact.
