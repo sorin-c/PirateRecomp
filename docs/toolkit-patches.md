@@ -1326,3 +1326,19 @@ Each one, with the reason it exists:
   together in come from a few blocks that are kept, rather than a malloc
   and a free a draw (a large one went to the system for fresh pages every
   time). About 0.18 ms of a frame at sea, same machine.
+- **0106-pushed-draws-gather-what-they-use** (`src/hle/hle_d3d8.c`,
+  `src/hle/hle_d3d8_vertex.c`). A draw whose arrays the title pushed had all
+  sixteen registers of every vertex put together, 256 bytes a vertex, before
+  it was known whether a vertex program would read them. Now a fixed-function
+  draw (most of them, in a ship battle) skips that, and a program's draw
+  gathers only the registers the program reads. A ship battle moved about 70
+  MB a frame this way; its frame's work is about 7% less on a 9800X3D, whose
+  large cache hides most of that traffic.
+- **0107-draw-state-and-constants-cheaper** (`src/d3d/d3d8_shaders.c`,
+  `d3d8_combiners.c`, `d3d8_states.c`, `d3d8_internal.h`,
+  `src/hle/hle_d3d8.c`, `hle_d3d8_vertex.c`). A draw's constants are put
+  together in ordinary memory and sent only when they differ from the last
+  ones; normal matrices are inverted only for vertices with normals; blend,
+  depth and raster states made once are kept; a pushed run of indices is
+  copied in one go; SetViewport's trace switch is looked up once. Within
+  measuring noise on the same machine.
