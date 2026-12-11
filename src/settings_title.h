@@ -107,6 +107,12 @@ static const struct {
       "# in a ship battle) and reads teleport.txt to move your ship, for test\n"
       "# scripts that play by themselves. Empty is off.\n"
       "#                                        [RECOMP_PIRATES_TEST_PROBE]\n" },
+    { "debug_pause", "0",
+      "# Debug: 1 lets L3 + R3 (both sticks pressed in together) pause the\n"
+      "# whole game, sound included, and pressing them again carries on from\n"
+      "# that very moment. 0, the default, leaves L3 and R3 to the game.\n"
+      "# Applies at once from the F2 menu (Debug > Pause with L3 + R3).\n"
+      "#                                               [RECOMP_DEBUG_PAUSE]\n" },
     { "mute", "0",
       "# Play with no sound (the game still runs its audio).  [RECOMP_MUTE]\n" },
     { "background_input", "0",
