@@ -24,8 +24,6 @@ controllers, built on your PC from your own disc.
 [Reporting issues](#reporting-issues) ·
 [Building](#building-from-source)
 
-<img src="docs/images/port-royale.jpg" width="100%" alt="Two ships off Port Royale, with the town's name and English flag above the harbour">
-
 </div>
 
 > [!IMPORTANT]
@@ -37,16 +35,12 @@ controllers, built on your PC from your own disc.
 ## Screenshots
 
 <p align="center">
+  <img src="docs/images/port-royale.jpg" width="49%" alt="Two ships off Port Royale, with the town's name and English flag above the harbour">
   <img src="docs/images/hero-galleon.jpg" width="49%" alt="The player's ship sailing beside a large galleon, with the HUD at the screen edges">
-  <img src="docs/images/coast-santa-matilda.jpg" width="49%" alt="Sailing along a coast between the towns of Santa Matilda and Mayapan">
 </p>
 <p align="center">
   <img src="docs/images/ship-battle.jpg" width="49%" alt="A ship battle: cannonballs in flight between two ships, with each ship's status in the upper corners">
-  <img src="docs/images/ship-battle-broadside.jpg" width="49%" alt="A ship battle: two ships under sail turning away from each other">
-</p>
-<p align="center">
   <img src="docs/images/governor.jpg" width="49%" alt="Meeting a governor in his mansion">
-  <img src="docs/images/tavern.jpg" width="49%" alt="Inside a tavern, with sailors to sign up for the crew">
 </p>
 
 ## Features
