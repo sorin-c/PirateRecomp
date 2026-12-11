@@ -1,0 +1,188 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "PirateRecomp",
+  "repo": "sorin-c/PirateRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your Sid Meier's Pirates! Xbox disc (USA, Europe): its disc image (.iso or .xiso), or its folder with default.xbe.",
+      "help": "The game is built from it on this PC, once, in a few minutes. A folder is linked, not copied, so keep it where it is; an image is unpacked and can go after.",
+      "formats": [
+        { "type": "file", "extensions": ["iso", "xiso"] },
+        { "type": "folder" }
+      ],
+      "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
+    }
+  ],
+  "start": {
+    "program": ["PirateRecomp.exe"],
+    "args": ["--play"]
+  },
+  "prepare": {
+    "program": ["PirateRecomp.exe"],
+    "args": ["--prepare", "--game={input:game}"],
+    "label": "Builds the game from your disc",
+    "done": ["{data}/5454008F/pirates_recomp.exe", "{data}/5454008F/build.json", "{data}/5454008F/game/default.xbe"],
+    "keeps_copy": true
+  },
+  "saves": [
+    "{data}/5454008F/game/UDATA",
+    "{data}/5454008F/game/TDATA",
+    "{data}/5454008F/pirates.ini",
+    "{data}/user/input_bindings.json"
+  ],
+  "config": [
+    { "id": "main", "format": "ini", "file": [{ "path": "{data}/5454008F/pirates.ini" }] }
+  ],
+  "folders": {
+    "game": [{ "path": "{data}/5454008F" }],
+    "logs": [{ "path": "{data}/5454008F" }]
+  },
+  "actions": [
+    { "id": "logs", "label": "Open Logs Folder", "help": "The game's log and the build's, to attach to a bug report.", "open": "logs" }
+  ],
+  "exit_codes": { "3": "The game needs to be built again (a new release, or its files have moved). Set it up again." },
+  "system": {
+    "windows": { "version": "10", "graphics": { "d3d11": "11_0" } }
+  },
+  "settings": [
+    {
+      "id": "window", "label": "Full screen", "group": "Display",
+      "help": "Fills the screen the window is on, without borders. Alt+Enter switches while playing.",
+      "choices": [
+        { "label": "Off", "set": { "fullscreen": "0" } },
+        { "label": "On", "set": { "fullscreen": "1" } }
+      ],
+      "defaults": { "fullscreen": "0" }
+    },
+    {
+      "id": "resolution", "label": "Resolution", "group": "Display",
+      "help": "How tall the picture is drawn. Native is your display's own; 480 is the console's. Taller than the window is supersampled.",
+      "choices": [
+        { "label": "Native", "set": { "resolution": "native" } },
+        { "label": "480p (console)", "set": { "resolution": "480" } },
+        { "label": "720p", "set": { "resolution": "720" } },
+        { "label": "1080p", "set": { "resolution": "1080" } },
+        { "label": "1440p", "set": { "resolution": "1440" } },
+        { "label": "4K", "set": { "resolution": "2160" } }
+      ],
+      "defaults": { "resolution": "native" }
+    },
+    {
+      "id": "widescreen", "label": "Widescreen", "group": "Display",
+      "help": "Plays at 16:9 with the game's own widescreen mode. Off keeps the console's 4:3 picture.",
+      "choices": [
+        { "label": "On", "set": { "widescreen": "1" } },
+        { "label": "Off (4:3)", "set": { "widescreen": "0" } }
+      ],
+      "defaults": { "widescreen": "1" }
+    },
+    {
+      "id": "vsync", "label": "V-Sync", "group": "Display",
+      "help": "Stops tearing. Caps the frame rate at your display's refresh rate; the game's speed doesn't change.",
+      "choices": [
+        { "label": "On", "set": { "vsync": "1" } },
+        { "label": "Off", "set": { "vsync": "0" } }
+      ],
+      "defaults": { "vsync": "1" }
+    },
+    {
+      "id": "vrr", "label": "Variable refresh", "group": "Display",
+      "help": "G-SYNC and FreeSync in full screen: each frame is shown the moment it's ready. The display must have it switched on.",
+      "choices": [
+        { "label": "On", "set": { "vrr": "1" } },
+        { "label": "Off", "set": { "vrr": "0" } }
+      ],
+      "defaults": { "vrr": "1" }
+    },
+    {
+      "id": "hdr", "label": "HDR", "group": "Display",
+      "help": "Sends the picture out as HDR when HDR is on for the display in Windows (Win+Alt+B).",
+      "choices": [
+        { "label": "Off", "set": { "hdr": "0" } },
+        { "label": "On", "set": { "hdr": "1" } }
+      ],
+      "defaults": { "hdr": "0" }
+    },
+    {
+      "id": "fps", "label": "Frame rate", "group": "Picture",
+      "help": "Frames a second in every scene, at the game's normal speed. Console runs each scene at its own rate, as the Xbox did.",
+      "choices": [
+        { "label": "Console (30)", "set": { "game_fps": "30" } },
+        { "label": "60", "set": { "game_fps": "60" } },
+        { "label": "90", "set": { "game_fps": "90" } },
+        { "label": "120", "set": { "game_fps": "120" } },
+        { "label": "144", "set": { "game_fps": "144" } },
+        { "label": "240", "set": { "game_fps": "240" } },
+        { "label": "Unlocked", "set": { "game_fps": "0" } }
+      ],
+      "defaults": { "game_fps": "30" }
+    },
+    {
+      "id": "interp", "label": "Frame interpolation", "group": "Picture",
+      "help": "Draws a frame between each two of the game's own. Best with variable refresh.",
+      "choices": [
+        { "label": "Off", "set": { "frame_interp": "1" } },
+        { "label": "On (2x)", "set": { "frame_interp": "2" } }
+      ],
+      "defaults": { "frame_interp": "1" }
+    },
+    {
+      "id": "aniso", "label": "Anisotropic filtering", "group": "Picture",
+      "help": "Keeps the sea, decks and streets sharp at a glancing angle. Costs very little.",
+      "choices": [
+        { "label": "Off", "set": { "anisotropy": "0" } },
+        { "label": "1x", "set": { "anisotropy": "1" } },
+        { "label": "2x", "set": { "anisotropy": "2" } },
+        { "label": "4x", "set": { "anisotropy": "4" } },
+        { "label": "8x", "set": { "anisotropy": "8" } },
+        { "label": "16x", "set": { "anisotropy": "16" } }
+      ],
+      "defaults": { "anisotropy": "0" }
+    },
+    {
+      "id": "hud", "label": "HUD layout", "group": "Picture",
+      "help": "Where the HUD sits in widescreen: out at the corners, or in the middle 4:3 as on the console.",
+      "choices": [
+        { "label": "Anchored to edges", "set": { "hud_layout": "edges" } },
+        { "label": "Centered 4:3", "set": { "hud_layout": "centered" } }
+      ],
+      "defaults": { "hud_layout": "edges" }
+    },
+    {
+      "id": "reflection", "label": "Water reflections", "group": "Picture",
+      "help": "The ship's reflection in the sea: the console's faint smear, or four times larger.",
+      "choices": [
+        { "label": "Console", "set": { "water_reflection": "1" } },
+        { "label": "Improved", "set": { "water_reflection": "clear" } }
+      ],
+      "defaults": { "water_reflection": "1" }
+    },
+    {
+      "id": "movies", "label": "Movies", "group": "Game",
+      "help": "The 2K and Firaxis logos, the title movie and the story movies. A or START skips one.",
+      "choices": [
+        { "label": "Play all", "set": { "skip_intro": "0" } },
+        { "label": "Skip logos and title", "set": { "skip_intro": "intro" } },
+        { "label": "Skip all", "set": { "skip_intro": "1" } }
+      ],
+      "defaults": { "skip_intro": "0" }
+    },
+    {
+      "id": "fps_overlay", "label": "Frame rate counter", "group": "Game",
+      "help": "Shows the frame rate from the start. F8 toggles it while playing.",
+      "choices": [
+        { "label": "Off", "set": { "fps_overlay": "0" } },
+        { "label": "On", "set": { "fps_overlay": "1" } }
+      ],
+      "defaults": { "fps_overlay": "0" }
+    },
+    {
+      "id": "vibration", "label": "Vibration", "group": "Controls",
+      "help": "How strongly the controller rumbles. 0 turns it off.",
+      "slider": { "key": "vibration", "min": 0, "max": 100, "step": 10, "format": "%.0f" },
+      "defaults": { "vibration": "100" }
+    }
+  ]
+}

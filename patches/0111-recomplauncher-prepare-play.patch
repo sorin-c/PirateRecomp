@@ -1,0 +1,1636 @@
+diff --git a/docs/technical/self-build-release.md b/docs/technical/self-build-release.md
+index b07df6a..ad5caf1 100644
+--- a/docs/technical/self-build-release.md
++++ b/docs/technical/self-build-release.md
+@@ -127,6 +127,65 @@ A file the title's CMakeLists requires before it configures and the lift
+ writes goes in the recipe's `placeholders`, so the launcher, which is built
+ without a lift, can configure: `"placeholders": ["src/recomp/ts2_region.h"]`.
+ 
++## RecompLauncher
++
++[RecompLauncher](https://github.com/elripalda/RecompLauncher) installs a
++release from its GitHub page and runs it for the player, from a
++`recomplauncher.json` at the top of the release. The recipe's
++`"release_files": ["recomplauncher.json"]` copies that file of the title's
++project there, beside the launcher (on a Mac, beside the application). The
++launcher then answers two switches without a window:
++
++- `--prepare [--game=<disc image or folder>]` builds the game as the build
++  screen does, printing `progress <0..1> <text>` lines and the reason last;
++  `progress 1 Already built` when this release has built it and no copy is
++  given (a copy that is given is always built from, and a disc image is
++  unpacked again: the builder's `build --fresh`, which needs `--source` and
++  keeps `source.json` naming the old copy until the new one replaces it; a
++  folder for a game whose files moved is relinked first); `wrong-input game
++  <why>` for a disc the release does not take. Without `--game` it builds
++  from the disc the last build remembers, or the game it extracted from it,
++  so a manifest can say `"keeps_copy": true`.
++- `--play` starts the built game and waits for it. Not built (or built by
++  an older release): under RecompLauncher, a line saying so and exit code
++  3, which its manifest's `exit_codes` explains; otherwise the ordinary
++  window.
++
++Under it (`RECOMPLAUNCHER=1`) the launcher never checks for or installs an
++update, nor finishes one a swap left, and the builder refuses
++`update-check` and `update-fetch`. With `RECOMPLAUNCHER_DATA` set, the build
++folder (`XBOXRECOMP_BUILD_DIR`), the settings (`RECOMP_USER_DIR`), the
++bindings (`RECOMP_INPUT_CONFIG`) and the saves (`RECOMP_SAVE_DIR`) go under
++it, `<data>`, `<data>/user`, `<data>/user/input_bindings.json` and
++`<data>/saves`, over any of those inherited from elsewhere: the manifest
++names those places. `RECOMP_GAME_DIR` is cleared, so the game reads the copy
++it was built from, and `RECOMP_HDD_DIR` is set to the built game's folder,
++so its E: (UDATA, TDATA: its saves) stays there whatever `hdd_dir` says.
++
++The builder unpacks a chosen copy beside the game (`game.partial`) and checks
++its XBE against the release before it replaces anything: a copy the release
++does not take is removed, and the game built before stays ready, with its
++stamp and `source.json`. Disc images are walked with bounds (no folder or
++entry read twice, each entry inside its folder's table, a cap on files and
++path length, every file inside the image and all of them no bigger than
++it), so a damaged image is refused rather than walked for ever or unpacked
++into more than it holds. A copy inside the build folder itself (its `game`
++folder), or a folder with a link or junction anywhere in it that leads
++there, is refused as a disc the release does not take.
++Once a copy has passed, and before the built game changes, the builder sets
++its stamp (`build.json`) aside as `build.prev.json` under its lock, and a
++relink (which refuses another copy the same way) sets it aside the same way
++while it lays the game folder out again and puts it back after, so a build cut short never reads as
++ready, to this release or an older one; the launcher still names the release
++in `build.prev.json` as the one that built it. Builders first take the
++system's lock on `build.mutex` (never removed, let go when the builder
++ends), so only one at a time goes on to `build.lock`, the lock the
++launcher's build-folder move shares: it appears with its holder's process id
++already in it (linked into place), and a dead holder's is moved aside and
++read again before it is removed. It also
++refuses any file name in a disc image that would leave the game folder on
++any system (`\`, a drive's colon, `..`, a device name).
++
+ ## Releasing from a title's repository
+ 
+ A title's repository carries the recipe and a workflow run on version tags
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index 0838d79..80a1ff8 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -22,6 +22,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <errno.h>
++#include <stdarg.h>
+ #include <sys/stat.h>
+ #include <time.h>
+ 
+@@ -41,6 +42,7 @@
+ #include <sys/stat.h>
+ #include <sys/file.h>       /* flock: one launcher at a time updates */
+ #include <signal.h>         /* kill: whether a build lock's holder lives */
++#include <sys/wait.h>       /* waitpid: launcher_cli's --play */
+ #endif
+ #if defined(__APPLE__)
+ #include <ftw.h>
+@@ -827,6 +829,15 @@ static void release_status(void)
+     if (!read_small_file(path, text, sizeof text) ||
+         !json_str(text, "release_version", built, sizeof built)) {
+         g_rel = REL_SETUP;
++        /* A build that did not finish set the last one's stamp aside
++         * (tools/builder): that release built the game, but not as it is. */
++        snprintf(path, sizeof path, "%s/build.prev.json", g_user_dir);
++        if (read_small_file(path, text, sizeof text) &&
++            json_str(text, "release_version", built, sizeof built) &&
++            strcmp(built, g_release_version) != 0) {
++            g_rel_stale = 1;
++            snprintf(g_rel_built, sizeof g_rel_built, "%s", built);
++        }
+         return;
+     }
+     snprintf(exe, sizeof exe, "%s/%s", g_user_dir, g_release_exe);
+@@ -1015,12 +1026,109 @@ static int      g_upd_step;
+ static uint64_t g_upd_step_started[UPD_STEPS], g_upd_step_ms[UPD_STEPS];
+ static int      g_upd_cancelled, g_upd_staged;
+ 
++/* Started by RecompLauncher (RECOMPLAUNCHER=1, its docs/DEVELOPERS.md): it
++ * installs and updates the release itself, so this launcher never checks
++ * for or installs a new one, and says so on the About tab instead. */
++static int recomplauncher(void)
++{
++    const char *v = getenv("RECOMPLAUNCHER");
++
++    return v && strcmp(v, "1") == 0;
++}
++
++/* RecompLauncher gives every game one folder of its own for all it writes
++ * (RECOMPLAUNCHER_DATA: recompdata in the game's folder), and moves, backs
++ * up and uninstalls it with the game. When it is set, the build, the
++ * settings, the bindings and the saves go there instead of the player's
++ * usual folders, through the variables the builder and the game already
++ * read, over any inherited from elsewhere: its recomplauncher.json names
++ * those places. Before anything reads them. */
++static int g_rl_data;                   /* the build folder is RecompLauncher's */
++static char g_rl_problem[LAUNCHER_PATH + 96]; /* its folder could not be made */
++static int g_cli_inited;                /* launcher_cli has run release_init */
++
++static void rl_put(const char *name, const char *value)
++{
++#ifdef _WIN32
++    _putenv_s(name, value);             /* "" removes it */
++#else
++    if (*value)
++        setenv(name, value, 1);
++    else
++        unsetenv(name);
++#endif
++}
++
++static void recomplauncher_data(void)
++{
++    static const char *const k_sub[2] = { "user", "saves" };
++    const char *data = getenv("RECOMPLAUNCHER_DATA");
++    char dir[LAUNCHER_PATH], sub[2][LAUNCHER_PATH + 16], bind[LAUNCHER_PATH + 48];
++    size_t len;
++    int i;
++#ifdef _WIN32
++    const char sep = '\\';
++#else
++    const char sep = '/';
++#endif
++
++    if (!data || !*data)
++        return;
++    if (strlen(data) >= sizeof dir - 32) {
++        snprintf(g_rl_problem, sizeof g_rl_problem,
++                 "RecompLauncher's folder for this game has too long a path.");
++        return;
++    }
++    snprintf(dir, sizeof dir, "%s", data);
++    len = strlen(dir);
++    while (len > 1 && (dir[len - 1] == '/' || dir[len - 1] == '\\'))
++        dir[--len] = '\0';
++    /* RecompLauncher's folder wins over any inherited from elsewhere: the
++     * game's files must be where its recomplauncher.json says. */
++    rl_put("XBOXRECOMP_BUILD_DIR", dir);
++    g_rl_data = 1;
++    /* And the game reads the copy it was built from, and writes its saves
++     * (E:) beside it, not where a variable from elsewhere would send them. */
++    rl_put("RECOMP_GAME_DIR", "");
++    for (i = 0; i < 2; i++) {
++        snprintf(sub[i], sizeof sub[i], "%s%c%s", dir, sep, k_sub[i]);
++        if (!recomp_make_dirs(sub[i]) && !g_rl_problem[0])
++            snprintf(g_rl_problem, sizeof g_rl_problem,
++                     "The folder %s could not be made.", sub[i]);
++    }
++    rl_put("RECOMP_USER_DIR", sub[0]);
++    rl_put("RECOMP_SAVE_DIR", sub[1]);
++    /* The launcher and the game both read the bindings from here. */
++    snprintf(bind, sizeof bind, "%s%cinput_bindings.json", sub[0], sep);
++    rl_put("RECOMP_INPUT_CONFIG", bind);
++}
++
++/* After release_init, under RecompLauncher: the game's E: (where it keeps
++ * UDATA and TDATA, its saves) pinned to the built game's folder, which its
++ * recomplauncher.json backs up, over an hdd_dir in pirates.ini as well (the
++ * variable wins over the file). */
++static void recomplauncher_pin_saves(void)
++{
++    char game[LAUNCHER_PATH + 16];
++
++    if (!g_rl_data || !g_release || !g_user_dir[0])
++        return;
++    snprintf(game, sizeof game, "%s%cgame", g_user_dir,
++#ifdef _WIN32
++             '\\'
++#else
++             '/'
++#endif
++             );
++    rl_put("RECOMP_HDD_DIR", game);
++}
++
+ static int upd_available(void)
+ {
+ #if defined(__APPLE__)
+     return 0;
+ #else
+-    return g_release && g_update_repo[0];
++    return g_release && g_update_repo[0] && !recomplauncher();
+ #endif
+ }
+ 
+@@ -2070,6 +2178,12 @@ static void upd_recover(void)
+ #else
+     unsetenv("XBOXRECOMP_UPDATE_LOCK_HELD");
+ #endif
++    /* RecompLauncher installs the releases: none of ours is ever under way
++     * there, and nothing of a swap may be finished or undone under it. */
++    if (recomplauncher()) {
++        g_upd_blocked = 1;
++        return;
++    }
+     if (!upd_lock()) {
+         /* Another launcher of this release is open: it does the updating. */
+         g_upd_blocked = 1;
+@@ -5517,7 +5631,9 @@ static void draw_about_folder(void)
+         len--;
+     if (len)
+         dir[len - 1] = '\0';
+-    if (g_bf_env)
++    if (g_bf_env && g_rl_data)
++        snprintf(shown, sizeof shown, "%s (RecompLauncher's folder for this game)", dir);
++    else if (g_bf_env)
+         snprintf(shown, sizeof shown, "%s (set by XBOXRECOMP_BUILD_DIR)", dir);
+     else
+         snprintf(shown, sizeof shown, "%s%s", dir, g_bf_custom[0] ? "" : " (default)");
+@@ -5881,6 +5997,14 @@ static void draw(void)
+             draw_about_folder();
+         if (upd_available())
+             draw_about_updates();
++        else if (g_release && g_update_repo[0] && recomplauncher()) {
++            ThemeRect u;
++
++            u.x = 60; u.w = g_cw - 120; u.y = 470; u.h = 20;
++            theme_text(u, "UPDATES", 10, 700, THEME_TEXT_DIM, THEME_LEFT);
++            u.y += 28; u.h = 40;
++            theme_text_wrapped(u, "RecompLauncher keeps this up to date.", 12, THEME_TEXT);
++        }
+     }
+ 
+     if (g_tab == TAB_INPUT || g_tab == TAB_ABOUT)
+@@ -5959,7 +6083,11 @@ void launcher_init(void)
+ {
+     const char *build;
+ 
+-    release_init();
++    if (!g_cli_inited) {
++        recomplauncher_data();
++        release_init();
++        recomplauncher_pin_saves();
++    }
+     read_title();
+     settings_load();
+     bindings_load();
+@@ -6291,3 +6419,291 @@ void launcher_resize(int w, int h)
+     if (g_cw > 0 && g_ch > 0)
+         theme_begin(g_cw, g_ch);
+ }
++
++/* ------------------------------------------------- without a window */
++
++/* For a front end that runs the release for the player, RecompLauncher
++ * first (its docs/DEVELOPERS.md, "prepare"): the same program, two
++ * switches, no window.
++ *
++ *   --prepare [--game=<disc image or folder>]
++ *       Builds the game, as the build screen would, printing
++ *       "progress <0..1> <text>" lines and, last, the reason it stopped.
++ *       Already built by this release (from the same copy, when one is
++ *       given): "progress 1 Already built" and nothing else. Without
++ *       --game, from the disc the last build remembered, or the game it
++ *       extracted from it. A disc the release does not take:
++ *       "wrong-input game <why>".
++ *   --play
++ *       Starts the built game and waits for it, ending with its exit code.
++ *       Not built yet (or built by an older release, or its files moved):
++ *       the ordinary launcher window instead.
++ *
++ * Without either, nothing here runs. */
++
++static void cli_out(const char *fmt, ...)
++{
++    char line[2600];
++    va_list ap;
++    int n;
++
++    va_start(ap, fmt);
++    n = vsnprintf(line, sizeof line - 1, fmt, ap);
++    va_end(ap);
++    if (n < 0)
++        return;
++    if ((size_t)n > sizeof line - 2)
++        n = (int)(sizeof line - 2);
++    line[n++] = '\n';
++    line[n] = '\0';
++#ifdef _WIN32
++    {
++        /* A program built for the window subsystem has no console, but a
++         * pipe it was given is its standard output all the same. */
++        HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
++        DWORD wrote;
++
++        if (h && h != INVALID_HANDLE_VALUE) {
++            WriteFile(h, line, (DWORD)n, &wrote, NULL);
++            return;
++        }
++    }
++#endif
++    fputs(line, stdout);
++    fflush(stdout);
++}
++
++static void cli_sleep(unsigned ms)
++{
++#ifdef _WIN32
++    Sleep(ms);
++#else
++    struct timespec ts;
++
++    ts.tv_sec = ms / 1000;
++    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
++    nanosleep(&ts, NULL);
++#endif
++}
++
++/* Runs the builder with `command` ("build" or "relink"), `source` or NULL,
++ * passing its progress on. Returns its exit code; *message is its error. */
++static int cli_builder(const char *command, const char *source, char *message, size_t n)
++{
++    char exe[LAUNCHER_PATH + 64], line[4096], last[200] = "";
++    const char *argv[6];
++    int code;
++
++    upd_builder(exe, sizeof exe);
++    argv[0] = exe; argv[1] = command;
++    argv[2] = argv[3] = argv[4] = argv[5] = NULL;
++    if (source) {
++        argv[2] = "--source";
++        argv[3] = source;
++        /* A copy the player has just chosen: unpacked again, even where an
++         * image of the same name, size and time was before. */
++        if (strcmp(command, "build") == 0)
++            argv[4] = "--fresh";
++    }
++    message[0] = '\0';
++    if (!lhost_job_start(argv)) {
++        snprintf(message, n, "The builder could not be started (%s).", exe);
++        return 1;
++    }
++    for (;;) {
++        int got = 0;
++
++        while (lhost_job_line(line, sizeof line)) {
++            char ev[24], label[96], shown[200];
++            double done, total;
++
++            got = 1;
++            if (!json_str(line, "event", ev, sizeof ev))
++                continue;
++            if (strcmp(ev, "progress") == 0) {
++                if (!json_str(line, "label", label, sizeof label))
++                    snprintf(label, sizeof label, "Building");
++                done = json_num(line, "done");
++                total = json_num(line, "total");
++                if (total > 0)
++                    snprintf(shown, sizeof shown, "%s (%.0f of %.0f)", label, done, total);
++                else
++                    snprintf(shown, sizeof shown, "%s", label);
++                /* A line for each new step or file, not for each byte. */
++                if (strcmp(shown, last) != 0) {
++                    snprintf(last, sizeof last, "%s", shown);
++                    cli_out("progress %.3f %s", json_num(line, "overall"), shown);
++                }
++            } else if (strcmp(ev, "error") == 0) {
++                json_str(line, "message", message, n);
++            }
++        }
++        code = lhost_job_status();
++        if (code >= 0)
++            return code;
++        if (!got)
++            cli_sleep(50);
++    }
++}
++
++static int cli_prepare(const char *game)
++{
++    char message[2048];
++    int code;
++
++    if (!g_release) {
++        cli_out("This is not a release of the game: there is no release.json beside %s.",
++                "the launcher");
++        return 1;
++    }
++    if (g_rl_problem[0] || g_rel_error[0]) {
++        cli_out("%s", g_rl_problem[0] ? g_rl_problem : g_rel_error);
++        return 1;
++    }
++    /* Built by this release, and no copy given: nothing to do. A copy that
++     * is given is built from, whatever its name: RecompLauncher passes one
++     * when the player has chosen it, and the same path may hold another
++     * copy now. (The builder does not unpack the same image twice.) */
++    if (g_rel == REL_READY && !game) {
++        cli_out("progress 1 Already built");
++        return 0;
++    }
++    cli_out("progress 0 Starting the build");
++    if (g_rel_moved) {
++        /* Built, but the folder it was built from has gone: lay the game
++         * out again from where it is now, rebuilding nothing. A different
++         * copy needs a whole build (the builder's exit 3). Only a folder is
++         * relinked: a disc image is always unpacked again by a fresh build,
++         * since another copy may have been saved under the same name. */
++        if (!game) {
++            cli_out("wrong-input game The game's files are no longer where they were "
++                    "when it was built. Choose them again.");
++            return 1;
++        }
++        if (bf_kind(game) == 1) {
++            code = cli_builder("relink", game, message, sizeof message);
++            if (code == 0 && !message[0])
++                goto finished;
++            if (code != 3)
++                goto failed;
++        }
++    }
++    /* A rebuild by this release (another copy) drops its stamp first, in
++     * the builder, under its lock: cut short, it never reads as built. */
++    code = cli_builder("build", game, message, sizeof message);
++    if (code != 0 || message[0])
++        goto failed;
++finished:
++    g_source[0] = '\0';
++    release_status();
++    if (g_rel != REL_READY) {
++        cli_out("The build finished but the game is not where it should be (%s).", g_user_dir);
++        return 1;
++    }
++    cli_out("progress 1 Built");
++    return 0;
++failed:
++    if (code == 2) {
++        /* Not a disc this release takes: Easy Setup asks for another. */
++        cli_out("wrong-input game %s", message[0] ? message : "This is not a copy this "
++                "release can build.");
++        return 2;
++    }
++    cli_out("The full log is %s%cbuild.log.", g_user_dir,
++#ifdef _WIN32
++            '\\'
++#else
++            '/'
++#endif
++            );
++    cli_out("%s", message[0] ? message : "The build stopped.");
++    return code ? code : 1;
++}
++
++/* The built game, waited for: its exit code, or -1 when it could not be
++ * started (said on the way). */
++static int cli_play(void)
++{
++    char exe[LAUNCHER_PATH + 64];
++#ifdef _WIN32
++    STARTUPINFOA si;
++    PROCESS_INFORMATION pi;
++    DWORD code = 1;
++
++    snprintf(exe, sizeof exe, "%s\\%s", g_user_dir, g_release_exe);
++    memset(&si, 0, sizeof si);
++    si.cb = sizeof si;
++    memset(&pi, 0, sizeof pi);
++    if (!CreateProcessA(exe, NULL, NULL, NULL, FALSE, 0, NULL, g_user_dir, &si, &pi)) {
++        cli_out("The game could not be started: %s (error %lu).", exe, GetLastError());
++        return -1;
++    }
++    AllowSetForegroundWindow(pi.dwProcessId);
++    CloseHandle(pi.hThread);
++    WaitForSingleObject(pi.hProcess, INFINITE);
++    GetExitCodeProcess(pi.hProcess, &code);
++    CloseHandle(pi.hProcess);
++    return (int)code;
++#else
++    pid_t pid;
++    int st;
++
++    snprintf(exe, sizeof exe, "%s/%s", g_user_dir, g_release_exe);
++    pid = fork();
++    if (pid < 0) {
++        cli_out("The game could not be started: %s (%s).", exe, strerror(errno));
++        return -1;
++    }
++    if (pid == 0) {
++        char *argv[2];
++
++        argv[0] = exe; argv[1] = NULL;
++        if (chdir(g_user_dir) == 0)
++            execv(exe, argv);
++        _exit(127);
++    }
++    while (waitpid(pid, &st, 0) < 0)
++        if (errno != EINTR)
++            return 1;
++    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
++#endif
++}
++
++int launcher_cli(int argc, char **argv)
++{
++    const char *game = NULL;
++    int prepare = 0, play = 0, i;
++
++    for (i = 1; i < argc && argv[i]; i++) {
++        if (strcmp(argv[i], "--prepare") == 0)
++            prepare = 1;
++        else if (strcmp(argv[i], "--play") == 0)
++            play = 1;
++        else if (strncmp(argv[i], "--game=", 7) == 0)
++            game = argv[i] + 7;
++        else if (strcmp(argv[i], "--game") == 0 && i + 1 < argc)
++            game = argv[++i];
++    }
++    if (!prepare && !play)
++        return -1;
++    if (game && !*game)
++        game = NULL;
++    recomplauncher_data();
++    release_init();
++    recomplauncher_pin_saves();
++    g_cli_inited = 1;
++    if (prepare)
++        return cli_prepare(game);
++    if (!g_release || g_rel != REL_READY || g_rl_problem[0]) {
++        /* Under RecompLauncher, say so and let it set the game up again
++         * (exit 3, its recomplauncher.json's exit_codes); else the window,
++         * to build or relink. */
++        if (!recomplauncher())
++            return -1;
++        cli_out("%s", g_rl_problem[0] ? g_rl_problem
++                : "The game needs to be built again: set it up again.");
++        return 3;
++    }
++    i = cli_play();
++    return i < 0 ? 1 : i;
++}
+diff --git a/src/launcher/launcher.h b/src/launcher/launcher.h
+index c2b9db5..c8c785b 100644
+--- a/src/launcher/launcher.h
++++ b/src/launcher/launcher.h
+@@ -58,6 +58,11 @@ enum { LMOUSE_LEFT = 1, LMOUSE_RIGHT, LMOUSE_MIDDLE, LMOUSE_X1, LMOUSE_X2 };
+ 
+ /* Before the window: finds the game, reads the settings and bindings. */
+ void        launcher_init(void);
++/* Before launcher_init, with the program's arguments: --prepare (build the
++ * game without a window, printing progress lines) or --play (start the
++ * built game and wait for it), for RecompLauncher. The exit code to end
++ * with, or -1 to go on to the window as usual. */
++int         launcher_cli(int argc, char **argv);
+ /* The game's own name, for the window's caption. */
+ const char *launcher_title(void);
+ 
+diff --git a/src/launcher/launcher_sdl.c b/src/launcher/launcher_sdl.c
+index cf3eb5d..6118c55 100644
+--- a/src/launcher/launcher_sdl.c
++++ b/src/launcher/launcher_sdl.c
+@@ -540,7 +540,13 @@ int main(int argc, char **argv)
+     int frames = 0, shot_at = shot_frames && atoi(shot_frames) > 0 ? atoi(shot_frames) : 30;
+     uint64_t next_tick;
+ 
+-    (void)argc; (void)argv;
++    {
++        /* --prepare and --play (RecompLauncher): no window at all. */
++        int code = launcher_cli(argc, argv);
++
++        if (code >= 0)
++            return code;
++    }
+ 
+     launcher_init();
+ 
+diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
+index ac29602..d81faf0 100644
+--- a/src/launcher/launcher_win32.c
++++ b/src/launcher/launcher_win32.c
+@@ -409,6 +409,10 @@ int lhost_job_status(void)
+ 
+     if (g_job_proc && WaitForSingleObject(g_job_proc, 0) == WAIT_OBJECT_0) {
+         g_job_exit = GetExitCodeProcess(g_job_proc, &code) ? (int)code : 1;
++        /* A crash's status (0xC0000005...) is negative as an int, which
++         * reads as "still running": a failure all the same. */
++        if (g_job_exit < 0)
++            g_job_exit = 255;
+         CloseHandle(g_job_proc);
+         g_job_proc = NULL;
+         if (g_job) {
+@@ -748,6 +752,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+ 
+     (void)prev; (void)cmd;
+ 
++    {
++        /* --prepare and --play (RecompLauncher): no window at all. */
++        int code = launcher_cli(__argc, __argv);
++
++        if (code >= 0)
++            return code;
++    }
++
+     /* Before any window exists: otherwise Windows draws us smaller and
+      * scales the result up, which on a look made of soft edges and
+      * glows shows as a blur over all of it. */
+diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
+index d2bd7cd..b8edfae 100644
+--- a/tools/builder/src/main.rs
++++ b/tools/builder/src/main.rs
+@@ -41,7 +41,7 @@
+ 
+ use serde::{Deserialize, Serialize};
+ use serde_json::json;
+-use std::collections::VecDeque;
++use std::collections::{HashSet, VecDeque};
+ use std::fs::{self, File};
+ use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
+ use std::path::{Path, PathBuf};
+@@ -317,25 +317,158 @@ fn xiso_error<E: std::fmt::Debug>(iso: &Path, e: E) -> Failure {
+     Failure { message: format!("{} is not an Xbox disc image ({e:?})", iso.display()), code: 1 }
+ }
+ 
++/// Whether one part of a path read from a disc image names a plain entry
++/// inside the folder it is written to, on every system: not empty, `.` or
++/// `..`, without a separator or a drive's colon (Windows reads `\` and `C:`
++/// as well as `/`), and not a name Windows keeps for a device or changes
++/// (a trailing dot or space).
++fn safe_component(c: &str) -> bool {
++    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
++    if c.is_empty() || c == "." || c == ".." || c.ends_with('.') || c.ends_with(' ') {
++        return false;
++    }
++    if c.chars().any(|ch| matches!(ch, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
++                       || (ch as u32) < 0x20) {
++        return false;
++    }
++    let stem = c.split('.').next().unwrap_or("").trim_end().to_uppercase();
++    if RESERVED.contains(&stem.as_str()) || stem == "CONIN$" || stem == "CONOUT$" {
++        return false;
++    }
++    // COM0-9 and LPT0-9, and with the superscript digits Windows also keeps.
++    let digit = |d: &str| matches!(d, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
++                                     | "\u{b9}" | "\u{b2}" | "\u{b3}");
++    !((stem.starts_with("COM") || stem.starts_with("LPT")) && digit(&stem[3..]))
++}
++
++/// Every entry of the image's directory tree, as (parent path, entry), read
++/// with bounds: xdvdfs's own walk follows child offsets as they are, so a
++/// damaged or made-up image whose entries point back at each other would
++/// walk for ever (or until memory ran out). Here no entry of a table and no
++/// table is read twice, and the tree has a size and a depth no disc reaches.
++fn disc_tree<D: xdvdfs::blockdev::BlockDeviceRead<io::Error>>(
++    dev: &mut D, root: xdvdfs::layout::DirectoryEntryTable, iso: &Path,
++) -> Result<Vec<(std::rc::Rc<str>, xdvdfs::layout::DirectoryEntryNode)>, Failure> {
++    // Far more than any disc holds; an entry costs ~300 bytes here.
++    const MAX_ENTRIES: usize = 1 << 18;
++    const MAX_PATH: usize = 4096;
++    let looped = || fail(format!("{} is not an Xbox disc image (its folders loop)", iso.display()));
++    let mut out = Vec::new();
++    let mut tables = HashSet::new();
++    // A folder's path is shared by its entries, not copied into each.
++    let mut stack: Vec<(std::rc::Rc<str>, _)> = vec![(std::rc::Rc::from(""), root)];
++    while let Some((parent, table)) = stack.pop() {
++        if table.is_empty() {
++            continue;
++        }
++        let region = table.region;
++        if !tables.insert(region.sector) {
++            return looped();
++        }
++        let mut seen = HashSet::new();
++        let mut nodes = vec![0u32];
++        while let Some(off) = nodes.pop() {
++            if !seen.insert(off) {
++                return looped();
++            }
++            let at = table.offset::<io::Error>(off).map_err(|e| xiso_error(iso, e))?;
++            let outside = || fail(format!("{} is not an Xbox disc image (an entry runs past its \
++                                           folder)", iso.display()));
++            // The whole entry, name included, inside its table.
++            if off as u64 + 0xe > region.size as u64 {
++                return outside();
++            }
++            let mut raw = [0u8; 0xe];
++            dev.read(at, &mut raw).or_else(|e| fail(format!("reading {}: {e}", iso.display())))?;
++            // Unused room in a table is filled with 0xff or 0x00.
++            if raw == [0xff; 0xe] || raw == [0; 0xe] {
++                continue;
++            }
++            let node = xdvdfs::layout::DirectoryEntryDiskNode::deserialize::<io::Error>(&raw)
++                .map_err(|e| xiso_error(iso, e))?;
++            let mut entry = xdvdfs::layout::DirectoryEntryNode { node, name: [0; 256], offset: at };
++            let len = node.dirent.filename_length as usize;
++            if off as u64 + 0xe + len as u64 > region.size as u64 {
++                return outside();
++            }
++            dev.read(at + 0xe, &mut entry.name[..len])
++                .or_else(|e| fail(format!("reading {}: {e}", iso.display())))?;
++            for child in [node.left_entry_offset, node.right_entry_offset] {
++                if child != 0 && child != 0xffff {
++                    nodes.push(4 * child as u32);
++                }
++            }
++            if out.len() >= MAX_ENTRIES {
++                return fail(format!("{} is not an Xbox disc image (too many files)", iso.display()));
++            }
++            if let Some(sub) = node.dirent.dirent_table() {
++                let name = entry.name_str::<io::Error>().map_err(|e| xiso_error(iso, e))?;
++                let path = format!("{parent}/{name}");
++                if path.len() > MAX_PATH {
++                    return fail(format!("{} is not an Xbox disc image (its folders are too deep)",
++                                        iso.display()));
++                }
++                stack.push((std::rc::Rc::from(path), sub));
++            }
++            out.push((parent.clone(), entry));
++        }
++    }
++    Ok(out)
++}
++
+ /// Every file of the image into `out`.
+ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
+     let file = File::open(iso).or_else(|e| fail(format!("cannot open {}: {e}", iso.display())))?;
++    let image_len = file.metadata().map(|m| m.len())
++        .or_else(|e| fail(format!("cannot read {}: {e}", iso.display())))?;
+     // The game partition starts partway into a full ("redump") image.
+     let mut dev = xdvdfs::blockdev::OffsetWrapper::new(FileDev(file))
+         .map_err(|e| xiso_error(iso, e))?;
+     let volume = xdvdfs::read::read_volume(&mut dev).map_err(|e| xiso_error(iso, e))?;
+-    let tree = volume.root_table.file_tree(&mut dev).map_err(|e| xiso_error(iso, e))?;
+-
+-    let total: u64 = tree.iter().map(|(_, d)| { let r = d.node.dirent.data; r.size as u64 }).sum();
++    let tree = disc_tree(&mut dev, volume.root_table, iso)?;
++
++    // Each file inside the image, and all of them together no bigger than
++    // it: a damaged image naming the same data again and again must not
++    // fill the drive before its XBE is checked. (On a disc no two files
++    // share data.)
++    let mut total = 0u64;
++    for (_, d) in &tree {
++        if d.node.dirent.is_directory() {
++            continue;
++        }
++        let region = d.node.dirent.data;
++        let size = region.size as u64;
++        // Its last byte read through the partition's own offset (a full
++        // image's game partition starts partway in), so a file past the
++        // end is found here and not after others have been written.
++        if size > 0 {
++            let start = region.offset::<io::Error>(0).map_err(|e| xiso_error(iso, e))?;
++            let mut last = [0u8; 1];
++            if xdvdfs::blockdev::BlockDeviceRead::read(&mut dev, start + size - 1, &mut last).is_err() {
++                return fail(format!("{} is not an Xbox disc image (a file lies past its end)",
++                                    iso.display()));
++            }
++        }
++        total += size;
++    }
++    if total > image_len {
++        return fail(format!("{} is not an Xbox disc image (its files add up to more than \
++                             the image)", iso.display()));
++    }
+     let mut done = 0u64;
+     let mut last = 0u64;
+     let mut buf = vec![0u8; 4 << 20];
+     fs::create_dir_all(out).or_else(|e| fail(format!("cannot create {}: {e}", out.display())))?;
+     for (parent, dirent) in &tree {
+         let name = dirent.name_str::<io::Error>().map_err(|e| xiso_error(iso, e))?;
++        // The entry's own name whole, before it is joined to its parent's:
++        // a '/' inside it is not a folder.
++        if !safe_component(&name) {
++            return fail(format!("{} has an unsafe file name: {name}", iso.display()));
++        }
+         let rel = format!("{}/{}", parent.trim_start_matches('/'), name);
+         let rel = rel.trim_start_matches('/');
+-        if rel.split('/').any(|c| c == ".." || c.is_empty()) {
++        if rel.split('/').any(|c| !safe_component(c)) {
+             return fail(format!("{} has an unsafe file name: {rel}", iso.display()));
+         }
+         let dest = out.join(rel);
+@@ -373,6 +506,62 @@ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
+     Ok(())
+ }
+ 
++/// Refused: a folder any part of which (through a link or junction inside
++/// it, at any depth) resolves into the build folder `user`. The game laid out
++/// from it would link to files the replacement removes.
++fn no_way_into(src: &Path, user: &Path) -> Result<(), Failure> {
++    const MAX_ENTRIES: usize = 1 << 18;
++    let Ok(user) = fs::canonicalize(user).map(plain) else { return Ok(()) };
++    let refused = |p: &Path| Err(Failure {
++        message: format!("{} leads into the folder the game is built in ({}): choose your own \
++                          copy of the disc", src.display(), p.display()),
++        code: 2,
++    });
++    let mut seen = HashSet::new();
++    let mut stack = vec![src.to_path_buf()];
++    let mut count = 0usize;
++    while let Some(dir) = stack.pop() {
++        let real = fs::canonicalize(&dir).map(plain)
++            .or_else(|e| fail(format!("cannot resolve {}: {e}", dir.display())))?;
++        if real.starts_with(&user) {
++            return refused(&dir);
++        }
++        if !seen.insert(real.clone()) {
++            continue;
++        }
++        let top = seen.len() == 1;
++        let entries = fs::read_dir(&real)
++            .or_else(|e| fail(format!("cannot read {}: {e}", real.display())))?;
++        for entry in entries.flatten() {
++            // The copy's own save folders are never linked (mirror_folder).
++            if top && is_save_folder(&entry.file_name()) {
++                continue;
++            }
++            count += 1;
++            if count > MAX_ENTRIES {
++                return fail(format!("{} holds too many files to be a game", src.display()));
++            }
++            let path = entry.path();
++            let to = fs::canonicalize(&path).map(plain)
++                .or_else(|e| fail(format!("cannot resolve {}: {e}", path.display())))?;
++            if to.starts_with(&user) {
++                return refused(&path);
++            }
++            if to.is_dir() {
++                stack.push(to);
++            }
++        }
++    }
++    Ok(())
++}
++
++/// The save folders at the top of a game's copy, which are left out of the
++/// game laid out from it.
++fn is_save_folder(name: &std::ffi::OsStr) -> bool {
++    let upper = name.to_string_lossy().to_uppercase();
++    upper == "UDATA" || upper == "TDATA"
++}
++
+ /// A folder of links to the player's own copy: folders as symlinks, files as
+ /// hard links where the file system allows, symlinks where it does not. The
+ /// game's save folders are left out, so it writes into real, empty ones here
+@@ -383,8 +572,7 @@ fn mirror_folder(src: &Path, out: &Path) -> Result<(), Failure> {
+         .or_else(|e| fail(format!("cannot read {}: {e}", src.display())))?;
+     for entry in entries.flatten() {
+         let name = entry.file_name();
+-        let upper = name.to_string_lossy().to_uppercase();
+-        if upper == "UDATA" || upper == "TDATA" {
++        if is_save_folder(&name) {
+             continue;
+         }
+         let from = fs::canonicalize(entry.path()).map(plain)
+@@ -666,7 +854,15 @@ fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Fa
+     Ok(())
+ }
+ 
+-fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
++/// `fresh`: unpack a disc image again even if one of the same name, size
++/// and time was unpacked before (another copy may have been saved over it).
++/// source.json keeps naming the old copy until the new one is published.
++/// `check` is given the laid-out copy before it replaces the game folder:
++/// a copy it refuses (not one this release takes) is removed, and the game
++/// extracted before stays, with its record.
++type GameCheck<'a> = &'a dyn Fn(&Path) -> Result<(), Failure>;
++
++fn prepare_game(source: &Path, user: &Path, fresh: bool, check: GameCheck) -> Result<(), Failure> {
+     let game = user.join("game");
+     settle_source(user)?;
+     rescue_saves(&user.join("game.partial"), &game)?;
+@@ -687,7 +883,7 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+ 
+     if meta.is_file() {
+         // Extracted already, from this same file: keep it.
+-        let old = game_record(user);
++        let old = if fresh { None } else { game_record(user) };
+         if let Some(old) = old {
+             if old.path == record.path && old.size == record.size && old.mtime == record.mtime
+                 && game.join("default.xbe").is_file()
+@@ -705,6 +901,10 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+             remove_owned(&partial)?;
+             return fail(format!("{} has no default.xbe: it is not a game disc", source.display()));
+         }
++        if let Err(e) = check(&partial) {
++            remove_owned(&partial)?;
++            return Err(e);
++        }
+         carry_saves(&game, &partial)?;
+         write_json(&user.join("source.next.json"), &record)?;
+         publish_game(user, &record, "extracted game")?;
+@@ -714,9 +914,14 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+                                  files are in, or the disc image", source.display()));
+         }
+         progress("game", 0, 1, "");
++        no_way_into(source, user)?;
+         let partial = user.join("game.partial");
+         remove_owned(&partial)?;
+         mirror_folder(source, &partial)?;
++        if let Err(e) = check(&partial) {
++            remove_owned(&partial)?;
++            return Err(e);
++        }
+         carry_saves(&game, &partial)?;
+         write_json(&user.join("source.next.json"), &record)?;
+         publish_game(user, &record, "game folder")?;
+@@ -741,9 +946,11 @@ fn sha1_file(path: &Path) -> Result<String, Failure> {
+     Ok(h.digest().to_string())
+ }
+ 
+-fn check_disc(release: &Release, user: &Path) -> Result<Image, Failure> {
++/// The copy in `game` (a game folder, or one laid out to replace it): one of
++/// the images this release was made for, or the player is told it is not.
++fn check_xbe(release: &Release, game: &Path) -> Result<Image, Failure> {
+     progress("check", 0, 1, "");
+-    let xbe = user.join("game").join(release.boot_xbe());
++    let xbe = game.join(release.boot_xbe());
+     if !xbe.is_file() {
+         return Err(Failure {
+             message: format!("This isn't a copy of {}: it has no {}.", release.title_name,
+@@ -756,7 +963,12 @@ fn check_disc(release: &Release, user: &Path) -> Result<Image, Failure> {
+         progress("check", 1, 1, &image.name);
+         return Ok(image.clone());
+     }
+-    let what = fs::read(&xbe).ok().and_then(|d| xbe::parse(&d).ok())
++    // The headers alone (they lead the file), never a whole large XBE.
++    let head = File::open(&xbe).ok().and_then(|f| {
++        let mut d = Vec::new();
++        f.take(1 << 20).read_to_end(&mut d).ok().map(|_| d)
++    });
++    let what = head.and_then(|d| xbe::parse(&d).ok())
+         .map(|i| format!("{} ({}, {})", i.title_name, i.title_id_hex(), i.region_label()))
+         .unwrap_or_else(|| "an unreadable XBE".into());
+     Err(Failure {
+@@ -1158,6 +1370,7 @@ fn install(release: &Release, user: &Path, built: &Path, sha1: &str) -> Result<P
+         xbe_sha1: sha1.to_string(),
+         exe: dest.display().to_string(),
+     })?;
++    let _ = fs::remove_file(user.join("build.prev.json"));
+     progress("install", 1, 1, "");
+     Ok(dest)
+ }
+@@ -1167,30 +1380,74 @@ fn install(release: &Release, user: &Path, built: &Path, sha1: &str) -> Result<P
+ /// Held for the length of a build: two builds in one folder would extract,
+ /// lift and compile over each other. A lock whose process has gone (a
+ /// crash, a power cut) is taken over.
+-struct BuildLock(PathBuf);
++/// build.lock, with its holder's process id in it, which the launcher's
++/// build-folder move also takes; and, held first, the system's own lock on
++/// build.mutex, which never goes and is let go when the builder ends, however
++/// it ends: builders queue there, so only one at a time ever looks at, or
++/// clears, a lock left by a builder that died.
++struct BuildLock(PathBuf, #[allow(dead_code)] File);
+ 
+ impl BuildLock {
+     fn take(user: &Path) -> Result<BuildLock, Failure> {
+         let path = user.join("build.lock");
+-        for _ in 0..2 {
+-            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+-                Ok(mut f) => {
+-                    let _ = write!(f, "{}", std::process::id());
+-                    return Ok(BuildLock(path));
+-                }
+-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+-                    let holder = fs::read_to_string(&path).ok()
+-                        .and_then(|s| s.trim().parse::<u32>().ok());
+-                    if holder.is_some_and(process_alive) {
+-                        return fail("this game is already being built (another window \
+-                                     may be building it); wait for that to finish");
++        let me = std::process::id();
++        let busy = || fail("this game is already being built (another window \
++                            may be building it); wait for that to finish");
++        let mutex_path = user.join("build.mutex");
++        let mutex = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&mutex_path)
++            .or_else(|e| fail(format!("cannot open {}: {e}", mutex_path.display())))?;
++        match mutex.try_lock() {
++            Ok(()) => {}
++            Err(fs::TryLockError::WouldBlock) => return busy(),
++            Err(fs::TryLockError::Error(e)) =>
++                return fail(format!("cannot lock {}: {e}", mutex_path.display())),
++        }
++        let holder_of = |p: &Path| fs::read_to_string(p).ok()
++            .and_then(|s| s.trim().parse::<u32>().ok());
++        // The lock appears with its holder already in it: written aside,
++        // then linked into place, which fails if one is there. Never an
++        // empty lock another builder could take for a dead one's.
++        let mine = user.join(format!("build.lock.{me}"));
++        fs::write(&mine, me.to_string())
++            .or_else(|e| fail(format!("cannot create {}: {e}", mine.display())))?;
++        let taken = (|| {
++            for _ in 0..2 {
++                match fs::hard_link(&mine, &path) {
++                    Ok(()) => return Ok(path.clone()),
++                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
++                        if holder_of(&path).is_some_and(process_alive) {
++                            return fail("this game's build folder is being moved or built; \
++                                         wait for that to finish");
++                        }
++                        // Left by a build that died. Moved aside first and
++                        // read again there: only a dead holder's is removed,
++                        // even if another builder took the lock meanwhile.
++                        let aside = user.join(format!("build.lock.stale.{me}"));
++                        if fs::rename(&path, &aside).is_ok() {
++                            if holder_of(&aside).is_some_and(process_alive) {
++                                let _ = fs::hard_link(&aside, &path);
++                                let _ = fs::remove_file(&aside);
++                                return fail("this game's build folder is being moved or \
++                                             built; wait for that to finish");
++                            }
++                            let _ = fs::remove_file(&aside);
++                        }
+                     }
+-                    let _ = fs::remove_file(&path);         // left by a build that died
++                    // No hard links on this drive: a plain new file, as before.
++                    Err(_) => match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
++                        Ok(mut f) => {
++                            let _ = write!(f, "{me}");
++                            return Ok(path.clone());
++                        }
++                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
++                        Err(e) => return fail(format!("cannot create {}: {e}", path.display())),
++                    },
+                 }
+-                Err(e) => return fail(format!("cannot create {}: {e}", path.display())),
+             }
+-        }
+-        fail(format!("cannot take {}", path.display()))
++            fail(format!("cannot take {}", path.display()))
++        })();
++        let _ = fs::remove_file(&mine);
++        taken.map(|p| BuildLock(p, mutex))
+     }
+ }
+ 
+@@ -1241,7 +1498,54 @@ fn process_alive(pid: u32) -> bool {
+ 
+ // ── commands ────────────────────────────────────────────────────────────────
+ 
+-fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure> {
++/// No stamp over files a build is replacing: a build cut short (by Cancel,
++/// or by a launcher that ends it) must never read as ready, to this release
++/// or to an older one put back. It is kept aside as build.prev.json, so the
++/// launcher can still name the release that last built the game; install()
++/// drops that copy.
++fn set_stamp_aside(user: &Path) -> Result<(), Failure> {
++    let stamp = user.join("build.json");
++    match fs::rename(&stamp, user.join("build.prev.json")) {
++        Ok(()) => Ok(()),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
++        Err(e) => fail(format!("cannot set aside {}: {e}", stamp.display())),
++    }
++}
++
++/// The game laid out for a build, under its lock: the stamp stays while the
++/// copy is unpacked and checked, so a copy `check` refuses leaves the game
++/// that was built ready to play, and goes aside only once a copy has passed
++/// and just before anything of the built game changes.
++fn prepare_checked(source: &Path, user: &Path, fresh: bool, check: GameCheck) -> Result<(), Failure> {
++    let staged = std::cell::Cell::new(false);
++    prepare_game(source, user, fresh, &|dir| {
++        check(dir)?;
++        staged.set(true);
++        set_stamp_aside(user)
++    })?;
++    // A copy kept from before (the same image, or the image gone).
++    if !staged.get() {
++        check(&user.join("game"))?;
++    }
++    set_stamp_aside(user)
++}
++
++/// Whether `source` is the build folder or inside it (its game folder, a
++/// copy left there): laying the game out from it would replace or remove
++/// what it is read from.
++fn inside_build_folder(source: &Path, user: &Path) -> bool {
++    match fs::canonicalize(user).map(plain) {
++        Ok(u) => source.starts_with(&u),
++        Err(_) => false,
++    }
++}
++
++fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<(), Failure> {
++    // --fresh is for a launcher passing a copy the player has just chosen:
++    // refused before anything is touched when no copy is named.
++    if fresh && source.is_none() {
++        return fail("--fresh needs --source <iso or folder>");
++    }
+     let user = user_dir(&release.title_id)?;
+     fs::create_dir_all(&user).or_else(|e| fail(format!("cannot create {}: {e}", user.display())))?;
+     let _lock = BuildLock::take(&user)?;
+@@ -1265,8 +1569,17 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+     emit(json!({"event": "start", "title": release.title_name, "user_dir": user,
+                 "source": source, "log": log}));
+ 
+-    prepare_game(&source, &user)?;
+-    let image = check_disc(release, &user)?;
++    if inside_build_folder(&source, &user) {
++        return Err(Failure { message: format!("{} is inside the folder the game is built in: \
++                                               choose your own copy of the disc", source.display()),
++                             code: 2 });
++    }
++    let checked = std::cell::RefCell::new(None);
++    prepare_checked(&source, &user, fresh, &|dir| {
++        *checked.borrow_mut() = Some(check_xbe(release, dir)?);
++        Ok(())
++    })?;
++    let image = checked.into_inner().expect("prepare_checked checks the copy");
+     lift(release, &image, &user, &log)?;
+     let built = build(release, &user, &log)?;
+     let exe = install(release, &user, &built, &image.sha1)?;
+@@ -1294,15 +1607,25 @@ fn game_intact(user: &Path) -> bool {
+ /// that could be seen, the stamp goes too, so the launcher offers a build.
+ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure> {
+     let user = user_dir(&release.title_id)?;
++    // The stamp is read under the lock: a build finishing meanwhile wrote
++    // the one that counts.
++    let _lock = BuildLock::take(&user)?;
+     let Some(stamp) = read_json::<Stamp>(&user.join("build.json")) else {
+         return fail("nothing is built yet: build it first");
+     };
+-    let _lock = BuildLock::take(&user)?;
++    if stamp.release_version != release.version || stamp.title_id != release.title_id {
++        return fail("the game was built by another release: build it again");
++    }
+     let Some(source) = source else {
+         return fail("relink needs --source <iso or folder>");
+     };
+     let source = fs::canonicalize(&source).map(plain)
+         .or_else(|e| fail(format!("{}: {e}", source.display())))?;
++    if inside_build_folder(&source, &user) {
++        return Err(Failure { message: format!("{} is inside the folder the game is built in: \
++                                               choose your own copy of the disc", source.display()),
++                             code: 2 });
++    }
+     let log = user.join("build.log");
+     if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(&log) {
+         let _ = writeln!(f, "relink from {}", source.display());
+@@ -1321,12 +1644,17 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+             return Err(different(&sha1));
+         }
+     }
+-    prepare_game(&source, &user)?;
+-    let sha1 = sha1_file(&user.join("game").join(release.boot_xbe()))?;
+-    if sha1 != stamp.xbe_sha1 {
+-        let _ = fs::remove_file(user.join("build.json"));
+-        return Err(different(&sha1));
+-    }
++    // The stamp goes aside only once the copy has passed (another copy, or
++    // a folder that leads into the build folder, leaves the game as it was,
++    // stamp included, to be relinked again), and comes back once its copy
++    // is the one the build came from: a relink cut short leaves no stamp
++    // over another copy's files.
++    prepare_checked(&source, &user, false, &|dir| {
++        let sha1 = sha1_file(&dir.join(release.boot_xbe()))?;
++        if sha1 == stamp.xbe_sha1 { Ok(()) } else { Err(different(&sha1)) }
++    })?;
++    write_json(&user.join("build.json"), &stamp)?;
++    let _ = fs::remove_file(user.join("build.prev.json"));
+     emit(json!({"event": "done", "exe": stamp.exe, "game_dir": user.join("game")}));
+     Ok(())
+ }
+@@ -1334,7 +1662,10 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+ fn cmd_status(release: &Release) -> Result<(), Failure> {
+     let user = user_dir(&release.title_id)?;
+     let source: Option<SourceRecord> = read_json(&user.join("source.json"));
+-    let stamp: Option<Stamp> = read_json(&user.join("build.json"));
++    // A build set aside by one that did not finish: built, but not now.
++    let stamp: Option<Stamp> = read_json(&user.join("build.json"))
++        .or_else(|| read_json::<Stamp>(&user.join("build.prev.json"))
++            .map(|s| Stamp { exe: String::new(), ..s }));
+     let state = match &stamp {
+         Some(s) if s.release_version == release.version
+             && Path::new(&s.exe).is_file() && !game_intact(&user) => "moved",
+@@ -1354,7 +1685,7 @@ fn cmd_status(release: &Release) -> Result<(), Failure> {
+ }
+ 
+ fn usage() -> ExitCode {
+-    eprintln!("usage: xboxrecomp-build build [--source <iso or folder>] [--release <dir>]\n       \
++    eprintln!("usage: xboxrecomp-build build [--source <iso or folder>] [--fresh] [--release <dir>]\n       \
+                xboxrecomp-build relink --source <iso or folder> [--release <dir>]\n       \
+                xboxrecomp-build status [--release <dir>]\n       \
+                xboxrecomp-build update-check [--release <dir>]\n       \
+@@ -1365,12 +1696,13 @@ fn usage() -> ExitCode {
+ fn main() -> ExitCode {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     let Some(command) = args.first().cloned() else { return usage() };
+-    let (mut source, mut release_dir) = (None, None);
++    let (mut source, mut release_dir, mut fresh) = (None, None, false);
+     let mut it = args[1..].iter();
+     while let Some(a) = it.next() {
+         match a.as_str() {
+             "--source" => source = it.next().map(PathBuf::from),
+             "--release" => release_dir = it.next().map(PathBuf::from),
++            "--fresh" => fresh = true,
+             _ => return usage(),
+         }
+     }
+@@ -1382,7 +1714,7 @@ fn main() -> ExitCode {
+     });
+     let result = Release::load(&release_dir).map_err(|m| Failure { message: m, code: 1 })
+         .and_then(|release| match command.as_str() {
+-            "build" => cmd_build(&release, source),
++            "build" => cmd_build(&release, source, fresh),
+             "relink" => cmd_relink(&release, source),
+             "status" => cmd_status(&release),
+             "update-check" => update::cmd_update_check(&release),
+@@ -1419,6 +1751,37 @@ mod tests {
+         d
+     }
+ 
++    #[test]
++    fn one_builder_at_a_time_and_a_dead_ones_lock_is_taken_over() {
++        let d = scratch("lock");
++        let first = BuildLock::take(&d).ok().expect("first");
++        assert!(BuildLock::take(&d).is_err(), "second while the first holds it");
++        drop(first);
++        assert!(!d.join("build.lock").exists());
++        // Left by a builder that died (no such process).
++        fs::write(d.join("build.lock"), "4000000000").unwrap();
++        let again = BuildLock::take(&d).ok().expect("after a dead holder");
++        assert_eq!(fs::read_to_string(d.join("build.lock")).unwrap(), std::process::id().to_string());
++        drop(again);
++        // Held by a live process that is not a builder (the launcher moving
++        // the folder): refused, and its lock left in place.
++        fs::write(d.join("build.lock"), std::process::id().to_string()).unwrap();
++        assert!(BuildLock::take(&d).is_err());
++        assert!(d.join("build.lock").exists());
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn disc_names_that_leave_the_folder_are_refused() {
++        for ok in ["default.xbe", "media", "Data.bin", "a b"] {
++            assert!(safe_component(ok), "{ok}");
++        }
++        for bad in ["", ".", "..", "..\\x", "a\\b", "a/b", "C:", "c:x", "CON", "nul.txt", "x.",
++                    "x ", "a*", "COM1", "lpt9.log", "COM\u{b9}", "LPT\u{b3}.txt", "conin$"] {
++            assert!(!safe_component(bad), "{bad}");
++        }
++    }
++
+     #[test]
+     fn a_mirror_links_the_game_and_leaves_its_saves_out() {
+         let d = scratch("mirror");
+@@ -1437,13 +1800,210 @@ mod tests {
+         let _ = fs::remove_dir_all(&d);
+     }
+ 
++    fn any(_: &Path) -> Result<(), Failure> {
++        Ok(())
++    }
++
++    #[test]
++    fn a_full_image_whose_file_runs_past_its_end_is_refused() {
++        let d = scratch("redump");
++        let iso = d.join("full.iso");
++        // The redump game partition offset: a file that fits inside the
++        // whole file's length, but not inside the partition after it.
++        let base = 0x1830_0000u64;
++        tiny_image_at(&iso, base, &[(0, dirent(0, 0, 0, (base / 2) as u32, 0x80, 1), b"a")]);
++        let e = extract_iso(&iso, &d.join("out")).unwrap_err();
++        assert!(e.message.ends_with("(a file lies past its end)"), "{}", e.message);
++        assert!(!d.join("out").join("a").exists());
++        tiny_image_at(&iso, base, &[(0, dirent(0, 0, 0, 3, 0x80, 11), b"default.xbe")]);
++        extract_iso(&iso, &d.join("out2")).unwrap();
++        assert_eq!(fs::read(d.join("out2").join("default.xbe")).unwrap().len(), 3);
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn a_copy_s_own_save_folders_are_not_followed() {
++        let d = scratch("savelinks");
++        let (src, user) = (d.join("src"), d.join("user"));
++        fs::create_dir_all(src.join("UDATA")).unwrap();
++        fs::write(src.join("default.xbe"), b"xbe").unwrap();
++        std::os::unix::fs::symlink(d.join("nowhere"), src.join("UDATA").join("dangling")).unwrap();
++        prepare_game(&src, &user, false, &any).unwrap();
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[cfg(unix)]
++    #[test]
++    fn a_folder_with_a_link_into_the_build_folder_is_refused() {
++        let d = scratch("linkin");
++        let (src, user) = (d.join("src"), d.join("user"));
++        fs::create_dir_all(src.join("Data")).unwrap();
++        fs::write(src.join("default.xbe"), b"xbe").unwrap();
++        fs::create_dir_all(user.join("game").join("Media")).unwrap();
++        std::os::unix::fs::symlink(user.join("game").join("Media"),
++                                   src.join("Data").join("Media")).unwrap();
++        let e = prepare_game(&src, &user, false, &any).unwrap_err();
++        assert_eq!(e.code, 2, "{}", e.message);
++        assert!(user.join("game").join("Media").is_dir() && !user.join("game.partial").exists());
++        // Without the link it lays out.
++        fs::remove_file(src.join("Data").join("Media")).unwrap();
++        prepare_game(&src, &user, false, &any).unwrap();
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn the_build_folder_is_never_a_source() {
++        let d = scratch("inside");
++        let user = d.join("user");
++        fs::create_dir_all(user.join("game")).unwrap();
++        let game = plain(fs::canonicalize(user.join("game")).unwrap());
++        assert!(inside_build_folder(&game, &user));
++        assert!(inside_build_folder(&plain(fs::canonicalize(&user).unwrap()), &user));
++        assert!(!inside_build_folder(&plain(fs::canonicalize(&d).unwrap()), &user));
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn an_image_whose_files_overrun_it_is_refused() {
++        let d = scratch("overrun");
++        let iso = d.join("o.iso");
++        // One file said to be 1 GiB long in a 68 KiB image.
++        tiny_image(&iso, &[(0, dirent(0, 0, 0, 1 << 30, 0x80, 1), b"a")]);
++        let e = extract_iso(&iso, &d.join("out")).unwrap_err();
++        assert!(e.message.ends_with("(a file lies past its end)"), "{}", e.message);
++        // Many entries naming the same 40 KiB.
++        let mut entries = Vec::new();
++        let names: Vec<[u8; 1]> = (b'a'..=b'h').map(|c| [c]).collect();
++        for (i, n) in names.iter().enumerate() {
++            let right = if i + 1 < names.len() { ((i + 1) * 16 / 4) as u16 } else { 0 };
++            entries.push(((i * 16) as u32, dirent(0, right, 0, 40 << 10, 0x80, 1), &n[..]));
++        }
++        tiny_image(&iso, &entries);
++        let e = extract_iso(&iso, &d.join("out2")).unwrap_err();
++        assert!(e.message.ends_with("(its files add up to more than the image)"), "{}", e.message);
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn a_refused_copy_leaves_the_built_game_ready() {
++        let d = scratch("ready");
++        let (src, user) = (d.join("src"), d.join("user"));
++        fs::create_dir_all(&src).unwrap();
++        fs::write(src.join("default.xbe"), b"xbe").unwrap();
++        prepare_game(&src, &user, false, &any).unwrap();
++        fs::write(user.join("build.json"), b"{}").unwrap();
++        let other = d.join("other");
++        fs::create_dir_all(&other).unwrap();
++        fs::write(other.join("default.xbe"), b"another game").unwrap();
++        let only_xbe = |dir: &Path| -> Result<(), Failure> {
++            if fs::read(dir.join("default.xbe")).unwrap() == b"xbe" { Ok(()) }
++            else { Err(Failure { message: "not this game".into(), code: 2 }) }
++        };
++        assert_eq!(prepare_checked(&other, &user, true, &only_xbe).unwrap_err().code, 2);
++        assert!(user.join("build.json").is_file() && !user.join("build.prev.json").exists());
++        // A copy that passes: the stamp goes aside before the game changes.
++        prepare_checked(&src, &user, true, &only_xbe).unwrap();
++        assert!(!user.join("build.json").exists() && user.join("build.prev.json").is_file());
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    #[test]
++    fn a_copy_the_release_does_not_take_never_replaces_the_game() {
++        let d = scratch("refused");
++        let (src, user) = (d.join("src"), d.join("user"));
++        fs::create_dir_all(&src).unwrap();
++        fs::write(src.join("default.xbe"), b"xbe").unwrap();
++        prepare_game(&src, &user, false, &any).unwrap();
++        let before = fs::read(user.join("source.json")).unwrap();
++        let other = d.join("other");
++        fs::create_dir_all(&other).unwrap();
++        fs::write(other.join("default.xbe"), b"another game").unwrap();
++        let refuse = |dir: &Path| -> Result<(), Failure> {
++            if fs::read(dir.join("default.xbe")).unwrap() == b"xbe" { Ok(()) }
++            else { Err(Failure { message: "not this game".into(), code: 2 }) }
++        };
++        assert_eq!(prepare_game(&other, &user, true, &refuse).unwrap_err().code, 2);
++        assert_eq!(fs::read(user.join("game").join("default.xbe")).unwrap(), b"xbe");
++        assert_eq!(fs::read(user.join("source.json")).unwrap(), before);
++        assert!(!user.join("game.partial").exists() && !user.join("source.next.json").exists());
++        let _ = fs::remove_dir_all(&d);
++    }
++
++    /// A made-up image: the volume at sector 32, its root table at 33 with
++    /// `entries` written into it.
++    fn tiny_image(path: &Path, entries: &[(u32, [u8; 0xe], &[u8])]) {
++        tiny_image_at(path, 0, entries)
++    }
++
++    /// The same, with the game partition `base` bytes into the file (as in
++    /// a full image), the bytes before it left as a hole.
++    fn tiny_image_at(path: &Path, base: u64, entries: &[(u32, [u8; 0xe], &[u8])]) {
++        let mut img = vec![0xffu8; 34 * 2048];
++        let vol = 32 * 2048;
++        img[vol..vol + 0x800].fill(0);
++        img[vol..vol + 20].copy_from_slice(b"MICROSOFT*XBOX*MEDIA");
++        img[vol + 20..vol + 24].copy_from_slice(&33u32.to_le_bytes());
++        img[vol + 24..vol + 28].copy_from_slice(&2048u32.to_le_bytes());
++        img[vol + 0x7ec..vol + 0x800].copy_from_slice(b"MICROSOFT*XBOX*MEDIA");
++        for (off, raw, name) in entries {
++            let at = 33 * 2048 + *off as usize;
++            img[at..at + 0xe].copy_from_slice(raw);
++            img[at + 0xe..at + 0xe + name.len()].copy_from_slice(name);
++        }
++        let mut f = File::create(path).unwrap();
++        f.seek(SeekFrom::Start(base)).unwrap();
++        f.write_all(&img).unwrap();
++    }
++
++    fn dirent(left: u16, right: u16, sector: u32, size: u32, attrs: u8, name_len: u8) -> [u8; 0xe] {
++        let mut r = [0u8; 0xe];
++        r[0..2].copy_from_slice(&left.to_le_bytes());
++        r[2..4].copy_from_slice(&right.to_le_bytes());
++        r[4..8].copy_from_slice(&sector.to_le_bytes());
++        r[8..12].copy_from_slice(&size.to_le_bytes());
++        r[12] = attrs;
++        r[13] = name_len;
++        r
++    }
++
++    #[test]
++    fn an_image_whose_folders_loop_is_refused() {
++        let d = scratch("cyclic");
++        let iso = d.join("c.iso");
++        // A plain file, then an entry whose right child is itself.
++        tiny_image(&iso, &[(0, dirent(0, 4, 0, 0, 0x80, 1), b"a"),
++                           (16, dirent(0, 4, 0, 0, 0x80, 1), b"b")]);
++        let e = extract_iso(&iso, &d.join("out")).unwrap_err();
++        assert!(e.message.ends_with("(its folders loop)"), "{}", e.message);
++        // A folder whose table is the root's own.
++        tiny_image(&iso, &[(0, dirent(0, 0, 33, 2048, 0x10, 1), b"a")]);
++        let e = extract_iso(&iso, &d.join("out2")).unwrap_err();
++        assert!(e.message.ends_with("(its folders loop)"), "{}", e.message);
++        // An entry whose name runs past the end of its table.
++        tiny_image(&iso, &[(2032, dirent(0, 0, 0, 0, 0x80, 8), b"")]);
++        let raw = fs::read(&iso).unwrap();
++        let mut img = raw.clone();
++        let root = 33 * 2048;
++        img[root..root + 0xe].copy_from_slice(&dirent(0, 2032 / 4, 0, 0, 0x80, 1));
++        img[root + 0xe] = b'a';
++        fs::write(&iso, img).unwrap();
++        let e = extract_iso(&iso, &d.join("out4")).unwrap_err();
++        assert!(e.message.ends_with("(an entry runs past its folder)"), "{}", e.message);
++        // And a sound one still extracts.
++        tiny_image(&iso, &[(0, dirent(0, 0, 0, 0, 0x80, 11), b"default.xbe")]);
++        extract_iso(&iso, &d.join("out3")).unwrap();
++        assert!(d.join("out3").join("default.xbe").is_file());
++        let _ = fs::remove_dir_all(&d);
++    }
++
+     #[test]
+     fn a_moved_folder_is_seen_and_relinked() {
+         let d = scratch("moved");
+         let (src, user) = (d.join("src"), d.join("user"));
+         fs::create_dir_all(src.join("Data")).unwrap();
+         fs::write(src.join("default.xbe"), b"xbe").unwrap();
+-        prepare_game(&src, &user).unwrap();
++        prepare_game(&src, &user, false, &any).unwrap();
+         fs::create_dir_all(user.join("game").join("UDATA")).unwrap();
+         fs::write(user.join("game").join("UDATA").join("save"), b"s").unwrap();
+         assert!(game_intact(&user));
+@@ -1451,13 +2011,34 @@ mod tests {
+         let moved = d.join("moved");
+         fs::rename(&src, &moved).unwrap();
+         assert!(!game_intact(&user), "a dangling link is a broken game");
+-        prepare_game(&moved, &user).unwrap();
++        prepare_game(&moved, &user, false, &any).unwrap();
+         assert!(game_intact(&user));
+         assert_eq!(fs::read(user.join("game").join("UDATA").join("save")).unwrap(), b"s",
+                    "laying the folder out again keeps the saves");
+         let _ = fs::remove_dir_all(&d);
+     }
+ 
++    #[test]
++    fn fresh_unpacks_again_and_keeps_the_old_record_until_it_is_replaced() {
++        let d = scratch("fresh");
++        let (iso, user) = (d.join("disc.iso"), d.join("user"));
++        fs::create_dir_all(user.join("game")).unwrap();
++        fs::write(user.join("game").join("default.xbe"), b"xbe").unwrap();
++        fs::write(&iso, b"not a disc image").unwrap();
++        let meta = fs::metadata(&iso).unwrap();
++        let record = SourceRecord { path: iso.display().to_string(), size: meta.len(),
++                                    mtime: mtime_secs(&meta) };
++        write_json(&user.join("source.json"), &record).unwrap();
++        // Same name, size and time: kept as it is.
++        prepare_game(&iso, &user, false, &any).unwrap();
++        // --fresh: unpacked again (and this one is no disc), while the
++        // extracted game and its record stay as they were.
++        assert!(prepare_game(&iso, &user, true, &any).is_err());
++        assert_eq!(fs::read(user.join("game").join("default.xbe")).unwrap(), b"xbe");
++        let kept: SourceRecord = read_json(&user.join("source.json")).unwrap();
++        assert_eq!((kept.path, kept.size), (record.path, record.size));
++    }
++
+     #[test]
+     fn an_image_gone_since_it_was_extracted_still_builds() {
+         let d = scratch("gone");
+@@ -1467,7 +2048,7 @@ mod tests {
+         let record = SourceRecord { path: iso.display().to_string(), size: 7, mtime: 1 };
+         write_json(&user.join("source.json"), &record).unwrap();
+         assert!(extracted_from(&iso, &user));
+-        prepare_game(&iso, &user).unwrap();
++        prepare_game(&iso, &user, false, &any).unwrap();
+         assert_eq!(fs::read(user.join("game").join("default.xbe")).unwrap(), b"xbe");
+         let kept: SourceRecord = read_json(&user.join("source.json")).unwrap();
+         assert_eq!((kept.path, kept.size), (iso.display().to_string(), 7));
+@@ -1479,7 +2060,7 @@ mod tests {
+         write_json(&user.join("source.json"), &record).unwrap();
+         fs::remove_file(user.join("game").join("default.xbe")).unwrap();
+         assert!(!extracted_from(&iso, &user));
+-        assert!(prepare_game(&iso, &user).is_err());
++        assert!(prepare_game(&iso, &user, false, &any).is_err());
+         // A run stopped mid-replacement: a next record (image B) is left.
+         fs::write(user.join("game").join("default.xbe"), b"xbe").unwrap();
+         let other = d.join("b.iso");
+@@ -1502,7 +2083,7 @@ mod tests {
+         write_json(&user.join("source.next.json"),
+                    &SourceRecord { path: other.display().to_string(), size: 9, mtime: 2 }).unwrap();
+         fs::create_dir_all(user.join("game.partial")).unwrap();
+-        assert!(prepare_game(&d.join("c.iso"), &user).is_err());
++        assert!(prepare_game(&d.join("c.iso"), &user, false, &any).is_err());
+         assert!(!user.join("source.next.json").exists());
+         fs::remove_dir_all(user.join("game.partial")).unwrap();
+         assert!(extracted_from(&iso, &user) && !extracted_from(&other, &user));
+@@ -1545,14 +2126,14 @@ mod tests {
+         let stranded = user.join("game.partial").join("UDATA");
+         fs::create_dir_all(&stranded).unwrap();
+         fs::write(stranded.join("save"), b"s").unwrap();
+-        prepare_game(&src, &user).unwrap();
++        prepare_game(&src, &user, false, &any).unwrap();
+         assert_eq!(fs::read(user.join("game").join("UDATA").join("save")).unwrap(), b"s");
+         assert!(!user.join("game.partial").exists());
+         // Both a stranded copy and one in the game folder: both kept.
+         let stranded = user.join("game.partial").join("UDATA");
+         fs::create_dir_all(&stranded).unwrap();
+         fs::write(stranded.join("save"), b"old").unwrap();
+-        prepare_game(&src, &user).unwrap();
++        prepare_game(&src, &user, false, &any).unwrap();
+         assert_eq!(fs::read(user.join("game").join("UDATA").join("save")).unwrap(), b"s");
+         assert_eq!(fs::read(user.join("game").join("UDATA.rescued").join("save")).unwrap(), b"old");
+         let _ = fs::remove_dir_all(&d);
+@@ -1603,24 +2184,24 @@ mod tests {
+     #[test]
+     fn a_rebuild_keeps_the_saves() {
+         let d = scratch("saves");
+-        let src = d.join("src");
++        let (src, u) = (d.join("src"), d.join("u"));
+         fs::create_dir_all(src.join("Data")).unwrap();
+         fs::write(src.join("default.xbe"), b"xbe").unwrap();
+-        prepare_game(&src, &d).unwrap();
++        prepare_game(&src, &u, false, &any).unwrap();
+         // The game saves into its own UDATA (E: is the game folder).
+-        fs::create_dir_all(d.join("game/UDATA/4553000A")).unwrap();
+-        fs::write(d.join("game/UDATA/4553000A/save.dat"), b"progress").unwrap();
++        fs::create_dir_all(u.join("game/UDATA/4553000A")).unwrap();
++        fs::write(u.join("game/UDATA/4553000A/save.dat"), b"progress").unwrap();
+         // Build again: the mirror is made anew, and the save comes with it.
+-        prepare_game(&src, &d).unwrap();
+-        assert_eq!(fs::read(d.join("game/UDATA/4553000A/save.dat")).unwrap(), b"progress");
++        prepare_game(&src, &u, false, &any).unwrap();
++        assert_eq!(fs::read(u.join("game/UDATA/4553000A/save.dat")).unwrap(), b"progress");
+         assert!(!src.join("UDATA").exists(), "never written into the player's copy");
+         // A new folder that brings its own UDATA keeps it beside the saves.
+         fs::create_dir_all(src.join("UDATA")).unwrap();
+         fs::write(src.join("UDATA/disc.txt"), b"disc").unwrap();
+-        let other = d.join("game.new");
++        let other = u.join("game.new");
+         mirror_folder(&src, &other).unwrap();
+         fs::create_dir_all(other.join("UDATA")).unwrap();      // as an image would
+-        carry_saves(&d.join("game"), &other).unwrap();
++        carry_saves(&u.join("game"), &other).unwrap();
+         assert!(other.join("UDATA/4553000A/save.dat").is_file());
+         assert!(other.join("UDATA.disc").is_dir());
+         let _ = fs::remove_dir_all(&d);
+@@ -1628,7 +2209,7 @@ mod tests {
+ 
+     #[test]
+     fn one_build_at_a_time_and_a_dead_one_is_taken_over() {
+-        let d = scratch("lock");
++        let d = scratch("lock-takeover");
+         let held = BuildLock::take(&d).ok().expect("first lock");
+         assert!(BuildLock::take(&d).is_err(), "a second build must be refused");
+         drop(held);
+diff --git a/tools/builder/src/update.rs b/tools/builder/src/update.rs
+index 5340e5e..eac0785 100644
+--- a/tools/builder/src/update.rs
++++ b/tools/builder/src/update.rs
+@@ -47,6 +47,12 @@ pub const UPDATE_DIR: &str = ".update";
+ const LOCK_HELD_ENV: &str = "XBOXRECOMP_UPDATE_LOCK_HELD";
+ 
+ fn require_launcher_lock() -> Result<(), Failure> {
++    // Under RecompLauncher (RECOMPLAUNCHER=1), which installs and updates
++    // the release itself: a release replaced under it would break its
++    // version tracking (its docs/DEVELOPERS.md).
++    if std::env::var_os("RECOMPLAUNCHER").is_some_and(|v| v == "1") {
++        return fail("RecompLauncher keeps this release up to date; it does not update itself there");
++    }
+     if std::env::var_os(LOCK_HELD_ENV).is_some_and(|v| v == "1") {
+         Ok(())
+     } else {
+diff --git a/tools/release/make_release.py b/tools/release/make_release.py
+index f65a05a..2d4db5a 100644
+--- a/tools/release/make_release.py
++++ b/tools/release/make_release.py
+@@ -614,6 +614,15 @@ def main():
+         start=start, shortcut=shortcut, userdir=userdir,
+         hashes="".join(f"  {i['sha1']}  {i.get('name', '')}\n" for i in images))
+     (rel / "README.txt").write_text(readme)
++    # Files of the title's project the recipe puts at the top of the release,
++    # beside the program the player starts ("release_files"), where a
++    # launcher that runs releases for the player looks: RecompLauncher's
++    # recomplauncher.json. On a Mac, beside the application.
++    for name in recipe.get("release_files", []):
++        src = project / name
++        if not src.is_file():
++            sys.exit(f"make_release: the recipe's release_files {name} is not in {project}")
++        shutil.copy2(src, out / Path(name).name)
+     # The title's icon (the recipe's "icon_png", in its project), else the
+     # toolkit's, for a desktop entry or a Steam shortcut; on a Mac, the
+     # application's.

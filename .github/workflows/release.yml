@@ -22,6 +22,7 @@ on:
       - "src/**"
       - "config/**"
       - "CMakeLists.txt"
+      - "recomplauncher.json"
       - "xboxrecomp"
   # Run by hand (Actions, Release, Run workflow) with a version to make the
   # draft release without pushing a tag first: the tag is created on main's
