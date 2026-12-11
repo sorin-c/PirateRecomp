@@ -181,10 +181,10 @@ index 89b56e3..f70a5be 100644
 +    std::fprintf(stderr, "[audio-output] %s\n", on ? "stopped (debug pause)" : "started again");
 +}
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
-index abc385e..7a08144 100644
+index abc385e..f33acc1 100644
 --- a/src/hle/hle_d3d8.c
 +++ b/src/hle/hle_d3d8.c
-@@ -70,8 +70,12 @@
+@@ -70,8 +70,13 @@
  #include "touch_controls.h"        /* the on-screen controls */
  #include "d3d8_touch.h"
  #include "hle_settings.h"
@@ -194,10 +194,11 @@ index abc385e..7a08144 100644
  static void held_redraw(void);   /* with the overlay's switches, below */
 +static void held_hook(int phase); /* the debug pause, below it */
 +static void menu_keys(void);      /* F2 and the menu's keys */
++static void f12_key(void);        /* the screenshot key */
  #include "hle.h"
  #include "recomp_config.h"
  
-@@ -869,6 +873,10 @@ static HWND shadow_window(UINT width, UINT height)
+@@ -869,6 +874,10 @@ static HWND shadow_window(UINT width, UINT height)
      WaitForSingleObject(req.ready, INFINITE);
      CloseHandle(req.ready);
      CloseHandle(thread);                 /* it keeps running; only the handle goes */
@@ -208,7 +209,7 @@ index abc385e..7a08144 100644
      return req.hwnd;
  }
  
-@@ -1066,6 +1074,7 @@ static HWND shadow_window(UINT width, UINT height)
+@@ -1066,6 +1075,7 @@ static HWND shadow_window(UINT width, UINT height)
      d3d8_touch_set_source(recomp_touch_shapes);
      /* A setting changed while the title is held: the held frame again. */
      xbox_Nv2aFlipGateSetHeldRedraw(held_redraw);
@@ -216,7 +217,7 @@ index abc385e..7a08144 100644
      target = host_window_present_target(g_shadow_host);
      if (!target) {
          fprintf(stderr, "[HLE-D3D8] shadow: the window has nothing this renderer can "
-@@ -3506,6 +3515,88 @@ static void held_redraw(void)
+@@ -3506,6 +3516,89 @@ static void held_redraw(void)
      xbox_D3D8Represent();
  }
  
@@ -286,6 +287,7 @@ index abc385e..7a08144 100644
 +        recomp_input_host_sample(&pad);
 +    }
 +    menu_keys();
++    f12_key();                           /* taken from the held frame shown below */
 +    if (hle_debug_paused() &&
 +        !recomp_config_bool("RECOMP_DEBUG_PAUSE", "debug_pause", 0))
 +        hle_debug_pause_toggle();
@@ -305,7 +307,7 @@ index abc385e..7a08144 100644
  void hle_set_frame_cap(const char *name)
  {
      int i;
-@@ -3555,6 +3646,43 @@ static void screenshot_key(void)
+@@ -3555,9 +3648,58 @@ static void screenshot_key(void)
      }
  }
  
@@ -346,10 +348,35 @@ index abc385e..7a08144 100644
 +    del_was_down = del;
 +}
 +
++/* F12: a screenshot of the next frame shown (screenshot_key). Every frame,
++ * and while the debug pause holds the title, of the held frame. */
++static void f12_key(void)
++{
++    static int f12_was_down;
++    int f12 = shadow_key_down(SHADOW_KEY_F12);
++
++    if (f12 && !f12_was_down)
++        screenshot_key();
++    f12_was_down = f12;
++}
++
  static void overlay_frame(void)
  {
-     static int configured, f8_was_down, f10_was_down, f11_was_down, f12_was_down;
-@@ -3584,41 +3712,8 @@ static void overlay_frame(void)
+-    static int configured, f8_was_down, f10_was_down, f11_was_down, f12_was_down;
++    static int configured, f8_was_down, f10_was_down, f11_was_down;
+     static LARGE_INTEGER qpf, window_start;
+     static unsigned window_frames;
+     static unsigned long window_extra;
+@@ -3565,7 +3707,7 @@ static void overlay_frame(void)
+     char *line = g_overlay_line;
+     const size_t line_size = sizeof g_overlay_line;
+     LARGE_INTEGER now;
+-    int f8, f10, f11, f12;
++    int f8, f10, f11;
+ 
+     if (!configured) {
+         const char *v = recomp_config_lookup("RECOMP_FPS_OVERLAY", "fps_overlay");
+@@ -3584,41 +3726,8 @@ static void overlay_frame(void)
                              : "Press Select + Start to open the Settings");
      }
  
@@ -393,6 +420,18 @@ index abc385e..7a08144 100644
      f8  = shadow_key_down(SHADOW_KEY_F8);
      f10 = shadow_key_down(SHADOW_KEY_F10);
      f11 = shadow_key_down(SHADOW_KEY_F11);
+@@ -3630,10 +3739,7 @@ static void overlay_frame(void)
+         shadow_dump_next_frame();
+     }
+     f11_was_down = f11;
+-    f12 = shadow_key_down(SHADOW_KEY_F12);
+-    if (f12 && !f12_was_down)
+-        screenshot_key();
+-    f12_was_down = f12;
++    f12_key();
+     if (f8 && !f8_was_down)
+         enabled = !enabled;
+     if (g_overlay_set >= 0) {
 diff --git a/src/hle/hle_dsound.c b/src/hle/hle_dsound.c
 index 371328b..c435c01 100644
 --- a/src/hle/hle_dsound.c

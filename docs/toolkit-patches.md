@@ -1383,7 +1383,8 @@ Each one, with the reason it exists:
   `host_guest_time_ns`/`host_guest_tick_ms`), XAudio2 is stopped
   (`recomp_audio_output_pause`), and the held frame is shown again about 30
   times a second with "PAUSED - L3 + R3 TO GO ON" in the notice's place; the
-  pad, F2 and the settings menu keep working (`xbox_Nv2aFlipGateSetHeldHook`).
+  pad, F2, F12 (a screenshot of the held frame) and the settings menu keep
+  working (`xbox_Nv2aFlipGateSetHeldHook`).
   Turning the setting off while paused carries on. L3 and R3 are kept from
   the game while both are held. `src/recomp_manual.c` measures the scenes'
   frame times on `host_guest_time_ns` too, so the first frame after a pause
