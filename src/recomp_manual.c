@@ -149,6 +149,10 @@ extern void sub_000DB7A0_gen(void);
 /* The toolkit's monotonic clock (QueryPerformanceCounter on Windows): scene
  * timing must not jump when the wall clock is set back or forward. */
 extern int64_t host_time_ns(void);
+/* The same, less the time the debug pause held the game (toolkit patch
+ * 0110): the scenes' frame times are measured on it, so the frame after a
+ * pause is an ordinary one, not the whole pause to catch up on. */
+extern int64_t host_guest_time_ns(void);
 #if !defined(_MSC_VER)
 #  include <strings.h>
 #  define _stricmp strcasecmp
@@ -302,7 +306,7 @@ static volatile int      g_pirates_world_seen;
 
 static uint32_t pirates_host_ms(void)
 {
-    return (uint32_t)(host_time_ns() / 1000000);
+    return (uint32_t)(host_guest_time_ns() / 1000000);
 }
 
 /* At sea the answer is exact, frame by frame: the sea's frame functions read
@@ -1516,7 +1520,7 @@ static struct {
 
 static int64_t pirates_host_us(void)
 {
-    return host_time_ns() / 1000;
+    return host_guest_time_ns() / 1000;
 }
 
 /* A frame-rate setting (sea_fps, battle_fps, town_fps): a whole number, or
@@ -4071,7 +4075,7 @@ static int sea_map_guest_hook(uint32_t va)
         if (!g_sea_map.armed)
             return 1;
         g_sea_map.armed = 0;
-        now = host_time_ns();
+        now = host_guest_time_ns();
         frames = 1.0;
         if (g_sea_map.last_ns && now - g_sea_map.last_ns <= 100000000) {
             frames = (double)(now - g_sea_map.last_ns) * 60.0 / 1e9;

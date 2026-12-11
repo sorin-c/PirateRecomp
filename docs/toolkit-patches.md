@@ -1369,3 +1369,23 @@ Each one, with the reason it exists:
   notice is in one of the host's fonts.
   The first scissored draw after a present sends the title's rectangle again
   (`d3d8_device.c`, `d3d8_states.c`); the settings panel left its own.
+- **0110-debug-pause** (`src/platform/host_timer.c/.h`, `host_main.h`,
+  `src/kernel/kernel_hal.c`, `xbox_memory_layout.c/.h`,
+  `src/hle/hle_d3d8.c`, `hle_settings_menu.c`, `hle_settings.h`,
+  `hle_dsound.c`, `hle_dsound_stream.c`, `hle_dsound_3d.c`,
+  `audio_output*.{h,c,cpp}`, `src/d3d/d3d8_menu.cpp`, `d3d8_overlay.h`;
+  test in `tests/host_timer`). With `debug_pause = 1` (F2 Debug tab, off by
+  default), L3 + R3 together holds the game at its next Swap through the
+  flip gate's existing hold (`host_set_suspended`, a new
+  `HOST_SUSPEND_DEBUG` reason) until pressed again. While held, the guest's
+  clocks stand still (`host_guest_clock_hold`: KeTickCount, the performance
+  counter, the TSC, the interrupt time and DirectSound's models all read
+  `host_guest_time_ns`/`host_guest_tick_ms`), XAudio2 is stopped
+  (`recomp_audio_output_pause`), and the held frame is shown again about 30
+  times a second with "PAUSED - L3 + R3 TO GO ON" in the notice's place; the
+  pad, F2 and the settings menu keep working (`xbox_Nv2aFlipGateSetHeldHook`).
+  Turning the setting off while paused carries on. L3 and R3 are kept from
+  the game while both are held. `src/recomp_manual.c` measures the scenes'
+  frame times on `host_guest_time_ns` too, so the first frame after a pause
+  is an ordinary one.
+

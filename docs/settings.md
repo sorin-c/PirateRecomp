@@ -269,6 +269,7 @@ defaults. Every line names the environment variable that overrides it, so a
 | `sea_map_snap` | `0` | `1` keeps the console's sea map (BLACK at sea): it moves in whole map cells, a jump about twice a second when sailing fast. `0` scrolls it smoothly with the ship, by part of a pixel each frame if needed. |
 | `mute` | `0` | No sound. |
 | `minigames` | `0` | Shows the developers' MINIGAMES (*DEBUG!*) menu entry. |
+| `debug_pause` | `0` | `1` lets L3 + R3 (both sticks pressed in together) pause the whole game, sound included, until pressed again; the game then carries on from the same moment, with no catch-up. F2 Debug tab "Pause with L3 + R3", applies at once. |
 | `priority` | `1` | Windows: runs the game above normal priority, so other work on the PC (a build, a download) does not slow it; test runs stay at normal (only `RECOMP_PRIORITY=1` raises one). `0` for normal. |
 | `headless` | `0` | Test runs only (see [building.md](building.md#testing)). |
 
