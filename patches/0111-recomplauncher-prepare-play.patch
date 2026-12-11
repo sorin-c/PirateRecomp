@@ -1,0 +1,571 @@
+diff --git a/docs/technical/self-build-release.md b/docs/technical/self-build-release.md
+index b07df6a..3a6a207 100644
+--- a/docs/technical/self-build-release.md
++++ b/docs/technical/self-build-release.md
+@@ -127,6 +127,31 @@ A file the title's CMakeLists requires before it configures and the lift
+ writes goes in the recipe's `placeholders`, so the launcher, which is built
+ without a lift, can configure: `"placeholders": ["src/recomp/ts2_region.h"]`.
+ 
++## RecompLauncher
++
++[RecompLauncher](https://github.com/elripalda/RecompLauncher) installs a
++release from its GitHub page and runs it for the player, from a
++`recomplauncher.json` at the top of the release. The recipe's
++`"release_files": ["recomplauncher.json"]` copies that file of the title's
++project there, beside the launcher (on a Mac, beside the application). The
++launcher then answers two switches without a window:
++
++- `--prepare [--game=<disc image or folder>]` builds the game as the build
++  screen does, printing `progress <0..1> <text>` lines and the reason last;
++  `progress 1 Already built` when this release has built it from that copy
++  already; `wrong-input game <why>` for a disc the release does not take.
++  Without `--game` it builds from the disc the last build remembers, or the
++  game it extracted from it, so a manifest can say `"keeps_copy": true`.
++- `--play` starts the built game and waits for it. Not built (or built by
++  an older release): the ordinary window.
++
++Under it (`RECOMPLAUNCHER=1`) the launcher never checks for or installs an
++update, and the builder refuses `update-check` and `update-fetch`. With
++`RECOMPLAUNCHER_DATA` set, the build folder (`XBOXRECOMP_BUILD_DIR`), the
++settings and bindings (`RECOMP_USER_DIR`) and the saves (`RECOMP_SAVE_DIR`)
++go under it, `<data>`, `<data>/user` and `<data>/saves`, unless one of
++those is set already.
++
+ ## Releasing from a title's repository
+ 
+ A title's repository carries the recipe and a workflow run on version tags
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+index 0838d79..706dd49 100644
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -22,6 +22,7 @@
+ #include <stdlib.h>
+ #include <string.h>
+ #include <errno.h>
++#include <stdarg.h>
+ #include <sys/stat.h>
+ #include <time.h>
+ 
+@@ -41,6 +42,7 @@
+ #include <sys/stat.h>
+ #include <sys/file.h>       /* flock: one launcher at a time updates */
+ #include <signal.h>         /* kill: whether a build lock's holder lives */
++#include <sys/wait.h>       /* waitpid: launcher_cli's --play */
+ #endif
+ #if defined(__APPLE__)
+ #include <ftw.h>
+@@ -1015,12 +1017,87 @@ static int      g_upd_step;
+ static uint64_t g_upd_step_started[UPD_STEPS], g_upd_step_ms[UPD_STEPS];
+ static int      g_upd_cancelled, g_upd_staged;
+ 
++/* Started by RecompLauncher (RECOMPLAUNCHER=1, its docs/DEVELOPERS.md): it
++ * installs and updates the release itself, so this launcher never checks
++ * for or installs a new one, and says so on the About tab instead. */
++static int recomplauncher(void)
++{
++    const char *v = getenv("RECOMPLAUNCHER");
++
++    return v && strcmp(v, "1") == 0;
++}
++
++/* RecompLauncher gives every game one folder of its own for all it writes
++ * (RECOMPLAUNCHER_DATA: recompdata in the game's folder), and moves, backs
++ * up and uninstalls it with the game. When it is set, the build, the
++ * settings, the bindings and the saves go there instead of the player's
++ * usual folders, through the variables the builder and the game already
++ * read; one set from outside still wins. Before anything reads them. */
++static int g_rl_data;                   /* the build folder is RecompLauncher's */
++static int g_cli_inited;                /* launcher_cli has run release_init */
++
++static void rl_put(const char *name, const char *value)
++{
++#ifdef _WIN32
++    _putenv_s(name, value);
++#else
++    setenv(name, value, 1);
++#endif
++}
++
++static void rl_mkdir(const char *path)
++{
++#ifdef _WIN32
++    CreateDirectoryA(path, NULL);
++#else
++    mkdir(path, 0755);
++#endif
++}
++
++static void recomplauncher_data(void)
++{
++    const char *data = getenv("RECOMPLAUNCHER_DATA");
++    const char *have;
++    char dir[LAUNCHER_PATH], sub[LAUNCHER_PATH + 16];
++    size_t len;
++#ifdef _WIN32
++    const char sep = '\\';
++#else
++    const char sep = '/';
++#endif
++
++    if (!data || !*data || strlen(data) >= sizeof dir)
++        return;
++    snprintf(dir, sizeof dir, "%s", data);
++    len = strlen(dir);
++    while (len > 1 && (dir[len - 1] == '/' || dir[len - 1] == '\\'))
++        dir[--len] = '\0';
++    rl_mkdir(dir);
++    have = getenv("XBOXRECOMP_BUILD_DIR");
++    if (!have || !*have) {
++        rl_put("XBOXRECOMP_BUILD_DIR", dir);
++        g_rl_data = 1;
++    }
++    have = getenv("RECOMP_USER_DIR");
++    if (!have || !*have) {
++        snprintf(sub, sizeof sub, "%s%cuser", dir, sep);
++        rl_mkdir(sub);
++        rl_put("RECOMP_USER_DIR", sub);
++    }
++    have = getenv("RECOMP_SAVE_DIR");
++    if (!have || !*have) {
++        snprintf(sub, sizeof sub, "%s%csaves", dir, sep);
++        rl_mkdir(sub);
++        rl_put("RECOMP_SAVE_DIR", sub);
++    }
++}
++
+ static int upd_available(void)
+ {
+ #if defined(__APPLE__)
+     return 0;
+ #else
+-    return g_release && g_update_repo[0];
++    return g_release && g_update_repo[0] && !recomplauncher();
+ #endif
+ }
+ 
+@@ -5517,7 +5594,9 @@ static void draw_about_folder(void)
+         len--;
+     if (len)
+         dir[len - 1] = '\0';
+-    if (g_bf_env)
++    if (g_bf_env && g_rl_data)
++        snprintf(shown, sizeof shown, "%s (RecompLauncher's folder for this game)", dir);
++    else if (g_bf_env)
+         snprintf(shown, sizeof shown, "%s (set by XBOXRECOMP_BUILD_DIR)", dir);
+     else
+         snprintf(shown, sizeof shown, "%s%s", dir, g_bf_custom[0] ? "" : " (default)");
+@@ -5881,6 +5960,14 @@ static void draw(void)
+             draw_about_folder();
+         if (upd_available())
+             draw_about_updates();
++        else if (g_release && g_update_repo[0] && recomplauncher()) {
++            ThemeRect u;
++
++            u.x = 60; u.w = g_cw - 120; u.y = 470; u.h = 20;
++            theme_text(u, "UPDATES", 10, 700, THEME_TEXT_DIM, THEME_LEFT);
++            u.y += 28; u.h = 40;
++            theme_text_wrapped(u, "RecompLauncher keeps this up to date.", 12, THEME_TEXT);
++        }
+     }
+ 
+     if (g_tab == TAB_INPUT || g_tab == TAB_ABOUT)
+@@ -5959,7 +6046,10 @@ void launcher_init(void)
+ {
+     const char *build;
+ 
+-    release_init();
++    if (!g_cli_inited) {
++        recomplauncher_data();
++        release_init();
++    }
+     read_title();
+     settings_load();
+     bindings_load();
+@@ -6291,3 +6381,296 @@ void launcher_resize(int w, int h)
+     if (g_cw > 0 && g_ch > 0)
+         theme_begin(g_cw, g_ch);
+ }
++
++/* ------------------------------------------------- without a window */
++
++/* For a front end that runs the release for the player, RecompLauncher
++ * first (its docs/DEVELOPERS.md, "prepare"): the same program, two
++ * switches, no window.
++ *
++ *   --prepare [--game=<disc image or folder>]
++ *       Builds the game, as the build screen would, printing
++ *       "progress <0..1> <text>" lines and, last, the reason it stopped.
++ *       Already built by this release (from the same copy, when one is
++ *       given): "progress 1 Already built" and nothing else. Without
++ *       --game, from the disc the last build remembered, or the game it
++ *       extracted from it. A disc the release does not take:
++ *       "wrong-input game <why>".
++ *   --play
++ *       Starts the built game and waits for it, ending with its exit code.
++ *       Not built yet (or built by an older release, or its files moved):
++ *       the ordinary launcher window instead.
++ *
++ * Without either, nothing here runs. */
++
++static void cli_out(const char *fmt, ...)
++{
++    char line[2600];
++    va_list ap;
++    int n;
++
++    va_start(ap, fmt);
++    n = vsnprintf(line, sizeof line - 1, fmt, ap);
++    va_end(ap);
++    if (n < 0)
++        return;
++    if ((size_t)n > sizeof line - 2)
++        n = (int)(sizeof line - 2);
++    line[n++] = '\n';
++    line[n] = '\0';
++#ifdef _WIN32
++    {
++        /* A program built for the window subsystem has no console, but a
++         * pipe it was given is its standard output all the same. */
++        HANDLE h = GetStdHandle(STD_OUTPUT_HANDLE);
++        DWORD wrote;
++
++        if (h && h != INVALID_HANDLE_VALUE) {
++            WriteFile(h, line, (DWORD)n, &wrote, NULL);
++            return;
++        }
++    }
++#endif
++    fputs(line, stdout);
++    fflush(stdout);
++}
++
++static void cli_sleep(unsigned ms)
++{
++#ifdef _WIN32
++    Sleep(ms);
++#else
++    struct timespec ts;
++
++    ts.tv_sec = ms / 1000;
++    ts.tv_nsec = (long)(ms % 1000) * 1000000L;
++    nanosleep(&ts, NULL);
++#endif
++}
++
++/* The same place, however it is spelt: case and slashes on Windows, and the
++ * \\?\ the builder's own canonical paths may carry. */
++static int cli_same_path(const char *a, const char *b)
++{
++    if (strncmp(a, "\\\\?\\", 4) == 0)
++        a += 4;
++    if (strncmp(b, "\\\\?\\", 4) == 0)
++        b += 4;
++    for (;; a++, b++) {
++        int ca = (unsigned char)*a, cb = (unsigned char)*b;
++
++#ifdef _WIN32
++        if (ca == '/') ca = '\\';
++        if (cb == '/') cb = '\\';
++        ca = tolower(ca);
++        cb = tolower(cb);
++#endif
++        if (ca != cb)
++            return 0;
++        if (!ca)
++            return 1;
++    }
++}
++
++/* Runs the builder with `command` ("build" or "relink"), `source` or NULL,
++ * passing its progress on. Returns its exit code; *message is its error. */
++static int cli_builder(const char *command, const char *source, char *message, size_t n)
++{
++    char exe[LAUNCHER_PATH + 64], line[4096], last[200] = "";
++    const char *argv[5];
++    int code;
++
++    upd_builder(exe, sizeof exe);
++    argv[0] = exe; argv[1] = command;
++    argv[2] = source ? "--source" : NULL;
++    argv[3] = source; argv[4] = NULL;
++    message[0] = '\0';
++    if (!lhost_job_start(argv)) {
++        snprintf(message, n, "The builder could not be started (%s).", exe);
++        return 1;
++    }
++    for (;;) {
++        int got = 0;
++
++        while (lhost_job_line(line, sizeof line)) {
++            char ev[24], label[96], shown[200];
++            double done, total;
++
++            got = 1;
++            if (!json_str(line, "event", ev, sizeof ev))
++                continue;
++            if (strcmp(ev, "progress") == 0) {
++                if (!json_str(line, "label", label, sizeof label))
++                    snprintf(label, sizeof label, "Building");
++                done = json_num(line, "done");
++                total = json_num(line, "total");
++                if (total > 0)
++                    snprintf(shown, sizeof shown, "%s (%.0f of %.0f)", label, done, total);
++                else
++                    snprintf(shown, sizeof shown, "%s", label);
++                /* A line for each new step or file, not for each byte. */
++                if (strcmp(shown, last) != 0) {
++                    snprintf(last, sizeof last, "%s", shown);
++                    cli_out("progress %.3f %s", json_num(line, "overall"), shown);
++                }
++            } else if (strcmp(ev, "error") == 0) {
++                json_str(line, "message", message, n);
++            }
++        }
++        code = lhost_job_status();
++        if (code >= 0)
++            return code;
++        if (!got)
++            cli_sleep(50);
++    }
++}
++
++static int cli_prepare(const char *game)
++{
++    char message[2048], built[LAUNCHER_PATH + 32];
++    int code;
++
++    if (!g_release) {
++        cli_out("This is not a release of the game: there is no release.json beside %s.",
++                "the launcher");
++        return 1;
++    }
++    if (g_rel_error[0]) {
++        cli_out("%s", g_rel_error);
++        return 1;
++    }
++    /* Built by this release from this copy: nothing to do. */
++    if (g_rel == REL_READY && (!game || (g_source_remembered[0] &&
++                                         cli_same_path(game, g_source_remembered)))) {
++        cli_out("progress 1 Already built");
++        return 0;
++    }
++    cli_out("progress 0 Starting the build");
++    if (g_rel_moved) {
++        /* Built, but the folder it was built from has gone: lay the game
++         * out again from where it is now, rebuilding nothing. A different
++         * copy needs a whole build (the builder's exit 3). */
++        if (!game) {
++            cli_out("wrong-input game The game's files are no longer where they were "
++                    "when it was built. Choose them again.");
++            return 1;
++        }
++        code = cli_builder("relink", game, message, sizeof message);
++        if (code == 0 && !message[0])
++            goto finished;
++        if (code != 3)
++            goto failed;
++    } else if (g_rel == REL_READY) {
++        /* Built by this release, from another copy: a build that is cut
++         * short must not leave the old stamp over new files. */
++        snprintf(built, sizeof built, "%s/build.json", g_user_dir);
++        remove(built);
++    }
++    code = cli_builder("build", game, message, sizeof message);
++    if (code != 0 || message[0])
++        goto failed;
++finished:
++    g_source[0] = '\0';
++    release_status();
++    if (g_rel != REL_READY) {
++        cli_out("The build finished but the game is not where it should be (%s).", g_user_dir);
++        return 1;
++    }
++    cli_out("progress 1 Built");
++    return 0;
++failed:
++    if (code == 2) {
++        /* Not a disc this release takes: Easy Setup asks for another. */
++        cli_out("wrong-input game %s", message[0] ? message : "This is not a copy this "
++                "release can build.");
++        return 2;
++    }
++    cli_out("The full log is %s%cbuild.log.", g_user_dir,
++#ifdef _WIN32
++            '\\'
++#else
++            '/'
++#endif
++            );
++    cli_out("%s", message[0] ? message : "The build stopped.");
++    return code ? code : 1;
++}
++
++/* The built game, waited for: its exit code, or -1 when it could not be
++ * started (said on the way). */
++static int cli_play(void)
++{
++    char exe[LAUNCHER_PATH + 64];
++#ifdef _WIN32
++    STARTUPINFOA si;
++    PROCESS_INFORMATION pi;
++    DWORD code = 1;
++
++    snprintf(exe, sizeof exe, "%s\\%s", g_user_dir, g_release_exe);
++    memset(&si, 0, sizeof si);
++    si.cb = sizeof si;
++    memset(&pi, 0, sizeof pi);
++    if (!CreateProcessA(exe, NULL, NULL, NULL, FALSE, 0, NULL, g_user_dir, &si, &pi)) {
++        cli_out("The game could not be started: %s (error %lu).", exe, GetLastError());
++        return -1;
++    }
++    AllowSetForegroundWindow(pi.dwProcessId);
++    CloseHandle(pi.hThread);
++    WaitForSingleObject(pi.hProcess, INFINITE);
++    GetExitCodeProcess(pi.hProcess, &code);
++    CloseHandle(pi.hProcess);
++    return (int)code;
++#else
++    pid_t pid;
++    int st;
++
++    snprintf(exe, sizeof exe, "%s/%s", g_user_dir, g_release_exe);
++    pid = fork();
++    if (pid < 0) {
++        cli_out("The game could not be started: %s (%s).", exe, strerror(errno));
++        return -1;
++    }
++    if (pid == 0) {
++        char *argv[2];
++
++        argv[0] = exe; argv[1] = NULL;
++        if (chdir(g_user_dir) == 0)
++            execv(exe, argv);
++        _exit(127);
++    }
++    while (waitpid(pid, &st, 0) < 0)
++        if (errno != EINTR)
++            return 1;
++    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + WTERMSIG(st);
++#endif
++}
++
++int launcher_cli(int argc, char **argv)
++{
++    const char *game = NULL;
++    int prepare = 0, play = 0, i;
++
++    for (i = 1; i < argc && argv[i]; i++) {
++        if (strcmp(argv[i], "--prepare") == 0)
++            prepare = 1;
++        else if (strcmp(argv[i], "--play") == 0)
++            play = 1;
++        else if (strncmp(argv[i], "--game=", 7) == 0)
++            game = argv[i] + 7;
++        else if (strcmp(argv[i], "--game") == 0 && i + 1 < argc)
++            game = argv[++i];
++    }
++    if (!prepare && !play)
++        return -1;
++    if (game && !*game)
++        game = NULL;
++    recomplauncher_data();
++    release_init();
++    g_cli_inited = 1;
++    if (prepare)
++        return cli_prepare(game);
++    if (!g_release || g_rel != REL_READY)
++        return -1;                      /* the window: build, or relink */
++    i = cli_play();
++    return i < 0 ? 1 : i;
++}
+diff --git a/src/launcher/launcher.h b/src/launcher/launcher.h
+index c2b9db5..c8c785b 100644
+--- a/src/launcher/launcher.h
++++ b/src/launcher/launcher.h
+@@ -58,6 +58,11 @@ enum { LMOUSE_LEFT = 1, LMOUSE_RIGHT, LMOUSE_MIDDLE, LMOUSE_X1, LMOUSE_X2 };
+ 
+ /* Before the window: finds the game, reads the settings and bindings. */
+ void        launcher_init(void);
++/* Before launcher_init, with the program's arguments: --prepare (build the
++ * game without a window, printing progress lines) or --play (start the
++ * built game and wait for it), for RecompLauncher. The exit code to end
++ * with, or -1 to go on to the window as usual. */
++int         launcher_cli(int argc, char **argv);
+ /* The game's own name, for the window's caption. */
+ const char *launcher_title(void);
+ 
+diff --git a/src/launcher/launcher_sdl.c b/src/launcher/launcher_sdl.c
+index cf3eb5d..6118c55 100644
+--- a/src/launcher/launcher_sdl.c
++++ b/src/launcher/launcher_sdl.c
+@@ -540,7 +540,13 @@ int main(int argc, char **argv)
+     int frames = 0, shot_at = shot_frames && atoi(shot_frames) > 0 ? atoi(shot_frames) : 30;
+     uint64_t next_tick;
+ 
+-    (void)argc; (void)argv;
++    {
++        /* --prepare and --play (RecompLauncher): no window at all. */
++        int code = launcher_cli(argc, argv);
++
++        if (code >= 0)
++            return code;
++    }
+ 
+     launcher_init();
+ 
+diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
+index ac29602..b67c2f9 100644
+--- a/src/launcher/launcher_win32.c
++++ b/src/launcher/launcher_win32.c
+@@ -748,6 +748,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+ 
+     (void)prev; (void)cmd;
+ 
++    {
++        /* --prepare and --play (RecompLauncher): no window at all. */
++        int code = launcher_cli(__argc, __argv);
++
++        if (code >= 0)
++            return code;
++    }
++
+     /* Before any window exists: otherwise Windows draws us smaller and
+      * scales the result up, which on a look made of soft edges and
+      * glows shows as a blur over all of it. */
+diff --git a/tools/builder/src/update.rs b/tools/builder/src/update.rs
+index 5340e5e..eac0785 100644
+--- a/tools/builder/src/update.rs
++++ b/tools/builder/src/update.rs
+@@ -47,6 +47,12 @@ pub const UPDATE_DIR: &str = ".update";
+ const LOCK_HELD_ENV: &str = "XBOXRECOMP_UPDATE_LOCK_HELD";
+ 
+ fn require_launcher_lock() -> Result<(), Failure> {
++    // Under RecompLauncher (RECOMPLAUNCHER=1), which installs and updates
++    // the release itself: a release replaced under it would break its
++    // version tracking (its docs/DEVELOPERS.md).
++    if std::env::var_os("RECOMPLAUNCHER").is_some_and(|v| v == "1") {
++        return fail("RecompLauncher keeps this release up to date; it does not update itself there");
++    }
+     if std::env::var_os(LOCK_HELD_ENV).is_some_and(|v| v == "1") {
+         Ok(())
+     } else {
+diff --git a/tools/release/make_release.py b/tools/release/make_release.py
+index f65a05a..2d4db5a 100644
+--- a/tools/release/make_release.py
++++ b/tools/release/make_release.py
+@@ -614,6 +614,15 @@ def main():
+         start=start, shortcut=shortcut, userdir=userdir,
+         hashes="".join(f"  {i['sha1']}  {i.get('name', '')}\n" for i in images))
+     (rel / "README.txt").write_text(readme)
++    # Files of the title's project the recipe puts at the top of the release,
++    # beside the program the player starts ("release_files"), where a
++    # launcher that runs releases for the player looks: RecompLauncher's
++    # recomplauncher.json. On a Mac, beside the application.
++    for name in recipe.get("release_files", []):
++        src = project / name
++        if not src.is_file():
++            sys.exit(f"make_release: the recipe's release_files {name} is not in {project}")
++        shutil.copy2(src, out / Path(name).name)
+     # The title's icon (the recipe's "icon_png", in its project), else the
+     # toolkit's, for a desktop entry or a Steam shortcut; on a Mac, the
+     # application's.
