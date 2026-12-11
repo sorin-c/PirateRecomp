@@ -13,6 +13,8 @@ controllers, built on your PC from your own disc.
 [![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-blue)](#requirements)
 [![Licence](https://img.shields.io/github/license/sorin-c/PirateRecomp)](LICENSE)
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 [Download](https://github.com/sorin-c/PirateRecomp/releases/latest) ·
 [Screenshots](#screenshots) ·
 [Features](#features) ·
@@ -100,6 +102,17 @@ Other revisions and the Xbox 360 and PC versions are not supported.
 4. Wait a few minutes while it builds the game from your disc. This happens once for
    each version.
 5. Press **Set Sail**, then **Play**.
+
+### With RecompLauncher
+
+[RecompLauncher](https://recomplauncher.com) can install and update PirateRecomp for you.
+Install it from its catalog, drop in your disc image (`.iso`) or the disc's folder, and it
+builds the game (the same build as above, run without a window), then **Play** starts the
+game directly. The settings from the launcher's Video and Graphics tabs are on the game's
+page there. Everything the game writes (the build, `pirates.ini`, your saves and key
+bindings) stays in the game's own `recompdata` folder, which RecompLauncher backs up,
+moves and removes with the game. Under RecompLauncher the launcher never updates itself:
+RecompLauncher brings each new release. PirateRecomp is built for Windows only.
 
 ### Where your files are
 
