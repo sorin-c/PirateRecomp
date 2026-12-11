@@ -133,27 +133,30 @@ index e0505ee..19b1971 100644
  }
  #endif
 diff --git a/src/hle/audio_output_sdl.c b/src/hle/audio_output_sdl.c
-index 4703856..31adfed 100644
+index 4703856..7333f37 100644
 --- a/src/hle/audio_output_sdl.c
 +++ b/src/hle/audio_output_sdl.c
-@@ -111,6 +111,16 @@ static slot_mix          g_mixes[VOICE_COUNT];
+@@ -111,6 +111,19 @@ static slot_mix          g_mixes[VOICE_COUNT];
  static submix            g_submixes[SUBMIXES];
  static int               g_reported_nonzero[VOICE_COUNT];
  static int               g_attempted, g_summary_printed;
 +static int               g_pause_requested;   /* the debug pause, under g_lock */
 +
-+/* Pause or resume one device for the debug pause, saying so if SDL refuses. */
-+static void pause_device(SDL_AudioDeviceID id, int on)
++/* Pause or resume one device for the debug pause, saying so if SDL refuses
++ * (0 then). */
++static int pause_device(SDL_AudioDeviceID id, int on)
 +{
-+    if (!(on ? SDL_PauseAudioDevice(id) : SDL_ResumeAudioDevice(id)))
-+        fprintf(stderr, "[audio-output] could not %s device %u: %s\n",
-+                on ? "pause" : "resume", (unsigned)id, SDL_GetError());
++    if (on ? SDL_PauseAudioDevice(id) : SDL_ResumeAudioDevice(id))
++        return 1;
++    fprintf(stderr, "[audio-output] could not %s device %u: %s\n",
++            on ? "pause" : "resume", (unsigned)id, SDL_GetError());
++    return 0;
 +}
 +
  static unsigned long long g_submitted_buffers, g_submitted_bytes, g_nonzero_buffers;
  static unsigned long long g_dropped_buffers;
  
-@@ -629,6 +639,11 @@ static void *open_device_thread(void *arg)
+@@ -629,6 +642,11 @@ static void *open_device_thread(void *arg)
          SDL_CloseAudioDevice(dev);
          return NULL;
      }
@@ -165,7 +168,7 @@ index 4703856..31adfed 100644
      __atomic_store_n(&g_device, dev, __ATOMIC_RELEASE);
      pthread_mutex_unlock(&g_lock);
      return NULL;
-@@ -1244,3 +1259,24 @@ int recomp_audio_output_mix_queued_ms(void)
+@@ -1244,3 +1262,29 @@ int recomp_audio_output_mix_queued_ms(void)
      pthread_mutex_unlock(&g_lock);
      return ms;
  }
@@ -176,6 +179,7 @@ index 4703856..31adfed 100644
 +void recomp_audio_output_pause(int on)
 +{
 +    SDL_AudioDeviceID dev, bus;
++    int ok = 1;
 +
 +    /* Under g_lock with the opener: a device still being opened is paused
 +     * by it before it is published (the request is kept here). */
@@ -184,31 +188,37 @@ index 4703856..31adfed 100644
 +    dev = __atomic_load_n(&g_device, __ATOMIC_ACQUIRE);
 +    bus = __atomic_load_n(&g_bus, __ATOMIC_ACQUIRE);
 +    if (dev)
-+        pause_device(dev, on);
++        ok &= pause_device(dev, on);
 +    if (bus && bus != dev)
-+        pause_device(bus, on);
++        ok &= pause_device(bus, on);
 +    pthread_mutex_unlock(&g_lock);
-+    fprintf(stderr, "[audio-output] %s\n", on ? "stopped (debug pause)" : "started again");
++    if (!dev)
++        fprintf(stderr, "[audio-output] %s asked for before the device is open: "
++                "applied when it is\n", on ? "debug pause" : "going on");
++    else if (ok)
++        fprintf(stderr, "[audio-output] %s\n", on ? "stopped (debug pause)" : "started again");
 +}
 diff --git a/src/hle/audio_output_xaudio2.cpp b/src/hle/audio_output_xaudio2.cpp
-index 89b56e3..b1caf1a 100644
+index 89b56e3..e31fefc 100644
 --- a/src/hle/audio_output_xaudio2.cpp
 +++ b/src/hle/audio_output_xaudio2.cpp
-@@ -124,6 +124,13 @@ Submix submixes[kSubmixCount];
+@@ -124,6 +124,15 @@ Submix submixes[kSubmixCount];
     foldSpeaker and the last channel sent only to the reverb. Its own lock: it
     is fed from the APU's frame thread, not under DirectSound's. */
  std::mutex mix_lock;
 +/* The engine's lifetime against the debug pause (recomp_audio_output_pause,
-+ * on the swapping thread): releaseOutput may run on any thread that submits,
-+ * so the pause never touches an engine another thread is releasing. Recursive:
-+ * a failed StartEngine releases the output under it. The pause asked for is
-+ * kept too, so an engine made while paused starts stopped. */
++ * on the swapping thread): initialize and releaseOutput hold it, so the
++ * pause never sees an engine half made or being released. Recursive: they
++ * nest through disableOutput. The pause asked for is kept too, so an engine
++ * made while paused starts stopped. The pause itself never releases
++ * anything: a StartEngine that fails is reported as a critical error, which
++ * the next audio call handles on its own thread as it does a device lost. */
 +std::recursive_mutex life_lock;
 +bool pause_requested;
  IXAudio2SourceVoice *mix_voice;
  uint32_t mix_rate;
  constexpr uint32_t kMixQueue = 64;
-@@ -189,6 +196,7 @@ void destroyVoice(OutputVoice &voice)
+@@ -189,6 +198,7 @@ void destroyVoice(OutputVoice &voice)
  
  void releaseOutput()
  {
@@ -216,11 +226,18 @@ index 89b56e3..b1caf1a 100644
      if (mix_voice) mix_voice->DestroyVoice();
      mix_voice = nullptr;
      mix_rate = 0;
-@@ -602,6 +610,11 @@ extern "C" void recomp_audio_output_initialize(void)
+@@ -458,6 +468,7 @@ void dropBuffer(uint32_t slot, const char *reason)
+ 
+ extern "C" void recomp_audio_output_initialize(void)
+ {
++    std::lock_guard<std::recursive_mutex> life(life_lock);
+     checkCriticalError();
+     if (attempted) return;
+     attempted = true;
+@@ -602,6 +613,10 @@ extern "C" void recomp_audio_output_initialize(void)
      }
      std::fprintf(stderr,
          "[audio-output] initialized backend=xaudio2_9 master_gain=%.6f\n", gain);
-+    std::lock_guard<std::recursive_mutex> life(life_lock);
 +    if (pause_requested && engine) {
 +        engine->StopEngine();
 +        std::fprintf(stderr, "[audio-output] stopped (debug pause)\n");
@@ -228,7 +245,7 @@ index 89b56e3..b1caf1a 100644
  }
  
  extern "C" void recomp_audio_output_shutdown(void)
-@@ -997,3 +1010,23 @@ extern "C" int recomp_audio_output_mix_queued_ms(void)
+@@ -997,3 +1012,25 @@ extern "C" int recomp_audio_output_mix_queued_ms(void)
          return 0;
      return static_cast<int>((mix_submitted_frames - played) * 1000ull / mix_rate);
  }
@@ -246,7 +263,9 @@ index 89b56e3..b1caf1a 100644
 +    } else {
 +        HRESULT error = engine->StartEngine();
 +        if (FAILED(error)) {
-+            disableOutput("StartEngine", error);
++            std::fprintf(stderr, "[audio-output] StartEngine failed after the debug pause "
++                "(0x%08lx): output off\n", static_cast<unsigned long>(error));
++            critical_error.store(error, std::memory_order_relaxed);
 +            return;
 +        }
 +        std::fprintf(stderr, "[audio-output] started again\n");
@@ -577,10 +596,10 @@ index d0c3af9..83ae209 100644
  /* Name the first few call sites of a replaced stream method, once each: a
   * title that waits on a status this file reports differently from the console
 diff --git a/src/hle/hle_settings.h b/src/hle/hle_settings.h
-index 06043b0..c0d7066 100644
+index 06043b0..b976dc0 100644
 --- a/src/hle/hle_settings.h
 +++ b/src/hle/hle_settings.h
-@@ -74,6 +74,12 @@ void hle_settings_menu_cancel_tap(unsigned buttons);
+@@ -74,6 +74,14 @@ void hle_settings_menu_cancel_tap(unsigned buttons);
   * dx/dy -1, 0, 1; ok and back as presses. */
  void hle_settings_menu_keys(int dy, int dx, int ok, int back);
  
@@ -589,12 +608,14 @@ index 06043b0..c0d7066 100644
 + * (above) sees the press and toggles it. */
 +void hle_debug_pause_toggle(void);
 +int  hle_debug_paused(void);
++/* Whether L3 + R3 would act now: debug_pause on, or a pause to end. */
++int  hle_debug_pause_armed(void);
 +
  #ifdef __cplusplus
  }
  #endif
 diff --git a/src/hle/hle_settings_menu.c b/src/hle/hle_settings_menu.c
-index 25ee08d..4405eb0 100644
+index 25ee08d..f992bdd 100644
 --- a/src/hle/hle_settings_menu.c
 +++ b/src/hle/hle_settings_menu.c
 @@ -82,7 +82,7 @@ static void open_set(int v) { __atomic_store_n(&g_open_flag, v ? 1L : 0L, __ATOM
@@ -618,7 +639,19 @@ index 25ee08d..4405eb0 100644
      /* Game: the title's own lines */
      { TAB_GAME, "Start-up", "Movies", "skip_intro", "RECOMP_PIRATES_SKIP_INTRO", LIVE_NONE, 1, 0, 3,
        { "1", "intro", "0" }, { "Skip all", "Skip intro", "Play all" },
-@@ -980,6 +985,28 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+@@ -899,6 +904,11 @@ void hle_settings_menu_cancel_tap(unsigned buttons)
+     g_cancel_tap = buttons;
+ }
+ 
++int hle_debug_pause_armed(void)
++{
++    return hle_debug_paused() || recomp_config_bool("RECOMP_DEBUG_PAUSE", "debug_pause", 0);
++}
++
+ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
+ {
+     /* Start and Back are held back from the game for a moment when one is
+@@ -980,6 +990,26 @@ void hle_settings_menu_input(unsigned port, RecompInputGamepad *g)
          prev_sy = stick_y;
          prev_sx = stick_x;
      }
@@ -631,9 +664,7 @@ index 25ee08d..4405eb0 100644
 +        const unsigned sticks = PAD_LTHUMB | PAD_RTHUMB;
 +        unsigned b = g->buttons;
 +
-+        if ((b & sticks) == sticks && !thumbs_swallow &&
-+            (hle_debug_paused() ||
-+             recomp_config_bool("RECOMP_DEBUG_PAUSE", "debug_pause", 0))) {
++        if ((b & sticks) == sticks && !thumbs_swallow && hle_debug_pause_armed()) {
 +            hle_debug_pause_toggle();
 +            thumbs_swallow = 1;
 +        }
@@ -648,18 +679,19 @@ index 25ee08d..4405eb0 100644
          memset(g, 0, sizeof *g);         /* the game sees nothing pressed */
      q = take_quit();
 diff --git a/src/hle/input_host.c b/src/hle/input_host.c
-index 04da334..00fa3c5 100644
+index 04da334..7cfec79 100644
 --- a/src/hle/input_host.c
 +++ b/src/hle/input_host.c
-@@ -575,11 +575,14 @@ static bool sample_port(unsigned port, RecompInputGamepad *gamepad)
+@@ -575,11 +575,16 @@ static bool sample_port(unsigned port, RecompInputGamepad *gamepad)
              losses_seen = losses;
              if (got != 1)
                  memset(&pad, 0, sizeof pad);
--            person_now = (unsigned)pad.wButtons & (XBOX_START | XBOX_BACK);
-+            /* L3 and R3 too: the debug pause's chord (hle_settings_menu.c),
-+             * still held as the window comes back, is not a new press. */
-+            person_now = (unsigned)pad.wButtons &
-+                         (XBOX_START | XBOX_BACK | XBOX_LTHUMB | XBOX_RTHUMB);
++            /* L3 and R3 too while the debug pause can be used: its chord
++             * (hle_settings_menu.c), still held as the window comes back,
++             * is not a new press. With it off they are the game's alone. */
+             person_now = (unsigned)pad.wButtons & (XBOX_START | XBOX_BACK);
++            if ((pad.wButtons & (XBOX_LTHUMB | XBOX_RTHUMB)) && hle_debug_pause_armed())
++                person_now |= (unsigned)pad.wButtons & (XBOX_LTHUMB | XBOX_RTHUMB);
              if (lost) {
                  /* what the person held when last read: a press first seen
                   * now, after the window's return, is a new one */
@@ -669,21 +701,25 @@ index 04da334..00fa3c5 100644
              }
              if (got == 1)
 diff --git a/src/kernel/kernel_bridge.c b/src/kernel/kernel_bridge.c
-index 4d71124..47b6962 100644
+index 4d71124..2491e42 100644
 --- a/src/kernel/kernel_bridge.c
 +++ b/src/kernel/kernel_bridge.c
-@@ -3675,7 +3675,9 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
+@@ -3675,9 +3675,12 @@ static DWORD WINAPI kernel_timer_thread(LPVOID unused)
              if (held)
                  xbox_DispatchLockLeave();
          }
 -        now = (long long)GetTickCount64();
-+        /* KeSetTimer's timers run on the guest's clock: none falls due
-+         * while the debug pause holds it (host_guest_clock_hold). */
++        /* KeSetTimer's timers run on the guest's clock, and none is
++         * delivered while the debug pause holds it (host_guest_clock_hold),
++         * not even one already due: they wait, queued, for it to go on. */
 +        now = (long long)host_guest_tick_ms();
  
-         for (i = 0; i < XBOX_MAX_TIMERS; i++) {
+-        for (i = 0; i < XBOX_MAX_TIMERS; i++) {
++        for (i = 0; i < XBOX_MAX_TIMERS && !host_guest_clock_held(); i++) {
              uint32_t dpc, fired_va;
-@@ -3746,7 +3748,7 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
+ 
+             EnterCriticalSection(&g_timer_lock);
+@@ -3746,7 +3749,7 @@ static void kernel_set_timer(uint32_t timer_va, long long due_100ns,
      if (free_slot >= 0) {
          g_timers[free_slot].timer_va  = timer_va;
          g_timers[free_slot].dpc_va    = dpc_va;
@@ -831,10 +867,10 @@ index 858156a..0d2fb46 100644
      {
          uint64_t ticks = (uint64_t)(now.QuadPart - origin.QuadPart);
 diff --git a/src/kernel/xbox_memory_layout.c b/src/kernel/xbox_memory_layout.c
-index 82aeda5..972f1e5 100644
+index 82aeda5..ff4f196 100644
 --- a/src/kernel/xbox_memory_layout.c
 +++ b/src/kernel/xbox_memory_layout.c
-@@ -2556,12 +2556,20 @@ static void flip_gate_host_paced(void)
+@@ -2556,22 +2556,48 @@ static void flip_gate_host_paced(void)
   * lock dropped, until it is back. Only the swapping thread stops; with it
   * the game's own logic does, which is what a player coming back expects. */
  static void (*g_flip_gate_redraw)(void);
@@ -855,17 +891,23 @@ index 82aeda5..972f1e5 100644
  static void flip_gate_hold_suspended(void)
  {
      int guest_held;
-@@ -2569,9 +2577,22 @@ static void flip_gate_hold_suspended(void)
+     LARGE_INTEGER t0, t1, f;
  
-     if (!host_suspended())
+-    if (!host_suspended())
++    if (!host_suspended() && !InterlockedCompareExchange(&g_flip_gate_holding, 0, 0))
          return;
 +    /* One thread holds the title and runs the hooks; another swapping
-+     * thread that reaches the gate meanwhile only waits with it. */
++     * thread that reaches the gate meanwhile waits until that one has
++     * finished going on (sound, the last redraw) and let go. */
 +    if (InterlockedCompareExchange(&g_flip_gate_holding, 1, 0) != 0) {
 +        guest_held = xbox_GuestLockDrop();
-+        while (host_suspended())
++        while (InterlockedCompareExchange(&g_flip_gate_holding, 0, 0))
 +            Sleep(10);
 +        xbox_GuestLockRestore(guest_held);
++        return;
++    }
++    if (!host_suspended()) {             /* it ended as this one arrived */
++        InterlockedExchange(&g_flip_gate_holding, 0);
 +        return;
 +    }
 +    /* Told while the guest lock is still held: the holder may finish the
@@ -879,7 +921,7 @@ index 82aeda5..972f1e5 100644
      fflush(stderr);
      while (host_suspended()) {
          /* A setting changed in the menu: the held frame again, with it.
-@@ -2579,14 +2600,20 @@ static void flip_gate_hold_suspended(void)
+@@ -2579,14 +2605,20 @@ static void flip_gate_hold_suspended(void)
           * is why it may run with the guest lock dropped. */
          if (host_take_redraw() && g_flip_gate_redraw)
              g_flip_gate_redraw();
@@ -901,7 +943,7 @@ index 82aeda5..972f1e5 100644
  }
  
  /* A title's own rate for a scene whose logic keeps time (Pirates!' sea with
-@@ -2596,7 +2623,9 @@ static void flip_gate_hold_suspended(void)
+@@ -2596,7 +2628,9 @@ static void flip_gate_hold_suspended(void)
   * else. */
  void xbox_Nv2aFlipGateSetTitleRate(int hz)
  {
@@ -912,7 +954,7 @@ index 82aeda5..972f1e5 100644
      if (hz == g_flip_gate_title_hz)
          return;
      g_flip_gate_title_hz = hz;
-@@ -2642,7 +2671,7 @@ void xbox_Nv2aFlipGateArm(void)
+@@ -2642,7 +2676,7 @@ void xbox_Nv2aFlipGateArm(void)
          /* Only while the title renews it: a scene that stops renewing (a
           * dialog, a menu or another scene in its place) is back to the
           * vblank and the cap after 100 ms. */
@@ -973,10 +1015,10 @@ index 32ea845..e0de340 100644
  
  void host_set_suspended(unsigned reason, int on)
 diff --git a/src/platform/host_timer.c b/src/platform/host_timer.c
-index 9293c42..1e3c23b 100644
+index 9293c42..89556e7 100644
 --- a/src/platform/host_timer.c
 +++ b/src/platform/host_timer.c
-@@ -393,3 +393,110 @@ void host_sleep_precision_1ms(void)
+@@ -393,3 +393,130 @@ void host_sleep_precision_1ms(void)
  }
  
  #endif
@@ -989,48 +1031,61 @@ index 9293c42..1e3c23b 100644
 + * inside its window, so a value read before a hold began is never later
 + * than the frozen one, and none read after it ends is earlier. Every field
 + * is read and written with atomic accesses (no torn or racing reads); the
-+ * read side is a load, the loads and a compiler barrier on x86, no locked
++ * read side is plain loads and a compiler barrier on x86, no locked
 + * instruction: clocks are read millions of times a minute. Writers are
 + * rare and take a lock, so holds from two threads never interleave. */
-+#ifdef _WIN32
++#if defined(_MSC_VER) && !defined(__clang__)
++/* MSVC: aligned volatile accesses of these sizes are single, untorn
++ * instructions on x86 and x64; the sequence's ordering comes from the
++ * barriers (and InterlockedIncrement is a full one). */
 +typedef volatile LONG gc_seq_t;
-+#define GC_SEQ_LOAD(p)      ReadAcquire((p))
-+#define GC_SEQ_BUMP(p)      InterlockedIncrement((p))          /* a full barrier */
-+#define GC_LD64(p)          ReadNoFence64((volatile LONG64 *)(p))
-+#define GC_ST64(p, v)       WriteNoFence64((volatile LONG64 *)(p), (LONG64)(v))
-+#define GC_LD32(p)          ReadNoFence((p))
-+#define GC_ST32(p, v)       WriteNoFence((p), (v))
++typedef volatile LONG gc_int_t;
++typedef volatile int64_t gc_i64_t;
 +#if defined(_M_X64) || defined(_M_IX86)
 +#define GC_ACQUIRE()        _ReadWriteBarrier()   /* loads are not reordered with loads on x86 */
 +#else
 +#define GC_ACQUIRE()        MemoryBarrier()
 +#endif
++#define GC_RELEASE()        MemoryBarrier()
++#define GC_SEQ_LOAD(p)      (GC_ACQUIRE_LOAD(p))
++static __forceinline LONG GC_ACQUIRE_LOAD(gc_seq_t *p) { LONG v = *p; GC_ACQUIRE(); return v; }
++#define GC_SEQ_BUMP(p)      InterlockedIncrement((p))
++#define GC_LD64(p)          (*(p))
++#define GC_ST64(p, v)       (*(p) = (int64_t)(v))
++#define GC_LD32(p)          (*(p))
++#define GC_ST32(p, v)       (*(p) = (v))
++#else
++/* GCC and clang (zig, mingw, clang-cl, POSIX): the atomic builtins. */
++typedef long gc_seq_t;
++typedef int gc_int_t;
++typedef int64_t gc_i64_t;
++#define GC_SEQ_LOAD(p)      __atomic_load_n((p), __ATOMIC_ACQUIRE)
++#define GC_SEQ_BUMP(p)      __atomic_add_fetch((p), 1, __ATOMIC_SEQ_CST)
++#define GC_LD64(p)          __atomic_load_n((p), __ATOMIC_RELAXED)
++#define GC_ST64(p, v)       __atomic_store_n((p), (int64_t)(v), __ATOMIC_RELAXED)
++#define GC_LD32(p)          __atomic_load_n((p), __ATOMIC_RELAXED)
++#define GC_ST32(p, v)       __atomic_store_n((p), (v), __ATOMIC_RELAXED)
++#define GC_ACQUIRE()        __atomic_thread_fence(__ATOMIC_ACQUIRE)
++#define GC_RELEASE()        __atomic_thread_fence(__ATOMIC_RELEASE)
++#endif
++
++#ifdef _WIN32
 +#define GC_YIELD()          YieldProcessor()
-+typedef volatile LONG gc_int_t;
 +static SRWLOCK g_gc_lock = SRWLOCK_INIT;
 +#define GC_LOCK()           AcquireSRWLockExclusive(&g_gc_lock)
 +#define GC_UNLOCK()         ReleaseSRWLockExclusive(&g_gc_lock)
 +#else
 +#include <pthread.h>
-+typedef long gc_seq_t;
-+#define GC_SEQ_LOAD(p)      __atomic_load_n((p), __ATOMIC_ACQUIRE)
-+#define GC_SEQ_BUMP(p)      __atomic_add_fetch((p), 1, __ATOMIC_SEQ_CST)
-+#define GC_LD64(p)          __atomic_load_n((p), __ATOMIC_RELAXED)
-+#define GC_ST64(p, v)       __atomic_store_n((p), (v), __ATOMIC_RELAXED)
-+#define GC_LD32(p)          __atomic_load_n((p), __ATOMIC_RELAXED)
-+#define GC_ST32(p, v)       __atomic_store_n((p), (v), __ATOMIC_RELAXED)
-+#define GC_ACQUIRE()        __atomic_thread_fence(__ATOMIC_ACQUIRE)
 +#define GC_YIELD()          ((void)0)
-+typedef int gc_int_t;
 +static pthread_mutex_t g_gc_lock = PTHREAD_MUTEX_INITIALIZER;
 +#define GC_LOCK()           pthread_mutex_lock(&g_gc_lock)
 +#define GC_UNLOCK()         pthread_mutex_unlock(&g_gc_lock)
 +#endif
 +
 +static gc_seq_t g_gc_seq;
-+static int64_t  g_gc_offset;   /* ns held in all, the stretches ended */
-+static int64_t  g_gc_frozen;   /* the guest's time while held */
-+static int64_t  g_gc_tick_offset, g_gc_tick_frozen;   /* the same, GetTickCount64 */
++static gc_i64_t g_gc_offset;   /* ns held in all, the stretches ended */
++static gc_i64_t g_gc_frozen;   /* the guest's time while held */
++static gc_i64_t g_gc_tick_offset, g_gc_tick_frozen;   /* the same, GetTickCount64 */
 +static gc_int_t g_gc_held;     /* 1 while held */
 +static int      g_gc_depth;    /* under g_gc_lock */
 +
@@ -1067,6 +1122,11 @@ index 9293c42..1e3c23b 100644
 +    return (uint64_t)gc_read(1);
 +}
 +
++int host_guest_clock_held(void)
++{
++    return (int)GC_LD32(&g_gc_held) != 0;
++}
++
 +void host_guest_clock_hold(int on)
 +{
 +    GC_LOCK();
@@ -1075,6 +1135,8 @@ index 9293c42..1e3c23b 100644
 +        return;
 +    }
 +    GC_SEQ_BUMP(&g_gc_seq);             /* odd: readers wait */
++    GC_RELEASE();                       /* pairs with the readers' GC_ACQUIRE: a
++                                         * reader that sees a store below sees odd */
 +    if (on) {
 +        GC_ST64(&g_gc_frozen, host_time_ns() - GC_LD64(&g_gc_offset));
 +        GC_ST64(&g_gc_tick_frozen, (int64_t)GetTickCount64() - GC_LD64(&g_gc_tick_offset));
@@ -1088,10 +1150,10 @@ index 9293c42..1e3c23b 100644
 +    GC_UNLOCK();
 +}
 diff --git a/src/platform/host_timer.h b/src/platform/host_timer.h
-index 3b62cf1..bb6d343 100644
+index 3b62cf1..5d970ad 100644
 --- a/src/platform/host_timer.h
 +++ b/src/platform/host_timer.h
-@@ -43,6 +43,24 @@ int host_timer_high_res(const host_timer *t);
+@@ -43,6 +43,27 @@ int host_timer_high_res(const host_timer *t);
  /* A monotonic clock in nanoseconds, the time base of host_timer_wait_until. */
  int64_t host_time_ns(void);
  
@@ -1112,6 +1174,9 @@ index 3b62cf1..bb6d343 100644
 + * (on = 0). Holds nest: the clock runs again when the last one ends. Any
 + * thread; the debug pause (src/hle/hle_d3d8.c) is the one caller. */
 +void host_guest_clock_hold(int on);
++
++/* 1 while the guest's clock is held (host_guest_clock_hold). */
++int host_guest_clock_held(void);
 +
  /* Results of the waits below. */
  #define HOST_WAIT_EVENT       1    /* the event was signalled */
