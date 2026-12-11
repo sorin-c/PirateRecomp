@@ -181,7 +181,7 @@ index 89b56e3..f70a5be 100644
 +    std::fprintf(stderr, "[audio-output] %s\n", on ? "stopped (debug pause)" : "started again");
 +}
 diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
-index abc385e..faa5540 100644
+index abc385e..7a08144 100644
 --- a/src/hle/hle_d3d8.c
 +++ b/src/hle/hle_d3d8.c
 @@ -70,8 +70,12 @@
@@ -197,7 +197,18 @@ index abc385e..faa5540 100644
  #include "hle.h"
  #include "recomp_config.h"
  
-@@ -1066,6 +1070,7 @@ static HWND shadow_window(UINT width, UINT height)
+@@ -869,6 +873,10 @@ static HWND shadow_window(UINT width, UINT height)
+     WaitForSingleObject(req.ready, INFINITE);
+     CloseHandle(req.ready);
+     CloseHandle(thread);                 /* it keeps running; only the handle goes */
++    /* The debug pause (held_hook): the window's own thread pumps its
++     * messages, so the hold only reads the pad and shows the held frame. */
++    if (req.hwnd)
++        xbox_Nv2aFlipGateSetHeldHook(held_hook);
+     return req.hwnd;
+ }
+ 
+@@ -1066,6 +1074,7 @@ static HWND shadow_window(UINT width, UINT height)
      d3d8_touch_set_source(recomp_touch_shapes);
      /* A setting changed while the title is held: the held frame again. */
      xbox_Nv2aFlipGateSetHeldRedraw(held_redraw);
@@ -205,7 +216,7 @@ index abc385e..faa5540 100644
      target = host_window_present_target(g_shadow_host);
      if (!target) {
          fprintf(stderr, "[HLE-D3D8] shadow: the window has nothing this renderer can "
-@@ -3506,6 +3511,88 @@ static void held_redraw(void)
+@@ -3506,6 +3515,88 @@ static void held_redraw(void)
      xbox_D3D8Represent();
  }
  
@@ -294,7 +305,7 @@ index abc385e..faa5540 100644
  void hle_set_frame_cap(const char *name)
  {
      int i;
-@@ -3555,6 +3642,43 @@ static void screenshot_key(void)
+@@ -3555,6 +3646,43 @@ static void screenshot_key(void)
      }
  }
  
@@ -338,7 +349,7 @@ index abc385e..faa5540 100644
  static void overlay_frame(void)
  {
      static int configured, f8_was_down, f10_was_down, f11_was_down, f12_was_down;
-@@ -3584,41 +3708,8 @@ static void overlay_frame(void)
+@@ -3584,41 +3712,8 @@ static void overlay_frame(void)
                              : "Press Select + Start to open the Settings");
      }
  
