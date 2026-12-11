@@ -558,7 +558,8 @@ static int pirates_hud_edge(uint32_t handle, unsigned w, unsigned h, unsigned fm
  * is, and the text and panels around it, stay as the game lays them out.
  *
  * Which quads, all the UI's (FVF 0x142, textured) and no more than 100
- * buffer pixels either way (not the menu bar, the banners, the date scroll):
+ * buffer pixels either way (not the menu bar, the date scroll, the banners
+ * drawn whole; the message scroll at sea drawn a piece a draw is a panel):
  *  - a draw of one quad: an icon from an icon sheet (the pause menu's
  *    1024x256, the town menu's 1024x128, the HUD's 256x256: rings, compass
  *    and its needle, all on the compass's middle), except a single letter
@@ -613,6 +614,24 @@ static int pirates_panel_piece(unsigned w, unsigned h, unsigned fmt,
                fabsf(c0 - cu * 16.0f) <= 0.5f && fabsf(r0 - rv * 16.0f) <= 0.5f &&
                fabsf((u1 - u0) * 64.0f - 16.0f) <= 0.5f &&
                fabsf((v1 - v0) * 64.0f - 16.0f) <= 0.5f;
+    }
+    /* The blue scroll at sea that carries a message along the bottom
+     * ("Captain, the men are starving.") is on the HUD's 256x256 sheet, rows
+     * 179 to 255: its left end (texels 1 to 65), a middle (66 to 151) drawn
+     * as many times as the message needs, and its right end (152 to 216),
+     * a piece a draw, each 59 to 85 buffer pixels wide. Narrowed, a gap of
+     * the sea behind showed between every two pieces. Only a quad of exactly
+     * one of those three pieces; the compass's pieces on the same sheet (all
+     * above row 128 but its needle, columns 215 to 237) are squeezed as
+     * before. */
+    if (w == 256u && h == 256u && fmt == 0x0Eu) {
+        static const unsigned short cols[3][2] = { { 1, 65 }, { 66, 151 }, { 152, 216 } };
+        if (fabsf(v0 * 256.0f - 179.0f) > 0.5f || fabsf(v1 * 256.0f - 255.0f) > 0.5f)
+            return 0;
+        for (i = 0; i < 3u; i++)
+            if (fabsf(u0 * 256.0f - cols[i][0]) <= 0.5f && fabsf(u1 * 256.0f - cols[i][1]) <= 0.5f)
+                return 1;
+        return 0;
     }
     if (w != 1024u || h != 256u || fmt != 0x0Eu)
         return 0;
