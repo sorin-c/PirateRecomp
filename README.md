@@ -110,8 +110,10 @@ Install it from its catalog, drop in your disc image (`.iso`) or the disc's fold
 builds the game (the same build as above, run without a window), then **Play** starts the
 game directly. The settings from the launcher's Video and Graphics tabs are on the game's
 page there. Everything the game writes (the build, `pirates.ini`, your saves and key
-bindings) stays in the game's own `recompdata` folder, which RecompLauncher backs up,
-moves and removes with the game. Under RecompLauncher the launcher never updates itself:
+bindings) stays in the game's own `recompdata` folder, which RecompLauncher moves and
+removes with the game. Its backups hold your saves, `pirates.ini` and key bindings, not the
+built game: after a reinstall it builds the game again, from the copy it kept or from your
+disc. Under RecompLauncher the launcher never updates itself:
 RecompLauncher brings each new release. PirateRecomp is built for Windows only.
 
 ### Where your files are
