@@ -1,8 +1,8 @@
 diff --git a/docs/technical/self-build-release.md b/docs/technical/self-build-release.md
-index b07df6a..c346830 100644
+index b07df6a..a9a14f1 100644
 --- a/docs/technical/self-build-release.md
 +++ b/docs/technical/self-build-release.md
-@@ -127,6 +127,47 @@ A file the title's CMakeLists requires before it configures and the lift
+@@ -127,6 +127,52 @@ A file the title's CMakeLists requires before it configures and the lift
  writes goes in the recipe's `placeholders`, so the launcher, which is built
  without a lift, can configure: `"placeholders": ["src/recomp/ts2_region.h"]`.
  
@@ -18,7 +18,8 @@ index b07df6a..c346830 100644
 +- `--prepare [--game=<disc image or folder>]` builds the game as the build
 +  screen does, printing `progress <0..1> <text>` lines and the reason last;
 +  `progress 1 Already built` when this release has built it and no copy is
-+  given (a copy that is given is always built from); `wrong-input game
++  given (a copy that is given is always built from, and unpacked again:
++  the builder's `build --fresh`); `wrong-input game
 +  <why>` for a disc the release does not take. Without `--game` it builds
 +  from the disc the last build remembers, or the game it extracted from it,
 +  so a manifest can say `"keeps_copy": true`.
@@ -34,16 +35,20 @@ index b07df6a..c346830 100644
 +bindings (`RECOMP_INPUT_CONFIG`) and the saves (`RECOMP_SAVE_DIR`) go under
 +it, `<data>`, `<data>/user`, `<data>/user/input_bindings.json` and
 +`<data>/saves`, over any of those inherited from elsewhere: the manifest
-+names those places. `RECOMP_GAME_DIR` and `RECOMP_HDD_DIR` are cleared, so
-+the game reads the copy it was built from and keeps its saves beside it.
++names those places. `RECOMP_GAME_DIR` is cleared, so the game reads the copy
++it was built from, and `RECOMP_HDD_DIR` is set to the built game's folder,
++so its E: (UDATA, TDATA: its saves) stays there whatever `hdd_dir` says.
 +
 +The builder sets a build's stamp (`build.json`) aside as `build.prev.json`
 +under its lock before a build touches anything, and a relink drops it while
 +it lays the game folder out again, so a build cut short never reads as
 +ready, to this release or an older one; the launcher still names the release
-+in `build.prev.json` as the one that built it. The lock file appears with
-+its holder's process id already in it (linked into place), and a dead
-+holder's is moved aside and read again before it is removed. It also
++in `build.prev.json` as the one that built it. Builders first take the
++system's lock on `build.mutex` (never removed, let go when the builder
++ends), so only one at a time goes on to `build.lock`, the lock the
++launcher's build-folder move shares: it appears with its holder's process id
++already in it (linked into place), and a dead holder's is moved aside and
++read again before it is removed. It also
 +refuses any file name in a disc image that would leave the game folder on
 +any system (`\`, a drive's colon, `..`, a device name).
 +
@@ -51,7 +56,7 @@ index b07df6a..c346830 100644
  
  A title's repository carries the recipe and a workflow run on version tags
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 0838d79..0fa2377 100644
+index 0838d79..168db3c 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -22,6 +22,7 @@
@@ -86,7 +91,7 @@ index 0838d79..0fa2377 100644
          return;
      }
      snprintf(exe, sizeof exe, "%s/%s", g_user_dir, g_release_exe);
-@@ -1015,12 +1026,90 @@ static int      g_upd_step;
+@@ -1015,12 +1026,109 @@ static int      g_upd_step;
  static uint64_t g_upd_step_started[UPD_STEPS], g_upd_step_ms[UPD_STEPS];
  static int      g_upd_cancelled, g_upd_staged;
  
@@ -154,7 +159,6 @@ index 0838d79..0fa2377 100644
 +    /* And the game reads the copy it was built from, and writes its saves
 +     * (E:) beside it, not where a variable from elsewhere would send them. */
 +    rl_put("RECOMP_GAME_DIR", "");
-+    rl_put("RECOMP_HDD_DIR", "");
 +    for (i = 0; i < 2; i++) {
 +        snprintf(sub[i], sizeof sub[i], "%s%c%s", dir, sep, k_sub[i]);
 +        if (!recomp_make_dirs(sub[i]) && !g_rl_problem[0])
@@ -168,6 +172,26 @@ index 0838d79..0fa2377 100644
 +    rl_put("RECOMP_INPUT_CONFIG", bind);
 +}
 +
++/* After release_init, under RecompLauncher: the game's E: (where it keeps
++ * UDATA and TDATA, its saves) pinned to the built game's folder, which its
++ * recomplauncher.json backs up, over an hdd_dir in pirates.ini as well (the
++ * variable wins over the file). */
++static void recomplauncher_pin_saves(void)
++{
++    char game[LAUNCHER_PATH + 16];
++
++    if (!g_rl_data || !g_release || !g_user_dir[0])
++        return;
++    snprintf(game, sizeof game, "%s%cgame", g_user_dir,
++#ifdef _WIN32
++             '\\'
++#else
++             '/'
++#endif
++             );
++    rl_put("RECOMP_HDD_DIR", game);
++}
++
  static int upd_available(void)
  {
  #if defined(__APPLE__)
@@ -178,7 +202,7 @@ index 0838d79..0fa2377 100644
  #endif
  }
  
-@@ -2070,6 +2159,12 @@ static void upd_recover(void)
+@@ -2070,6 +2178,12 @@ static void upd_recover(void)
  #else
      unsetenv("XBOXRECOMP_UPDATE_LOCK_HELD");
  #endif
@@ -191,7 +215,7 @@ index 0838d79..0fa2377 100644
      if (!upd_lock()) {
          /* Another launcher of this release is open: it does the updating. */
          g_upd_blocked = 1;
-@@ -5517,7 +5612,9 @@ static void draw_about_folder(void)
+@@ -5517,7 +5631,9 @@ static void draw_about_folder(void)
          len--;
      if (len)
          dir[len - 1] = '\0';
@@ -202,7 +226,7 @@ index 0838d79..0fa2377 100644
          snprintf(shown, sizeof shown, "%s (set by XBOXRECOMP_BUILD_DIR)", dir);
      else
          snprintf(shown, sizeof shown, "%s%s", dir, g_bf_custom[0] ? "" : " (default)");
-@@ -5881,6 +5978,14 @@ static void draw(void)
+@@ -5881,6 +5997,14 @@ static void draw(void)
              draw_about_folder();
          if (upd_available())
              draw_about_updates();
@@ -217,7 +241,7 @@ index 0838d79..0fa2377 100644
      }
  
      if (g_tab == TAB_INPUT || g_tab == TAB_ABOUT)
-@@ -5959,7 +6064,10 @@ void launcher_init(void)
+@@ -5959,7 +6083,11 @@ void launcher_init(void)
  {
      const char *build;
  
@@ -225,11 +249,12 @@ index 0838d79..0fa2377 100644
 +    if (!g_cli_inited) {
 +        recomplauncher_data();
 +        release_init();
++        recomplauncher_pin_saves();
 +    }
      read_title();
      settings_load();
      bindings_load();
-@@ -6291,3 +6399,303 @@ void launcher_resize(int w, int h)
+@@ -6291,3 +6419,287 @@ void launcher_resize(int w, int h)
      if (g_cw > 0 && g_ch > 0)
          theme_begin(g_cw, g_ch);
  }
@@ -300,42 +325,25 @@ index 0838d79..0fa2377 100644
 +#endif
 +}
 +
-+/* The same place, however it is spelt: case and slashes on Windows, and the
-+ * \\?\ the builder's own canonical paths may carry. */
-+static int cli_same_path(const char *a, const char *b)
-+{
-+    if (strncmp(a, "\\\\?\\", 4) == 0)
-+        a += 4;
-+    if (strncmp(b, "\\\\?\\", 4) == 0)
-+        b += 4;
-+    for (;; a++, b++) {
-+        int ca = (unsigned char)*a, cb = (unsigned char)*b;
-+
-+#ifdef _WIN32
-+        if (ca == '/') ca = '\\';
-+        if (cb == '/') cb = '\\';
-+        ca = tolower(ca);
-+        cb = tolower(cb);
-+#endif
-+        if (ca != cb)
-+            return 0;
-+        if (!ca)
-+            return 1;
-+    }
-+}
-+
 +/* Runs the builder with `command` ("build" or "relink"), `source` or NULL,
 + * passing its progress on. Returns its exit code; *message is its error. */
 +static int cli_builder(const char *command, const char *source, char *message, size_t n)
 +{
 +    char exe[LAUNCHER_PATH + 64], line[4096], last[200] = "";
-+    const char *argv[5];
++    const char *argv[6];
 +    int code;
 +
 +    upd_builder(exe, sizeof exe);
 +    argv[0] = exe; argv[1] = command;
-+    argv[2] = source ? "--source" : NULL;
-+    argv[3] = source; argv[4] = NULL;
++    argv[2] = argv[3] = argv[4] = argv[5] = NULL;
++    if (source) {
++        argv[2] = "--source";
++        argv[3] = source;
++        /* A copy the player has just chosen: unpacked again, even where an
++         * image of the same name, size and time was before. */
++        if (strcmp(command, "build") == 0)
++            argv[4] = "--fresh";
++    }
 +    message[0] = '\0';
 +    if (!lhost_job_start(argv)) {
 +        snprintf(message, n, "The builder could not be started (%s).", exe);
@@ -517,6 +525,7 @@ index 0838d79..0fa2377 100644
 +        game = NULL;
 +    recomplauncher_data();
 +    release_init();
++    recomplauncher_pin_saves();
 +    g_cli_inited = 1;
 +    if (prepare)
 +        return cli_prepare(game);
@@ -599,7 +608,7 @@ index ac29602..d81faf0 100644
       * scales the result up, which on a look made of soft edges and
       * glows shows as a blur over all of it. */
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index d2bd7cd..73d0575 100644
+index d2bd7cd..5846774 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
 @@ -317,6 +317,30 @@ fn xiso_error<E: std::fmt::Debug>(iso: &Path, e: E) -> Failure {
@@ -657,7 +666,18 @@ index d2bd7cd..73d0575 100644
      progress("install", 1, 1, "");
      Ok(dest)
  }
-@@ -1172,25 +1202,53 @@ struct BuildLock(PathBuf);
+@@ -1167,30 +1197,74 @@ fn install(release: &Release, user: &Path, built: &Path, sha1: &str) -> Result<P
+ /// Held for the length of a build: two builds in one folder would extract,
+ /// lift and compile over each other. A lock whose process has gone (a
+ /// crash, a power cut) is taken over.
+-struct BuildLock(PathBuf);
++/// build.lock, with its holder's process id in it, which the launcher's
++/// build-folder move also takes; and, held first, the system's own lock on
++/// build.mutex, which never goes and is let go when the builder ends, however
++/// it ends: builders queue there, so only one at a time ever looks at, or
++/// clears, a lock left by a builder that died.
++struct BuildLock(PathBuf, #[allow(dead_code)] File);
+ 
  impl BuildLock {
      fn take(user: &Path) -> Result<BuildLock, Failure> {
          let path = user.join("build.lock");
@@ -676,6 +696,15 @@ index d2bd7cd..73d0575 100644
 +        let me = std::process::id();
 +        let busy = || fail("this game is already being built (another window \
 +                            may be building it); wait for that to finish");
++        let mutex_path = user.join("build.mutex");
++        let mutex = fs::OpenOptions::new().create(true).truncate(false).write(true).open(&mutex_path)
++            .or_else(|e| fail(format!("cannot open {}: {e}", mutex_path.display())))?;
++        match mutex.try_lock() {
++            Ok(()) => {}
++            Err(fs::TryLockError::WouldBlock) => return busy(),
++            Err(fs::TryLockError::Error(e)) =>
++                return fail(format!("cannot lock {}: {e}", mutex_path.display())),
++        }
 +        let holder_of = |p: &Path| fs::read_to_string(p).ok()
 +            .and_then(|s| s.trim().parse::<u32>().ok());
 +        // The lock appears with its holder already in it: written aside,
@@ -687,10 +716,11 @@ index d2bd7cd..73d0575 100644
 +        let taken = (|| {
 +            for _ in 0..2 {
 +                match fs::hard_link(&mine, &path) {
-+                    Ok(()) => return Ok(BuildLock(path.clone())),
++                    Ok(()) => return Ok(path.clone()),
 +                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
 +                        if holder_of(&path).is_some_and(process_alive) {
-+                            return busy();
++                            return fail("this game's build folder is being moved or built; \
++                                         wait for that to finish");
 +                        }
 +                        // Left by a build that died. Moved aside first and
 +                        // read again there: only a dead holder's is removed,
@@ -700,7 +730,8 @@ index d2bd7cd..73d0575 100644
 +                            if holder_of(&aside).is_some_and(process_alive) {
 +                                let _ = fs::hard_link(&aside, &path);
 +                                let _ = fs::remove_file(&aside);
-+                                return busy();
++                                return fail("this game's build folder is being moved or \
++                                             built; wait for that to finish");
 +                            }
 +                            let _ = fs::remove_file(&aside);
 +                        }
@@ -710,7 +741,7 @@ index d2bd7cd..73d0575 100644
 +                    Err(_) => match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
 +                        Ok(mut f) => {
 +                            let _ = write!(f, "{me}");
-+                            return Ok(BuildLock(path.clone()));
++                            return Ok(path.clone());
 +                        }
 +                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
 +                        Err(e) => return fail(format!("cannot create {}: {e}", path.display())),
@@ -723,11 +754,16 @@ index d2bd7cd..73d0575 100644
 +            fail(format!("cannot take {}", path.display()))
 +        })();
 +        let _ = fs::remove_file(&mine);
-+        taken
++        taken.map(|p| BuildLock(p, mutex))
      }
  }
  
-@@ -1245,6 +1303,16 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1241,11 +1315,32 @@ fn process_alive(pid: u32) -> bool {
+ 
+ // ── commands ────────────────────────────────────────────────────────────────
+ 
+-fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure> {
++fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<(), Failure> {
      let user = user_dir(&release.title_id)?;
      fs::create_dir_all(&user).or_else(|e| fail(format!("cannot create {}: {e}", user.display())))?;
      let _lock = BuildLock::take(&user)?;
@@ -737,14 +773,26 @@ index d2bd7cd..73d0575 100644
 +    // It is kept aside as build.prev.json, so the launcher can still name
 +    // the release that last built the game; install() drops that copy.
 +    let stamp = user.join("build.json");
-+    if stamp.exists() {
-+        fs::rename(&stamp, user.join("build.prev.json"))
-+            .or_else(|e| fail(format!("cannot set aside {}: {e}", stamp.display())))?;
++    match fs::rename(&stamp, user.join("build.prev.json")) {
++        Ok(()) => {}
++        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
++        Err(e) => return fail(format!("cannot set aside {}: {e}", stamp.display())),
 +    }
      settle_source(&user)?;
++    // --fresh: the copy is unpacked again even if an image of the same
++    // name, size and time was unpacked before (another copy saved over it),
++    // for a launcher passing a copy the player has just chosen.
++    if fresh {
++        match fs::remove_file(user.join("source.json")) {
++            Ok(()) => {}
++            Err(e) if e.kind() == io::ErrorKind::NotFound => {}
++            Err(e) => return fail(format!("cannot remove source.json: {e}")),
++        }
++    }
      let source = match source {
          Some(s) => s,
-@@ -1294,10 +1362,15 @@ fn game_intact(user: &Path) -> bool {
+         None => match game_record(&user) {
+@@ -1294,10 +1389,15 @@ fn game_intact(user: &Path) -> bool {
  /// that could be seen, the stamp goes too, so the launcher offers a build.
  fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure> {
      let user = user_dir(&release.title_id)?;
@@ -761,7 +809,7 @@ index d2bd7cd..73d0575 100644
      let Some(source) = source else {
          return fail("relink needs --source <iso or folder>");
      };
-@@ -1321,12 +1394,17 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1321,12 +1421,17 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
              return Err(different(&sha1));
          }
      }
@@ -780,7 +828,7 @@ index d2bd7cd..73d0575 100644
      emit(json!({"event": "done", "exe": stamp.exe, "game_dir": user.join("game")}));
      Ok(())
  }
-@@ -1334,7 +1412,10 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1334,7 +1439,10 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
  fn cmd_status(release: &Release) -> Result<(), Failure> {
      let user = user_dir(&release.title_id)?;
      let source: Option<SourceRecord> = read_json(&user.join("source.json"));
@@ -792,10 +840,63 @@ index d2bd7cd..73d0575 100644
      let state = match &stamp {
          Some(s) if s.release_version == release.version
              && Path::new(&s.exe).is_file() && !game_intact(&user) => "moved",
-@@ -1419,6 +1500,17 @@ mod tests {
+@@ -1354,7 +1462,7 @@ fn cmd_status(release: &Release) -> Result<(), Failure> {
+ }
+ 
+ fn usage() -> ExitCode {
+-    eprintln!("usage: xboxrecomp-build build [--source <iso or folder>] [--release <dir>]\n       \
++    eprintln!("usage: xboxrecomp-build build [--source <iso or folder>] [--fresh] [--release <dir>]\n       \
+                xboxrecomp-build relink --source <iso or folder> [--release <dir>]\n       \
+                xboxrecomp-build status [--release <dir>]\n       \
+                xboxrecomp-build update-check [--release <dir>]\n       \
+@@ -1365,12 +1473,13 @@ fn usage() -> ExitCode {
+ fn main() -> ExitCode {
+     let args: Vec<String> = std::env::args().skip(1).collect();
+     let Some(command) = args.first().cloned() else { return usage() };
+-    let (mut source, mut release_dir) = (None, None);
++    let (mut source, mut release_dir, mut fresh) = (None, None, false);
+     let mut it = args[1..].iter();
+     while let Some(a) = it.next() {
+         match a.as_str() {
+             "--source" => source = it.next().map(PathBuf::from),
+             "--release" => release_dir = it.next().map(PathBuf::from),
++            "--fresh" => fresh = true,
+             _ => return usage(),
+         }
+     }
+@@ -1382,7 +1491,7 @@ fn main() -> ExitCode {
+     });
+     let result = Release::load(&release_dir).map_err(|m| Failure { message: m, code: 1 })
+         .and_then(|release| match command.as_str() {
+-            "build" => cmd_build(&release, source),
++            "build" => cmd_build(&release, source, fresh),
+             "relink" => cmd_relink(&release, source),
+             "status" => cmd_status(&release),
+             "update-check" => update::cmd_update_check(&release),
+@@ -1419,6 +1528,37 @@ mod tests {
          d
      }
  
++    #[test]
++    fn one_builder_at_a_time_and_a_dead_ones_lock_is_taken_over() {
++        let d = scratch("lock");
++        let first = BuildLock::take(&d).ok().expect("first");
++        assert!(BuildLock::take(&d).is_err(), "second while the first holds it");
++        drop(first);
++        assert!(!d.join("build.lock").exists());
++        // Left by a builder that died (no such process).
++        fs::write(d.join("build.lock"), "4000000000").unwrap();
++        let again = BuildLock::take(&d).ok().expect("after a dead holder");
++        assert_eq!(fs::read_to_string(d.join("build.lock")).unwrap(), std::process::id().to_string());
++        drop(again);
++        // Held by a live process that is not a builder (the launcher moving
++        // the folder): refused, and its lock left in place.
++        fs::write(d.join("build.lock"), std::process::id().to_string()).unwrap();
++        assert!(BuildLock::take(&d).is_err());
++        assert!(d.join("build.lock").exists());
++        let _ = fs::remove_dir_all(&d);
++    }
++
 +    #[test]
 +    fn disc_names_that_leave_the_folder_are_refused() {
 +        for ok in ["default.xbe", "media", "Data.bin", "a b"] {
