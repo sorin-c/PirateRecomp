@@ -1,8 +1,8 @@
 diff --git a/docs/technical/self-build-release.md b/docs/technical/self-build-release.md
-index b07df6a..4e4f5bc 100644
+index b07df6a..f16c6e6 100644
 --- a/docs/technical/self-build-release.md
 +++ b/docs/technical/self-build-release.md
-@@ -127,6 +127,54 @@ A file the title's CMakeLists requires before it configures and the lift
+@@ -127,6 +127,61 @@ A file the title's CMakeLists requires before it configures and the lift
  writes goes in the recipe's `placeholders`, so the launcher, which is built
  without a lift, can configure: `"placeholders": ["src/recomp/ts2_region.h"]`.
  
@@ -41,8 +41,15 @@ index b07df6a..4e4f5bc 100644
 +it was built from, and `RECOMP_HDD_DIR` is set to the built game's folder,
 +so its E: (UDATA, TDATA: its saves) stays there whatever `hdd_dir` says.
 +
-+The builder sets a build's stamp (`build.json`) aside as `build.prev.json`
-+under its lock before a build touches anything, and a relink drops it while
++The builder unpacks a chosen copy beside the game (`game.partial`) and checks
++its XBE against the release before it replaces anything: a copy the release
++does not take is removed, and the game built before stays ready, with its
++stamp and `source.json`. Disc images are walked with bounds (no folder or
++entry read twice, each entry inside its folder's table, a cap on files and
++path length), so a damaged image is refused rather than walked for ever.
++Once a copy has passed, and before the built game changes, the builder sets
++its stamp (`build.json`) aside as `build.prev.json` under its lock, and a
++relink (which refuses another copy the same way) drops it while
 +it lays the game folder out again, so a build cut short never reads as
 +ready, to this release or an older one; the launcher still names the release
 +in `build.prev.json` as the one that built it. Builders first take the
@@ -614,7 +621,7 @@ index ac29602..d81faf0 100644
       * scales the result up, which on a look made of soft edges and
       * glows shows as a blur over all of it. */
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index d2bd7cd..dc31b85 100644
+index d2bd7cd..cfafc58 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
 @@ -41,7 +41,7 @@
@@ -626,7 +633,7 @@ index d2bd7cd..dc31b85 100644
  use std::fs::{self, File};
  use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
  use std::path::{Path, PathBuf};
-@@ -317,6 +317,94 @@ fn xiso_error<E: std::fmt::Debug>(iso: &Path, e: E) -> Failure {
+@@ -317,6 +317,105 @@ fn xiso_error<E: std::fmt::Debug>(iso: &Path, e: E) -> Failure {
      Failure { message: format!("{} is not an Xbox disc image ({e:?})", iso.display()), code: 1 }
  }
  
@@ -661,13 +668,15 @@ index d2bd7cd..dc31b85 100644
 +/// table is read twice, and the tree has a size and a depth no disc reaches.
 +fn disc_tree<D: xdvdfs::blockdev::BlockDeviceRead<io::Error>>(
 +    dev: &mut D, root: xdvdfs::layout::DirectoryEntryTable, iso: &Path,
-+) -> Result<Vec<(String, xdvdfs::layout::DirectoryEntryNode)>, Failure> {
-+    const MAX_ENTRIES: usize = 1 << 20;
++) -> Result<Vec<(std::rc::Rc<str>, xdvdfs::layout::DirectoryEntryNode)>, Failure> {
++    // Far more than any disc holds; an entry costs ~300 bytes here.
++    const MAX_ENTRIES: usize = 1 << 18;
 +    const MAX_PATH: usize = 4096;
 +    let looped = || fail(format!("{} is not an Xbox disc image (its folders loop)", iso.display()));
 +    let mut out = Vec::new();
 +    let mut tables = HashSet::new();
-+    let mut stack = vec![(String::new(), root)];
++    // A folder's path is shared by its entries, not copied into each.
++    let mut stack: Vec<(std::rc::Rc<str>, _)> = vec![(std::rc::Rc::from(""), root)];
 +    while let Some((parent, table)) = stack.pop() {
 +        if table.is_empty() {
 +            continue;
@@ -683,6 +692,12 @@ index d2bd7cd..dc31b85 100644
 +                return looped();
 +            }
 +            let at = table.offset::<io::Error>(off).map_err(|e| xiso_error(iso, e))?;
++            let outside = || fail(format!("{} is not an Xbox disc image (an entry runs past its \
++                                           folder)", iso.display()));
++            // The whole entry, name included, inside its table.
++            if off as u64 + 0xe > region.size as u64 {
++                return outside();
++            }
 +            let mut raw = [0u8; 0xe];
 +            dev.read(at, &mut raw).or_else(|e| fail(format!("reading {}: {e}", iso.display())))?;
 +            // Unused room in a table is filled with 0xff or 0x00.
@@ -693,6 +708,9 @@ index d2bd7cd..dc31b85 100644
 +                .map_err(|e| xiso_error(iso, e))?;
 +            let mut entry = xdvdfs::layout::DirectoryEntryNode { node, name: [0; 256], offset: at };
 +            let len = node.dirent.filename_length as usize;
++            if off as u64 + 0xe + len as u64 > region.size as u64 {
++                return outside();
++            }
 +            dev.read(at + 0xe, &mut entry.name[..len])
 +                .or_else(|e| fail(format!("reading {}: {e}", iso.display())))?;
 +            for child in [node.left_entry_offset, node.right_entry_offset] {
@@ -710,7 +728,7 @@ index d2bd7cd..dc31b85 100644
 +                    return fail(format!("{} is not an Xbox disc image (its folders are too deep)",
 +                                        iso.display()));
 +                }
-+                stack.push((path, sub));
++                stack.push((std::rc::Rc::from(path), sub));
 +            }
 +            out.push((parent.clone(), entry));
 +        }
@@ -721,7 +739,7 @@ index d2bd7cd..dc31b85 100644
  /// Every file of the image into `out`.
  fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
      let file = File::open(iso).or_else(|e| fail(format!("cannot open {}: {e}", iso.display())))?;
-@@ -324,7 +412,7 @@ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
+@@ -324,7 +423,7 @@ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
      let mut dev = xdvdfs::blockdev::OffsetWrapper::new(FileDev(file))
          .map_err(|e| xiso_error(iso, e))?;
      let volume = xdvdfs::read::read_volume(&mut dev).map_err(|e| xiso_error(iso, e))?;
@@ -730,7 +748,7 @@ index d2bd7cd..dc31b85 100644
  
      let total: u64 = tree.iter().map(|(_, d)| { let r = d.node.dirent.data; r.size as u64 }).sum();
      let mut done = 0u64;
-@@ -333,9 +421,14 @@ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
+@@ -333,9 +432,14 @@ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
      fs::create_dir_all(out).or_else(|e| fail(format!("cannot create {}: {e}", out.display())))?;
      for (parent, dirent) in &tree {
          let name = dirent.name_str::<io::Error>().map_err(|e| xiso_error(iso, e))?;
@@ -746,7 +764,7 @@ index d2bd7cd..dc31b85 100644
              return fail(format!("{} has an unsafe file name: {rel}", iso.display()));
          }
          let dest = out.join(rel);
-@@ -666,7 +759,15 @@ fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Fa
+@@ -666,7 +770,15 @@ fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Fa
      Ok(())
  }
  
@@ -763,7 +781,7 @@ index d2bd7cd..dc31b85 100644
      let game = user.join("game");
      settle_source(user)?;
      rescue_saves(&user.join("game.partial"), &game)?;
-@@ -687,7 +788,7 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -687,7 +799,7 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
  
      if meta.is_file() {
          // Extracted already, from this same file: keep it.
@@ -772,7 +790,7 @@ index d2bd7cd..dc31b85 100644
          if let Some(old) = old {
              if old.path == record.path && old.size == record.size && old.mtime == record.mtime
                  && game.join("default.xbe").is_file()
-@@ -705,6 +806,10 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -705,6 +817,10 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
              remove_owned(&partial)?;
              return fail(format!("{} has no default.xbe: it is not a game disc", source.display()));
          }
@@ -783,7 +801,7 @@ index d2bd7cd..dc31b85 100644
          carry_saves(&game, &partial)?;
          write_json(&user.join("source.next.json"), &record)?;
          publish_game(user, &record, "extracted game")?;
-@@ -717,6 +822,10 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
+@@ -717,6 +833,10 @@ fn prepare_game(source: &Path, user: &Path) -> Result<(), Failure> {
          let partial = user.join("game.partial");
          remove_owned(&partial)?;
          mirror_folder(source, &partial)?;
@@ -794,7 +812,7 @@ index d2bd7cd..dc31b85 100644
          carry_saves(&game, &partial)?;
          write_json(&user.join("source.next.json"), &record)?;
          publish_game(user, &record, "game folder")?;
-@@ -742,8 +851,14 @@ fn sha1_file(path: &Path) -> Result<String, Failure> {
+@@ -742,8 +862,14 @@ fn sha1_file(path: &Path) -> Result<String, Failure> {
  }
  
  fn check_disc(release: &Release, user: &Path) -> Result<Image, Failure> {
@@ -810,7 +828,21 @@ index d2bd7cd..dc31b85 100644
      if !xbe.is_file() {
          return Err(Failure {
              message: format!("This isn't a copy of {}: it has no {}.", release.title_name,
-@@ -1158,6 +1273,7 @@ fn install(release: &Release, user: &Path, built: &Path, sha1: &str) -> Result<P
+@@ -756,7 +882,12 @@ fn check_disc(release: &Release, user: &Path) -> Result<Image, Failure> {
+         progress("check", 1, 1, &image.name);
+         return Ok(image.clone());
+     }
+-    let what = fs::read(&xbe).ok().and_then(|d| xbe::parse(&d).ok())
++    // The headers alone (they lead the file), never a whole large XBE.
++    let head = File::open(&xbe).ok().and_then(|f| {
++        let mut d = Vec::new();
++        f.take(1 << 20).read_to_end(&mut d).ok().map(|_| d)
++    });
++    let what = head.and_then(|d| xbe::parse(&d).ok())
+         .map(|i| format!("{} ({}, {})", i.title_name, i.title_id_hex(), i.region_label()))
+         .unwrap_or_else(|| "an unreadable XBE".into());
+     Err(Failure {
+@@ -1158,6 +1289,7 @@ fn install(release: &Release, user: &Path, built: &Path, sha1: &str) -> Result<P
          xbe_sha1: sha1.to_string(),
          exe: dest.display().to_string(),
      })?;
@@ -818,7 +850,7 @@ index d2bd7cd..dc31b85 100644
      progress("install", 1, 1, "");
      Ok(dest)
  }
-@@ -1167,30 +1283,74 @@ fn install(release: &Release, user: &Path, built: &Path, sha1: &str) -> Result<P
+@@ -1167,30 +1299,74 @@ fn install(release: &Release, user: &Path, built: &Path, sha1: &str) -> Result<P
  /// Held for the length of a build: two builds in one folder would extract,
  /// lift and compile over each other. A lock whose process has gone (a
  /// crash, a power cut) is taken over.
@@ -910,11 +942,39 @@ index d2bd7cd..dc31b85 100644
      }
  }
  
-@@ -1241,10 +1401,26 @@ fn process_alive(pid: u32) -> bool {
+@@ -1241,7 +1417,40 @@ fn process_alive(pid: u32) -> bool {
  
  // ── commands ────────────────────────────────────────────────────────────────
  
 -fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure> {
++/// No stamp over files a build is replacing: a build cut short (by Cancel,
++/// or by a launcher that ends it) must never read as ready, to this release
++/// or to an older one put back. It is kept aside as build.prev.json, so the
++/// launcher can still name the release that last built the game; install()
++/// drops that copy.
++fn set_stamp_aside(user: &Path) -> Result<(), Failure> {
++    let stamp = user.join("build.json");
++    match fs::rename(&stamp, user.join("build.prev.json")) {
++        Ok(()) => Ok(()),
++        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
++        Err(e) => fail(format!("cannot set aside {}: {e}", stamp.display())),
++    }
++}
++
++/// The game laid out for a build, under its lock: the stamp stays while the
++/// copy is unpacked and checked, so a copy `check` refuses leaves the game
++/// that was built ready to play, and goes aside only once a copy has passed
++/// and just before anything of the built game changes.
++fn prepare_checked(source: &Path, user: &Path, fresh: bool, check: GameCheck) -> Result<(), Failure> {
++    prepare_game(source, user, fresh, &|dir| {
++        check(dir)?;
++        set_stamp_aside(user)
++    })?;
++    // A copy kept from before (the same image, or the image gone).
++    check(&user.join("game"))?;
++    set_stamp_aside(user)
++}
++
 +fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<(), Failure> {
 +    // --fresh is for a launcher passing a copy the player has just chosen:
 +    // refused before anything is touched when no copy is named.
@@ -924,30 +984,16 @@ index d2bd7cd..dc31b85 100644
      let user = user_dir(&release.title_id)?;
      fs::create_dir_all(&user).or_else(|e| fail(format!("cannot create {}: {e}", user.display())))?;
      let _lock = BuildLock::take(&user)?;
-+    // No stamp over files a build is replacing, before anything is touched:
-+    // a build cut short (by Cancel, or by a launcher that ends it) must
-+    // never read as ready, to this release or to an older one put back.
-+    // It is kept aside as build.prev.json, so the launcher can still name
-+    // the release that last built the game; install() drops that copy.
-+    let stamp = user.join("build.json");
-+    match fs::rename(&stamp, user.join("build.prev.json")) {
-+        Ok(()) => {}
-+        Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-+        Err(e) => return fail(format!("cannot set aside {}: {e}", stamp.display())),
-+    }
-     settle_source(&user)?;
-     let source = match source {
-         Some(s) => s,
-@@ -1265,7 +1441,7 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1265,7 +1474,7 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
      emit(json!({"event": "start", "title": release.title_name, "user_dir": user,
                  "source": source, "log": log}));
  
 -    prepare_game(&source, &user)?;
-+    prepare_game(&source, &user, fresh, &|dir| check_xbe(release, dir).map(|_| ()))?;
++    prepare_checked(&source, &user, fresh, &|dir| check_xbe(release, dir).map(|_| ()))?;
      let image = check_disc(release, &user)?;
      lift(release, &image, &user, &log)?;
      let built = build(release, &user, &log)?;
-@@ -1294,10 +1470,15 @@ fn game_intact(user: &Path) -> bool {
+@@ -1294,10 +1503,15 @@ fn game_intact(user: &Path) -> bool {
  /// that could be seen, the stamp goes too, so the launcher offers a build.
  fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure> {
      let user = user_dir(&release.title_id)?;
@@ -964,7 +1010,7 @@ index d2bd7cd..dc31b85 100644
      let Some(source) = source else {
          return fail("relink needs --source <iso or folder>");
      };
-@@ -1321,12 +1502,21 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1321,12 +1535,21 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
              return Err(different(&sha1));
          }
      }
@@ -988,7 +1034,7 @@ index d2bd7cd..dc31b85 100644
      emit(json!({"event": "done", "exe": stamp.exe, "game_dir": user.join("game")}));
      Ok(())
  }
-@@ -1334,7 +1524,10 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1334,7 +1557,10 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
  fn cmd_status(release: &Release) -> Result<(), Failure> {
      let user = user_dir(&release.title_id)?;
      let source: Option<SourceRecord> = read_json(&user.join("source.json"));
@@ -1000,7 +1046,7 @@ index d2bd7cd..dc31b85 100644
      let state = match &stamp {
          Some(s) if s.release_version == release.version
              && Path::new(&s.exe).is_file() && !game_intact(&user) => "moved",
-@@ -1354,7 +1547,7 @@ fn cmd_status(release: &Release) -> Result<(), Failure> {
+@@ -1354,7 +1580,7 @@ fn cmd_status(release: &Release) -> Result<(), Failure> {
  }
  
  fn usage() -> ExitCode {
@@ -1009,7 +1055,7 @@ index d2bd7cd..dc31b85 100644
                 xboxrecomp-build relink --source <iso or folder> [--release <dir>]\n       \
                 xboxrecomp-build status [--release <dir>]\n       \
                 xboxrecomp-build update-check [--release <dir>]\n       \
-@@ -1365,12 +1558,13 @@ fn usage() -> ExitCode {
+@@ -1365,12 +1591,13 @@ fn usage() -> ExitCode {
  fn main() -> ExitCode {
      let args: Vec<String> = std::env::args().skip(1).collect();
      let Some(command) = args.first().cloned() else { return usage() };
@@ -1024,7 +1070,7 @@ index d2bd7cd..dc31b85 100644
              _ => return usage(),
          }
      }
-@@ -1382,7 +1576,7 @@ fn main() -> ExitCode {
+@@ -1382,7 +1609,7 @@ fn main() -> ExitCode {
      });
      let result = Release::load(&release_dir).map_err(|m| Failure { message: m, code: 1 })
          .and_then(|release| match command.as_str() {
@@ -1033,7 +1079,7 @@ index d2bd7cd..dc31b85 100644
              "relink" => cmd_relink(&release, source),
              "status" => cmd_status(&release),
              "update-check" => update::cmd_update_check(&release),
-@@ -1419,6 +1613,37 @@ mod tests {
+@@ -1419,6 +1646,37 @@ mod tests {
          d
      }
  
@@ -1071,12 +1117,35 @@ index d2bd7cd..dc31b85 100644
      #[test]
      fn a_mirror_links_the_game_and_leaves_its_saves_out() {
          let d = scratch("mirror");
-@@ -1437,13 +1662,88 @@ mod tests {
+@@ -1437,13 +1695,121 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
 +    fn any(_: &Path) -> Result<(), Failure> {
 +        Ok(())
++    }
++
++    #[test]
++    fn a_refused_copy_leaves_the_built_game_ready() {
++        let d = scratch("ready");
++        let (src, user) = (d.join("src"), d.join("user"));
++        fs::create_dir_all(&src).unwrap();
++        fs::write(src.join("default.xbe"), b"xbe").unwrap();
++        prepare_game(&src, &user, false, &any).unwrap();
++        fs::write(user.join("build.json"), b"{}").unwrap();
++        let other = d.join("other");
++        fs::create_dir_all(&other).unwrap();
++        fs::write(other.join("default.xbe"), b"another game").unwrap();
++        let only_xbe = |dir: &Path| -> Result<(), Failure> {
++            if fs::read(dir.join("default.xbe")).unwrap() == b"xbe" { Ok(()) }
++            else { Err(Failure { message: "not this game".into(), code: 2 }) }
++        };
++        assert_eq!(prepare_checked(&other, &user, true, &only_xbe).unwrap_err().code, 2);
++        assert!(user.join("build.json").is_file() && !user.join("build.prev.json").exists());
++        // A copy that passes: the stamp goes aside before the game changes.
++        prepare_checked(&src, &user, true, &only_xbe).unwrap();
++        assert!(!user.join("build.json").exists() && user.join("build.prev.json").is_file());
++        let _ = fs::remove_dir_all(&d);
 +    }
 +
 +    #[test]
@@ -1132,17 +1201,27 @@ index d2bd7cd..dc31b85 100644
 +
 +    #[test]
 +    fn an_image_whose_folders_loop_is_refused() {
-+        let d = scratch("loop");
-+        let iso = d.join("loop.iso");
++        let d = scratch("cyclic");
++        let iso = d.join("c.iso");
 +        // A plain file, then an entry whose right child is itself.
 +        tiny_image(&iso, &[(0, dirent(0, 4, 0, 0, 0x80, 1), b"a"),
 +                           (16, dirent(0, 4, 0, 0, 0x80, 1), b"b")]);
 +        let e = extract_iso(&iso, &d.join("out")).unwrap_err();
-+        assert!(e.message.contains("loop"), "{}", e.message);
++        assert!(e.message.ends_with("(its folders loop)"), "{}", e.message);
 +        // A folder whose table is the root's own.
 +        tiny_image(&iso, &[(0, dirent(0, 0, 33, 2048, 0x10, 1), b"a")]);
 +        let e = extract_iso(&iso, &d.join("out2")).unwrap_err();
-+        assert!(e.message.contains("loop"), "{}", e.message);
++        assert!(e.message.ends_with("(its folders loop)"), "{}", e.message);
++        // An entry whose name runs past the end of its table.
++        tiny_image(&iso, &[(2032, dirent(0, 0, 0, 0, 0x80, 8), b"")]);
++        let raw = fs::read(&iso).unwrap();
++        let mut img = raw.clone();
++        let root = 33 * 2048;
++        img[root..root + 0xe].copy_from_slice(&dirent(0, 2032 / 4, 0, 0, 0x80, 1));
++        img[root + 0xe] = b'a';
++        fs::write(&iso, img).unwrap();
++        let e = extract_iso(&iso, &d.join("out4")).unwrap_err();
++        assert!(e.message.ends_with("(an entry runs past its folder)"), "{}", e.message);
 +        // And a sound one still extracts.
 +        tiny_image(&iso, &[(0, dirent(0, 0, 0, 0, 0x80, 11), b"default.xbe")]);
 +        extract_iso(&iso, &d.join("out3")).unwrap();
@@ -1161,7 +1240,7 @@ index d2bd7cd..dc31b85 100644
          fs::create_dir_all(user.join("game").join("UDATA")).unwrap();
          fs::write(user.join("game").join("UDATA").join("save"), b"s").unwrap();
          assert!(game_intact(&user));
-@@ -1451,13 +1751,34 @@ mod tests {
+@@ -1451,13 +1817,34 @@ mod tests {
          let moved = d.join("moved");
          fs::rename(&src, &moved).unwrap();
          assert!(!game_intact(&user), "a dangling link is a broken game");
@@ -1197,7 +1276,7 @@ index d2bd7cd..dc31b85 100644
      #[test]
      fn an_image_gone_since_it_was_extracted_still_builds() {
          let d = scratch("gone");
-@@ -1467,7 +1788,7 @@ mod tests {
+@@ -1467,7 +1854,7 @@ mod tests {
          let record = SourceRecord { path: iso.display().to_string(), size: 7, mtime: 1 };
          write_json(&user.join("source.json"), &record).unwrap();
          assert!(extracted_from(&iso, &user));
@@ -1206,7 +1285,7 @@ index d2bd7cd..dc31b85 100644
          assert_eq!(fs::read(user.join("game").join("default.xbe")).unwrap(), b"xbe");
          let kept: SourceRecord = read_json(&user.join("source.json")).unwrap();
          assert_eq!((kept.path, kept.size), (iso.display().to_string(), 7));
-@@ -1479,7 +1800,7 @@ mod tests {
+@@ -1479,7 +1866,7 @@ mod tests {
          write_json(&user.join("source.json"), &record).unwrap();
          fs::remove_file(user.join("game").join("default.xbe")).unwrap();
          assert!(!extracted_from(&iso, &user));
@@ -1215,7 +1294,7 @@ index d2bd7cd..dc31b85 100644
          // A run stopped mid-replacement: a next record (image B) is left.
          fs::write(user.join("game").join("default.xbe"), b"xbe").unwrap();
          let other = d.join("b.iso");
-@@ -1502,7 +1823,7 @@ mod tests {
+@@ -1502,7 +1889,7 @@ mod tests {
          write_json(&user.join("source.next.json"),
                     &SourceRecord { path: other.display().to_string(), size: 9, mtime: 2 }).unwrap();
          fs::create_dir_all(user.join("game.partial")).unwrap();
@@ -1224,7 +1303,7 @@ index d2bd7cd..dc31b85 100644
          assert!(!user.join("source.next.json").exists());
          fs::remove_dir_all(user.join("game.partial")).unwrap();
          assert!(extracted_from(&iso, &user) && !extracted_from(&other, &user));
-@@ -1545,14 +1866,14 @@ mod tests {
+@@ -1545,14 +1932,14 @@ mod tests {
          let stranded = user.join("game.partial").join("UDATA");
          fs::create_dir_all(&stranded).unwrap();
          fs::write(stranded.join("save"), b"s").unwrap();
@@ -1241,7 +1320,7 @@ index d2bd7cd..dc31b85 100644
          assert_eq!(fs::read(user.join("game").join("UDATA").join("save")).unwrap(), b"s");
          assert_eq!(fs::read(user.join("game").join("UDATA.rescued").join("save")).unwrap(), b"old");
          let _ = fs::remove_dir_all(&d);
-@@ -1606,12 +1927,12 @@ mod tests {
+@@ -1606,12 +1993,12 @@ mod tests {
          let src = d.join("src");
          fs::create_dir_all(src.join("Data")).unwrap();
          fs::write(src.join("default.xbe"), b"xbe").unwrap();
@@ -1256,7 +1335,7 @@ index d2bd7cd..dc31b85 100644
          assert_eq!(fs::read(d.join("game/UDATA/4553000A/save.dat")).unwrap(), b"progress");
          assert!(!src.join("UDATA").exists(), "never written into the player's copy");
          // A new folder that brings its own UDATA keeps it beside the saves.
-@@ -1628,7 +1949,7 @@ mod tests {
+@@ -1628,7 +2015,7 @@ mod tests {
  
      #[test]
      fn one_build_at_a_time_and_a_dead_one_is_taken_over() {
