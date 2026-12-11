@@ -6,10 +6,10 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your Sid Meier's Pirates! Xbox disc (USA, Europe): its disc image (.iso), or its folder with default.xbe.",
+      "label": "Your Sid Meier's Pirates! Xbox disc (USA, Europe): its disc image (.iso or .xiso), or its folder with default.xbe.",
       "help": "The game is built from it on this PC, once, in a few minutes. A folder is linked, not copied, so keep it where it is; an image is unpacked and can go after.",
       "formats": [
-        { "type": "file", "extensions": ["iso"] },
+        { "type": "file", "extensions": ["iso", "xiso"] },
         { "type": "folder" }
       ],
       "check": { "file": "default.xbe", "xdvdfs": "default.xbe" }
@@ -23,13 +23,14 @@
     "program": ["PirateRecomp.exe"],
     "args": ["--prepare", "--game={input:game}"],
     "label": "Builds the game from your disc",
-    "done": ["{data}/5454008F/pirates_recomp.exe", "{data}/5454008F/build.json"],
+    "done": ["{data}/5454008F/pirates_recomp.exe", "{data}/5454008F/build.json", "{data}/5454008F/game/default.xbe"],
     "keeps_copy": true
   },
   "saves": [
     "{data}/5454008F/game/UDATA",
     "{data}/5454008F/game/TDATA",
-    "{data}/5454008F/pirates.ini"
+    "{data}/5454008F/pirates.ini",
+    "{data}/user/input_bindings.json"
   ],
   "config": [
     { "id": "main", "format": "ini", "file": [{ "path": "{data}/5454008F/pirates.ini" }] }
@@ -41,6 +42,7 @@
   "actions": [
     { "id": "logs", "label": "Open Logs Folder", "help": "The game's log and the build's, to attach to a bug report.", "open": "logs" }
   ],
+  "exit_codes": { "3": "The game needs to be built again (a new release, or its files have moved). Set it up again." },
   "system": {
     "windows": { "version": "10", "graphics": { "d3d11": "11_0" } }
   },

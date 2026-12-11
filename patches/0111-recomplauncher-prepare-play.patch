@@ -1,8 +1,8 @@
 diff --git a/docs/technical/self-build-release.md b/docs/technical/self-build-release.md
-index b07df6a..3a6a207 100644
+index b07df6a..41c23e9 100644
 --- a/docs/technical/self-build-release.md
 +++ b/docs/technical/self-build-release.md
-@@ -127,6 +127,31 @@ A file the title's CMakeLists requires before it configures and the lift
+@@ -127,6 +127,39 @@ A file the title's CMakeLists requires before it configures and the lift
  writes goes in the recipe's `placeholders`, so the launcher, which is built
  without a lift, can configure: `"placeholders": ["src/recomp/ts2_region.h"]`.
  
@@ -25,17 +25,25 @@ index b07df6a..3a6a207 100644
 +  an older release): the ordinary window.
 +
 +Under it (`RECOMPLAUNCHER=1`) the launcher never checks for or installs an
-+update, and the builder refuses `update-check` and `update-fetch`. With
-+`RECOMPLAUNCHER_DATA` set, the build folder (`XBOXRECOMP_BUILD_DIR`), the
-+settings and bindings (`RECOMP_USER_DIR`) and the saves (`RECOMP_SAVE_DIR`)
-+go under it, `<data>`, `<data>/user` and `<data>/saves`, unless one of
-+those is set already.
++update, nor finishes one a swap left, and the builder refuses
++`update-check` and `update-fetch`. With `RECOMPLAUNCHER_DATA` set, the build
++folder (`XBOXRECOMP_BUILD_DIR`), the settings (`RECOMP_USER_DIR`), the
++bindings (`RECOMP_INPUT_CONFIG`) and the saves (`RECOMP_SAVE_DIR`) go under
++it, `<data>`, `<data>/user`, `<data>/user/input_bindings.json` and
++`<data>/saves`, over any of those inherited from elsewhere: the manifest
++names those places.
++
++The builder drops a build's stamp (`build.json`) under its lock before
++rebuilding with the same release, and a relink drops it while it lays the
++game folder out again, so a build cut short never reads as ready. It also
++refuses any file name in a disc image that would leave the game folder on
++any system (`\`, a drive's colon, `..`, a device name).
 +
  ## Releasing from a title's repository
  
  A title's repository carries the recipe and a workflow run on version tags
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 0838d79..706dd49 100644
+index 0838d79..8416869 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -22,6 +22,7 @@
@@ -54,7 +62,7 @@ index 0838d79..706dd49 100644
  #endif
  #if defined(__APPLE__)
  #include <ftw.h>
-@@ -1015,12 +1017,87 @@ static int      g_upd_step;
+@@ -1015,12 +1017,82 @@ static int      g_upd_step;
  static uint64_t g_upd_step_started[UPD_STEPS], g_upd_step_ms[UPD_STEPS];
  static int      g_upd_cancelled, g_upd_staged;
  
@@ -75,6 +83,7 @@ index 0838d79..706dd49 100644
 + * usual folders, through the variables the builder and the game already
 + * read; one set from outside still wins. Before anything reads them. */
 +static int g_rl_data;                   /* the build folder is RecompLauncher's */
++static char g_rl_problem[LAUNCHER_PATH + 96]; /* its folder could not be made */
 +static int g_cli_inited;                /* launcher_cli has run release_init */
 +
 +static void rl_put(const char *name, const char *value)
@@ -86,51 +95,45 @@ index 0838d79..706dd49 100644
 +#endif
 +}
 +
-+static void rl_mkdir(const char *path)
-+{
-+#ifdef _WIN32
-+    CreateDirectoryA(path, NULL);
-+#else
-+    mkdir(path, 0755);
-+#endif
-+}
-+
 +static void recomplauncher_data(void)
 +{
++    static const char *const k_sub[2] = { "user", "saves" };
 +    const char *data = getenv("RECOMPLAUNCHER_DATA");
-+    const char *have;
-+    char dir[LAUNCHER_PATH], sub[LAUNCHER_PATH + 16];
++    char dir[LAUNCHER_PATH], sub[2][LAUNCHER_PATH + 16], bind[LAUNCHER_PATH + 48];
 +    size_t len;
++    int i;
 +#ifdef _WIN32
 +    const char sep = '\\';
 +#else
 +    const char sep = '/';
 +#endif
 +
-+    if (!data || !*data || strlen(data) >= sizeof dir)
++    if (!data || !*data)
 +        return;
++    if (strlen(data) >= sizeof dir - 32) {
++        snprintf(g_rl_problem, sizeof g_rl_problem,
++                 "RecompLauncher's folder for this game has too long a path.");
++        return;
++    }
 +    snprintf(dir, sizeof dir, "%s", data);
 +    len = strlen(dir);
 +    while (len > 1 && (dir[len - 1] == '/' || dir[len - 1] == '\\'))
 +        dir[--len] = '\0';
-+    rl_mkdir(dir);
-+    have = getenv("XBOXRECOMP_BUILD_DIR");
-+    if (!have || !*have) {
-+        rl_put("XBOXRECOMP_BUILD_DIR", dir);
-+        g_rl_data = 1;
++    /* RecompLauncher's folder wins over any inherited from elsewhere: the
++     * game's files must be where its recomplauncher.json says. */
++    rl_put("XBOXRECOMP_BUILD_DIR", dir);
++    g_rl_data = 1;
++    for (i = 0; i < 2; i++) {
++        snprintf(sub[i], sizeof sub[i], "%s%c%s", dir, sep, k_sub[i]);
++        if (!recomp_make_dirs(sub[i]) && !g_rl_problem[0])
++            snprintf(g_rl_problem, sizeof g_rl_problem,
++                     "The folder %s could not be made.", sub[i]);
 +    }
-+    have = getenv("RECOMP_USER_DIR");
-+    if (!have || !*have) {
-+        snprintf(sub, sizeof sub, "%s%cuser", dir, sep);
-+        rl_mkdir(sub);
-+        rl_put("RECOMP_USER_DIR", sub);
-+    }
-+    have = getenv("RECOMP_SAVE_DIR");
-+    if (!have || !*have) {
-+        snprintf(sub, sizeof sub, "%s%csaves", dir, sep);
-+        rl_mkdir(sub);
-+        rl_put("RECOMP_SAVE_DIR", sub);
-+    }
++    rl_put("RECOMP_USER_DIR", sub[0]);
++    rl_put("RECOMP_SAVE_DIR", sub[1]);
++    /* The launcher and the game both read the bindings from here. */
++    snprintf(bind, sizeof bind, "%s%cinput_bindings.json", sub[0], sep);
++    rl_put("RECOMP_INPUT_CONFIG", bind);
 +}
 +
  static int upd_available(void)
@@ -143,7 +146,20 @@ index 0838d79..706dd49 100644
  #endif
  }
  
-@@ -5517,7 +5594,9 @@ static void draw_about_folder(void)
+@@ -2070,6 +2142,12 @@ static void upd_recover(void)
+ #else
+     unsetenv("XBOXRECOMP_UPDATE_LOCK_HELD");
+ #endif
++    /* RecompLauncher installs the releases: none of ours is ever under way
++     * there, and nothing of a swap may be finished or undone under it. */
++    if (recomplauncher()) {
++        g_upd_blocked = 1;
++        return;
++    }
+     if (!upd_lock()) {
+         /* Another launcher of this release is open: it does the updating. */
+         g_upd_blocked = 1;
+@@ -5517,7 +5595,9 @@ static void draw_about_folder(void)
          len--;
      if (len)
          dir[len - 1] = '\0';
@@ -154,7 +170,7 @@ index 0838d79..706dd49 100644
          snprintf(shown, sizeof shown, "%s (set by XBOXRECOMP_BUILD_DIR)", dir);
      else
          snprintf(shown, sizeof shown, "%s%s", dir, g_bf_custom[0] ? "" : " (default)");
-@@ -5881,6 +5960,14 @@ static void draw(void)
+@@ -5881,6 +5961,14 @@ static void draw(void)
              draw_about_folder();
          if (upd_available())
              draw_about_updates();
@@ -169,7 +185,7 @@ index 0838d79..706dd49 100644
      }
  
      if (g_tab == TAB_INPUT || g_tab == TAB_ABOUT)
-@@ -5959,7 +6046,10 @@ void launcher_init(void)
+@@ -5959,7 +6047,10 @@ void launcher_init(void)
  {
      const char *build;
  
@@ -181,7 +197,7 @@ index 0838d79..706dd49 100644
      read_title();
      settings_load();
      bindings_load();
-@@ -6291,3 +6381,296 @@ void launcher_resize(int w, int h)
+@@ -6291,3 +6382,329 @@ void launcher_resize(int w, int h)
      if (g_cw > 0 && g_ch > 0)
          theme_begin(g_cw, g_ch);
  }
@@ -276,6 +292,35 @@ index 0838d79..706dd49 100644
 +    }
 +}
 +
++/* Whether `game` is the copy the build came from: the same path and, for
++ * an image, the size and time source.json keeps (a new image saved over the
++ * old one is another copy). A folder is linked, so its path is the copy. */
++static int cli_same_source(const char *game)
++{
++    char path[LAUNCHER_PATH + 32], text[4096];
++#ifdef _WIN32
++    struct _stat64 st;                  /* a whole disc is over 4 GB */
++#else
++    struct stat st;
++#endif
++
++    if (!g_source_remembered[0] || !cli_same_path(game, g_source_remembered))
++        return 0;
++#ifdef _WIN32
++    if (_stat64(game, &st) != 0)
++#else
++    if (stat(game, &st) != 0)
++#endif
++        return 0;
++    if ((st.st_mode & S_IFMT) == S_IFDIR)
++        return 1;
++    snprintf(path, sizeof path, "%s/source.json", g_user_dir);
++    if (!read_small_file(path, text, sizeof text))
++        return 0;
++    return json_num(text, "size") == (double)st.st_size &&
++           json_num(text, "mtime") == (double)st.st_mtime;
++}
++
 +/* Runs the builder with `command` ("build" or "relink"), `source` or NULL,
 + * passing its progress on. Returns its exit code; *message is its error. */
 +static int cli_builder(const char *command, const char *source, char *message, size_t n)
@@ -331,7 +376,7 @@ index 0838d79..706dd49 100644
 +
 +static int cli_prepare(const char *game)
 +{
-+    char message[2048], built[LAUNCHER_PATH + 32];
++    char message[2048];
 +    int code;
 +
 +    if (!g_release) {
@@ -339,13 +384,12 @@ index 0838d79..706dd49 100644
 +                "the launcher");
 +        return 1;
 +    }
-+    if (g_rel_error[0]) {
-+        cli_out("%s", g_rel_error);
++    if (g_rl_problem[0] || g_rel_error[0]) {
++        cli_out("%s", g_rl_problem[0] ? g_rl_problem : g_rel_error);
 +        return 1;
 +    }
 +    /* Built by this release from this copy: nothing to do. */
-+    if (g_rel == REL_READY && (!game || (g_source_remembered[0] &&
-+                                         cli_same_path(game, g_source_remembered)))) {
++    if (g_rel == REL_READY && (!game || cli_same_source(game))) {
 +        cli_out("progress 1 Already built");
 +        return 0;
 +    }
@@ -364,12 +408,9 @@ index 0838d79..706dd49 100644
 +            goto finished;
 +        if (code != 3)
 +            goto failed;
-+    } else if (g_rel == REL_READY) {
-+        /* Built by this release, from another copy: a build that is cut
-+         * short must not leave the old stamp over new files. */
-+        snprintf(built, sizeof built, "%s/build.json", g_user_dir);
-+        remove(built);
 +    }
++    /* A rebuild by this release (another copy) drops its stamp first, in
++     * the builder, under its lock: cut short, it never reads as built. */
 +    code = cli_builder("build", game, message, sizeof message);
 +    if (code != 0 || message[0])
 +        goto failed;
@@ -473,8 +514,16 @@ index 0838d79..706dd49 100644
 +    g_cli_inited = 1;
 +    if (prepare)
 +        return cli_prepare(game);
-+    if (!g_release || g_rel != REL_READY)
-+        return -1;                      /* the window: build, or relink */
++    if (!g_release || g_rel != REL_READY || g_rl_problem[0]) {
++        /* Under RecompLauncher, say so and let it set the game up again
++         * (exit 3, its recomplauncher.json's exit_codes); else the window,
++         * to build or relink. */
++        if (!recomplauncher())
++            return -1;
++        cli_out("%s", g_rl_problem[0] ? g_rl_problem
++                : "The game needs to be built again: set it up again.");
++        return 3;
++    }
 +    i = cli_play();
 +    return i < 0 ? 1 : i;
 +}
@@ -514,10 +563,21 @@ index cf3eb5d..6118c55 100644
      launcher_init();
  
 diff --git a/src/launcher/launcher_win32.c b/src/launcher/launcher_win32.c
-index ac29602..b67c2f9 100644
+index ac29602..d81faf0 100644
 --- a/src/launcher/launcher_win32.c
 +++ b/src/launcher/launcher_win32.c
-@@ -748,6 +748,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
+@@ -409,6 +409,10 @@ int lhost_job_status(void)
+ 
+     if (g_job_proc && WaitForSingleObject(g_job_proc, 0) == WAIT_OBJECT_0) {
+         g_job_exit = GetExitCodeProcess(g_job_proc, &code) ? (int)code : 1;
++        /* A crash's status (0xC0000005...) is negative as an int, which
++         * reads as "still running": a failure all the same. */
++        if (g_job_exit < 0)
++            g_job_exit = 255;
+         CloseHandle(g_job_proc);
+         g_job_proc = NULL;
+         if (g_job) {
+@@ -748,6 +752,14 @@ int WINAPI WinMain(HINSTANCE inst, HINSTANCE prev, LPSTR cmd, int show)
  
      (void)prev; (void)cmd;
  
@@ -532,6 +592,98 @@ index ac29602..b67c2f9 100644
      /* Before any window exists: otherwise Windows draws us smaller and
       * scales the result up, which on a look made of soft edges and
       * glows shows as a blur over all of it. */
+diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
+index d2bd7cd..512f7e7 100644
+--- a/tools/builder/src/main.rs
++++ b/tools/builder/src/main.rs
+@@ -317,6 +317,26 @@ fn xiso_error<E: std::fmt::Debug>(iso: &Path, e: E) -> Failure {
+     Failure { message: format!("{} is not an Xbox disc image ({e:?})", iso.display()), code: 1 }
+ }
+ 
++/// Whether one part of a path read from a disc image names a plain entry
++/// inside the folder it is written to, on every system: not empty, `.` or
++/// `..`, without a separator or a drive's colon (Windows reads `\` and `C:`
++/// as well as `/`), and not a name Windows keeps for a device or changes
++/// (a trailing dot or space).
++fn safe_component(c: &str) -> bool {
++    const RESERVED: [&str; 22] = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4",
++        "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
++        "LPT7", "LPT8", "LPT9"];
++    if c.is_empty() || c == "." || c == ".." || c.ends_with('.') || c.ends_with(' ') {
++        return false;
++    }
++    if c.chars().any(|ch| matches!(ch, '/' | '\\' | ':' | '<' | '>' | '"' | '|' | '?' | '*')
++                       || (ch as u32) < 0x20) {
++        return false;
++    }
++    let stem = c.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
++    !RESERVED.contains(&stem.as_str())
++}
++
+ /// Every file of the image into `out`.
+ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
+     let file = File::open(iso).or_else(|e| fail(format!("cannot open {}: {e}", iso.display())))?;
+@@ -335,7 +355,7 @@ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
+         let name = dirent.name_str::<io::Error>().map_err(|e| xiso_error(iso, e))?;
+         let rel = format!("{}/{}", parent.trim_start_matches('/'), name);
+         let rel = rel.trim_start_matches('/');
+-        if rel.split('/').any(|c| c == ".." || c.is_empty()) {
++        if rel.split('/').any(|c| !safe_component(c)) {
+             return fail(format!("{} has an unsafe file name: {rel}", iso.display()));
+         }
+         let dest = out.join(rel);
+@@ -1246,6 +1266,15 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+     fs::create_dir_all(&user).or_else(|e| fail(format!("cannot create {}: {e}", user.display())))?;
+     let _lock = BuildLock::take(&user)?;
+     settle_source(&user)?;
++    // A rebuild by this same release (from another copy, say) must not keep
++    // its stamp over files it is replacing: cut short, it would read as
++    // ready. An older release's stamp is stale already, and is kept so the
++    // launcher can name the release that built it.
++    let stamp = user.join("build.json");
++    if read_json::<Stamp>(&stamp).is_some_and(|s| s.release_version == release.version) {
++        fs::remove_file(&stamp)
++            .or_else(|e| fail(format!("cannot remove {}: {e}", stamp.display())))?;
++    }
+     let source = match source {
+         Some(s) => s,
+         None => match game_record(&user) {
+@@ -1321,12 +1350,17 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+             return Err(different(&sha1));
+         }
+     }
++    // Off while the game folder is laid out again, and back only once its
++    // copy is the one the build came from: a relink cut short leaves no
++    // stamp over another copy's files.
++    fs::remove_file(user.join("build.json"))
++        .or_else(|e| fail(format!("cannot remove {}: {e}", user.join("build.json").display())))?;
+     prepare_game(&source, &user)?;
+     let sha1 = sha1_file(&user.join("game").join(release.boot_xbe()))?;
+     if sha1 != stamp.xbe_sha1 {
+-        let _ = fs::remove_file(user.join("build.json"));
+         return Err(different(&sha1));
+     }
++    write_json(&user.join("build.json"), &stamp)?;
+     emit(json!({"event": "done", "exe": stamp.exe, "game_dir": user.join("game")}));
+     Ok(())
+ }
+@@ -1419,6 +1453,16 @@ mod tests {
+         d
+     }
+ 
++    #[test]
++    fn disc_names_that_leave_the_folder_are_refused() {
++        for ok in ["default.xbe", "media", "Data.bin", "a b"] {
++            assert!(safe_component(ok), "{ok}");
++        }
++        for bad in ["", ".", "..", "..\\x", "a\\b", "C:", "c:x", "CON", "nul.txt", "x.", "x ", "a*"] {
++            assert!(!safe_component(bad), "{bad}");
++        }
++    }
++
+     #[test]
+     fn a_mirror_links_the_game_and_leaves_its_saves_out() {
+         let d = scratch("mirror");
 diff --git a/tools/builder/src/update.rs b/tools/builder/src/update.rs
 index 5340e5e..eac0785 100644
 --- a/tools/builder/src/update.rs
