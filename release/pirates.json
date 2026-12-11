@@ -18,5 +18,8 @@
   ],
   "include": [
     "tools/check_guest_hooks.py"
+  ],
+  "release_files": [
+    "recomplauncher.json"
   ]
 }
