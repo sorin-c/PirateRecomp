@@ -1,8 +1,8 @@
 diff --git a/docs/technical/self-build-release.md b/docs/technical/self-build-release.md
-index b07df6a..41c23e9 100644
+index b07df6a..c346830 100644
 --- a/docs/technical/self-build-release.md
 +++ b/docs/technical/self-build-release.md
-@@ -127,6 +127,39 @@ A file the title's CMakeLists requires before it configures and the lift
+@@ -127,6 +127,47 @@ A file the title's CMakeLists requires before it configures and the lift
  writes goes in the recipe's `placeholders`, so the launcher, which is built
  without a lift, can configure: `"placeholders": ["src/recomp/ts2_region.h"]`.
  
@@ -17,12 +17,15 @@ index b07df6a..41c23e9 100644
 +
 +- `--prepare [--game=<disc image or folder>]` builds the game as the build
 +  screen does, printing `progress <0..1> <text>` lines and the reason last;
-+  `progress 1 Already built` when this release has built it from that copy
-+  already; `wrong-input game <why>` for a disc the release does not take.
-+  Without `--game` it builds from the disc the last build remembers, or the
-+  game it extracted from it, so a manifest can say `"keeps_copy": true`.
++  `progress 1 Already built` when this release has built it and no copy is
++  given (a copy that is given is always built from); `wrong-input game
++  <why>` for a disc the release does not take. Without `--game` it builds
++  from the disc the last build remembers, or the game it extracted from it,
++  so a manifest can say `"keeps_copy": true`.
 +- `--play` starts the built game and waits for it. Not built (or built by
-+  an older release): the ordinary window.
++  an older release): under RecompLauncher, a line saying so and exit code
++  3, which its manifest's `exit_codes` explains; otherwise the ordinary
++  window.
 +
 +Under it (`RECOMPLAUNCHER=1`) the launcher never checks for or installs an
 +update, nor finishes one a swap left, and the builder refuses
@@ -31,11 +34,16 @@ index b07df6a..41c23e9 100644
 +bindings (`RECOMP_INPUT_CONFIG`) and the saves (`RECOMP_SAVE_DIR`) go under
 +it, `<data>`, `<data>/user`, `<data>/user/input_bindings.json` and
 +`<data>/saves`, over any of those inherited from elsewhere: the manifest
-+names those places.
++names those places. `RECOMP_GAME_DIR` and `RECOMP_HDD_DIR` are cleared, so
++the game reads the copy it was built from and keeps its saves beside it.
 +
-+The builder drops a build's stamp (`build.json`) under its lock before
-+rebuilding with the same release, and a relink drops it while it lays the
-+game folder out again, so a build cut short never reads as ready. It also
++The builder sets a build's stamp (`build.json`) aside as `build.prev.json`
++under its lock before a build touches anything, and a relink drops it while
++it lays the game folder out again, so a build cut short never reads as
++ready, to this release or an older one; the launcher still names the release
++in `build.prev.json` as the one that built it. The lock file appears with
++its holder's process id already in it (linked into place), and a dead
++holder's is moved aside and read again before it is removed. It also
 +refuses any file name in a disc image that would leave the game folder on
 +any system (`\`, a drive's colon, `..`, a device name).
 +
@@ -43,7 +51,7 @@ index b07df6a..41c23e9 100644
  
  A title's repository carries the recipe and a workflow run on version tags
 diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
-index 0838d79..8416869 100644
+index 0838d79..0fa2377 100644
 --- a/src/launcher/launcher.c
 +++ b/src/launcher/launcher.c
 @@ -22,6 +22,7 @@
@@ -62,7 +70,23 @@ index 0838d79..8416869 100644
  #endif
  #if defined(__APPLE__)
  #include <ftw.h>
-@@ -1015,12 +1017,82 @@ static int      g_upd_step;
+@@ -827,6 +829,15 @@ static void release_status(void)
+     if (!read_small_file(path, text, sizeof text) ||
+         !json_str(text, "release_version", built, sizeof built)) {
+         g_rel = REL_SETUP;
++        /* A build that did not finish set the last one's stamp aside
++         * (tools/builder): that release built the game, but not as it is. */
++        snprintf(path, sizeof path, "%s/build.prev.json", g_user_dir);
++        if (read_small_file(path, text, sizeof text) &&
++            json_str(text, "release_version", built, sizeof built) &&
++            strcmp(built, g_release_version) != 0) {
++            g_rel_stale = 1;
++            snprintf(g_rel_built, sizeof g_rel_built, "%s", built);
++        }
+         return;
+     }
+     snprintf(exe, sizeof exe, "%s/%s", g_user_dir, g_release_exe);
+@@ -1015,12 +1026,90 @@ static int      g_upd_step;
  static uint64_t g_upd_step_started[UPD_STEPS], g_upd_step_ms[UPD_STEPS];
  static int      g_upd_cancelled, g_upd_staged;
  
@@ -81,7 +105,8 @@ index 0838d79..8416869 100644
 + * up and uninstalls it with the game. When it is set, the build, the
 + * settings, the bindings and the saves go there instead of the player's
 + * usual folders, through the variables the builder and the game already
-+ * read; one set from outside still wins. Before anything reads them. */
++ * read, over any inherited from elsewhere: its recomplauncher.json names
++ * those places. Before anything reads them. */
 +static int g_rl_data;                   /* the build folder is RecompLauncher's */
 +static char g_rl_problem[LAUNCHER_PATH + 96]; /* its folder could not be made */
 +static int g_cli_inited;                /* launcher_cli has run release_init */
@@ -89,9 +114,12 @@ index 0838d79..8416869 100644
 +static void rl_put(const char *name, const char *value)
 +{
 +#ifdef _WIN32
-+    _putenv_s(name, value);
++    _putenv_s(name, value);             /* "" removes it */
 +#else
-+    setenv(name, value, 1);
++    if (*value)
++        setenv(name, value, 1);
++    else
++        unsetenv(name);
 +#endif
 +}
 +
@@ -123,6 +151,10 @@ index 0838d79..8416869 100644
 +     * game's files must be where its recomplauncher.json says. */
 +    rl_put("XBOXRECOMP_BUILD_DIR", dir);
 +    g_rl_data = 1;
++    /* And the game reads the copy it was built from, and writes its saves
++     * (E:) beside it, not where a variable from elsewhere would send them. */
++    rl_put("RECOMP_GAME_DIR", "");
++    rl_put("RECOMP_HDD_DIR", "");
 +    for (i = 0; i < 2; i++) {
 +        snprintf(sub[i], sizeof sub[i], "%s%c%s", dir, sep, k_sub[i]);
 +        if (!recomp_make_dirs(sub[i]) && !g_rl_problem[0])
@@ -146,7 +178,7 @@ index 0838d79..8416869 100644
  #endif
  }
  
-@@ -2070,6 +2142,12 @@ static void upd_recover(void)
+@@ -2070,6 +2159,12 @@ static void upd_recover(void)
  #else
      unsetenv("XBOXRECOMP_UPDATE_LOCK_HELD");
  #endif
@@ -159,7 +191,7 @@ index 0838d79..8416869 100644
      if (!upd_lock()) {
          /* Another launcher of this release is open: it does the updating. */
          g_upd_blocked = 1;
-@@ -5517,7 +5595,9 @@ static void draw_about_folder(void)
+@@ -5517,7 +5612,9 @@ static void draw_about_folder(void)
          len--;
      if (len)
          dir[len - 1] = '\0';
@@ -170,7 +202,7 @@ index 0838d79..8416869 100644
          snprintf(shown, sizeof shown, "%s (set by XBOXRECOMP_BUILD_DIR)", dir);
      else
          snprintf(shown, sizeof shown, "%s%s", dir, g_bf_custom[0] ? "" : " (default)");
-@@ -5881,6 +5961,14 @@ static void draw(void)
+@@ -5881,6 +5978,14 @@ static void draw(void)
              draw_about_folder();
          if (upd_available())
              draw_about_updates();
@@ -185,7 +217,7 @@ index 0838d79..8416869 100644
      }
  
      if (g_tab == TAB_INPUT || g_tab == TAB_ABOUT)
-@@ -5959,7 +6047,10 @@ void launcher_init(void)
+@@ -5959,7 +6064,10 @@ void launcher_init(void)
  {
      const char *build;
  
@@ -197,7 +229,7 @@ index 0838d79..8416869 100644
      read_title();
      settings_load();
      bindings_load();
-@@ -6291,3 +6382,329 @@ void launcher_resize(int w, int h)
+@@ -6291,3 +6399,303 @@ void launcher_resize(int w, int h)
      if (g_cw > 0 && g_ch > 0)
          theme_begin(g_cw, g_ch);
  }
@@ -292,35 +324,6 @@ index 0838d79..8416869 100644
 +    }
 +}
 +
-+/* Whether `game` is the copy the build came from: the same path and, for
-+ * an image, the size and time source.json keeps (a new image saved over the
-+ * old one is another copy). A folder is linked, so its path is the copy. */
-+static int cli_same_source(const char *game)
-+{
-+    char path[LAUNCHER_PATH + 32], text[4096];
-+#ifdef _WIN32
-+    struct _stat64 st;                  /* a whole disc is over 4 GB */
-+#else
-+    struct stat st;
-+#endif
-+
-+    if (!g_source_remembered[0] || !cli_same_path(game, g_source_remembered))
-+        return 0;
-+#ifdef _WIN32
-+    if (_stat64(game, &st) != 0)
-+#else
-+    if (stat(game, &st) != 0)
-+#endif
-+        return 0;
-+    if ((st.st_mode & S_IFMT) == S_IFDIR)
-+        return 1;
-+    snprintf(path, sizeof path, "%s/source.json", g_user_dir);
-+    if (!read_small_file(path, text, sizeof text))
-+        return 0;
-+    return json_num(text, "size") == (double)st.st_size &&
-+           json_num(text, "mtime") == (double)st.st_mtime;
-+}
-+
 +/* Runs the builder with `command` ("build" or "relink"), `source` or NULL,
 + * passing its progress on. Returns its exit code; *message is its error. */
 +static int cli_builder(const char *command, const char *source, char *message, size_t n)
@@ -388,8 +391,11 @@ index 0838d79..8416869 100644
 +        cli_out("%s", g_rl_problem[0] ? g_rl_problem : g_rel_error);
 +        return 1;
 +    }
-+    /* Built by this release from this copy: nothing to do. */
-+    if (g_rel == REL_READY && (!game || cli_same_source(game))) {
++    /* Built by this release, and no copy given: nothing to do. A copy that
++     * is given is built from, whatever its name: RecompLauncher passes one
++     * when the player has chosen it, and the same path may hold another
++     * copy now. (The builder does not unpack the same image twice.) */
++    if (g_rel == REL_READY && !game) {
 +        cli_out("progress 1 Already built");
 +        return 0;
 +    }
@@ -593,10 +599,10 @@ index ac29602..d81faf0 100644
       * scales the result up, which on a look made of soft edges and
       * glows shows as a blur over all of it. */
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index d2bd7cd..512f7e7 100644
+index d2bd7cd..73d0575 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -317,6 +317,26 @@ fn xiso_error<E: std::fmt::Debug>(iso: &Path, e: E) -> Failure {
+@@ -317,6 +317,30 @@ fn xiso_error<E: std::fmt::Debug>(iso: &Path, e: E) -> Failure {
      Failure { message: format!("{} is not an Xbox disc image ({e:?})", iso.display()), code: 1 }
  }
  
@@ -606,9 +612,7 @@ index d2bd7cd..512f7e7 100644
 +/// as well as `/`), and not a name Windows keeps for a device or changes
 +/// (a trailing dot or space).
 +fn safe_component(c: &str) -> bool {
-+    const RESERVED: [&str; 22] = ["CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4",
-+        "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6",
-+        "LPT7", "LPT8", "LPT9"];
++    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
 +    if c.is_empty() || c == "." || c == ".." || c.ends_with('.') || c.ends_with(' ') {
 +        return false;
 +    }
@@ -616,15 +620,28 @@ index d2bd7cd..512f7e7 100644
 +                       || (ch as u32) < 0x20) {
 +        return false;
 +    }
-+    let stem = c.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
-+    !RESERVED.contains(&stem.as_str())
++    let stem = c.split('.').next().unwrap_or("").trim_end().to_uppercase();
++    if RESERVED.contains(&stem.as_str()) || stem == "CONIN$" || stem == "CONOUT$" {
++        return false;
++    }
++    // COM0-9 and LPT0-9, and with the superscript digits Windows also keeps.
++    let digit = |d: &str| matches!(d, "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
++                                     | "\u{b9}" | "\u{b2}" | "\u{b3}");
++    !((stem.starts_with("COM") || stem.starts_with("LPT")) && digit(&stem[3..]))
 +}
 +
  /// Every file of the image into `out`.
  fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
      let file = File::open(iso).or_else(|e| fail(format!("cannot open {}: {e}", iso.display())))?;
-@@ -335,7 +355,7 @@ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
+@@ -333,9 +357,14 @@ fn extract_iso(iso: &Path, out: &Path) -> Result<(), Failure> {
+     fs::create_dir_all(out).or_else(|e| fail(format!("cannot create {}: {e}", out.display())))?;
+     for (parent, dirent) in &tree {
          let name = dirent.name_str::<io::Error>().map_err(|e| xiso_error(iso, e))?;
++        // The entry's own name whole, before it is joined to its parent's:
++        // a '/' inside it is not a folder.
++        if !safe_component(&name) {
++            return fail(format!("{} has an unsafe file name: {name}", iso.display()));
++        }
          let rel = format!("{}/{}", parent.trim_start_matches('/'), name);
          let rel = rel.trim_start_matches('/');
 -        if rel.split('/').any(|c| c == ".." || c.is_empty()) {
@@ -632,23 +649,119 @@ index d2bd7cd..512f7e7 100644
              return fail(format!("{} has an unsafe file name: {rel}", iso.display()));
          }
          let dest = out.join(rel);
-@@ -1246,6 +1266,15 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1158,6 +1187,7 @@ fn install(release: &Release, user: &Path, built: &Path, sha1: &str) -> Result<P
+         xbe_sha1: sha1.to_string(),
+         exe: dest.display().to_string(),
+     })?;
++    let _ = fs::remove_file(user.join("build.prev.json"));
+     progress("install", 1, 1, "");
+     Ok(dest)
+ }
+@@ -1172,25 +1202,53 @@ struct BuildLock(PathBuf);
+ impl BuildLock {
+     fn take(user: &Path) -> Result<BuildLock, Failure> {
+         let path = user.join("build.lock");
+-        for _ in 0..2 {
+-            match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+-                Ok(mut f) => {
+-                    let _ = write!(f, "{}", std::process::id());
+-                    return Ok(BuildLock(path));
+-                }
+-                Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+-                    let holder = fs::read_to_string(&path).ok()
+-                        .and_then(|s| s.trim().parse::<u32>().ok());
+-                    if holder.is_some_and(process_alive) {
+-                        return fail("this game is already being built (another window \
+-                                     may be building it); wait for that to finish");
++        let me = std::process::id();
++        let busy = || fail("this game is already being built (another window \
++                            may be building it); wait for that to finish");
++        let holder_of = |p: &Path| fs::read_to_string(p).ok()
++            .and_then(|s| s.trim().parse::<u32>().ok());
++        // The lock appears with its holder already in it: written aside,
++        // then linked into place, which fails if one is there. Never an
++        // empty lock another builder could take for a dead one's.
++        let mine = user.join(format!("build.lock.{me}"));
++        fs::write(&mine, me.to_string())
++            .or_else(|e| fail(format!("cannot create {}: {e}", mine.display())))?;
++        let taken = (|| {
++            for _ in 0..2 {
++                match fs::hard_link(&mine, &path) {
++                    Ok(()) => return Ok(BuildLock(path.clone())),
++                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
++                        if holder_of(&path).is_some_and(process_alive) {
++                            return busy();
++                        }
++                        // Left by a build that died. Moved aside first and
++                        // read again there: only a dead holder's is removed,
++                        // even if another builder took the lock meanwhile.
++                        let aside = user.join(format!("build.lock.stale.{me}"));
++                        if fs::rename(&path, &aside).is_ok() {
++                            if holder_of(&aside).is_some_and(process_alive) {
++                                let _ = fs::hard_link(&aside, &path);
++                                let _ = fs::remove_file(&aside);
++                                return busy();
++                            }
++                            let _ = fs::remove_file(&aside);
++                        }
+                     }
+-                    let _ = fs::remove_file(&path);         // left by a build that died
++                    // No hard links on this drive: a plain new file, as before.
++                    Err(_) => match fs::OpenOptions::new().write(true).create_new(true).open(&path) {
++                        Ok(mut f) => {
++                            let _ = write!(f, "{me}");
++                            return Ok(BuildLock(path.clone()));
++                        }
++                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => continue,
++                        Err(e) => return fail(format!("cannot create {}: {e}", path.display())),
++                    },
+                 }
+-                Err(e) => return fail(format!("cannot create {}: {e}", path.display())),
+             }
+-        }
+-        fail(format!("cannot take {}", path.display()))
++            fail(format!("cannot take {}", path.display()))
++        })();
++        let _ = fs::remove_file(&mine);
++        taken
+     }
+ }
+ 
+@@ -1245,6 +1303,16 @@ fn cmd_build(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+     let user = user_dir(&release.title_id)?;
      fs::create_dir_all(&user).or_else(|e| fail(format!("cannot create {}: {e}", user.display())))?;
      let _lock = BuildLock::take(&user)?;
-     settle_source(&user)?;
-+    // A rebuild by this same release (from another copy, say) must not keep
-+    // its stamp over files it is replacing: cut short, it would read as
-+    // ready. An older release's stamp is stale already, and is kept so the
-+    // launcher can name the release that built it.
++    // No stamp over files a build is replacing, before anything is touched:
++    // a build cut short (by Cancel, or by a launcher that ends it) must
++    // never read as ready, to this release or to an older one put back.
++    // It is kept aside as build.prev.json, so the launcher can still name
++    // the release that last built the game; install() drops that copy.
 +    let stamp = user.join("build.json");
-+    if read_json::<Stamp>(&stamp).is_some_and(|s| s.release_version == release.version) {
-+        fs::remove_file(&stamp)
-+            .or_else(|e| fail(format!("cannot remove {}: {e}", stamp.display())))?;
++    if stamp.exists() {
++        fs::rename(&stamp, user.join("build.prev.json"))
++            .or_else(|e| fail(format!("cannot set aside {}: {e}", stamp.display())))?;
 +    }
+     settle_source(&user)?;
      let source = match source {
          Some(s) => s,
-         None => match game_record(&user) {
-@@ -1321,12 +1350,17 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+@@ -1294,10 +1362,15 @@ fn game_intact(user: &Path) -> bool {
+ /// that could be seen, the stamp goes too, so the launcher offers a build.
+ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure> {
+     let user = user_dir(&release.title_id)?;
++    // The stamp is read under the lock: a build finishing meanwhile wrote
++    // the one that counts.
++    let _lock = BuildLock::take(&user)?;
+     let Some(stamp) = read_json::<Stamp>(&user.join("build.json")) else {
+         return fail("nothing is built yet: build it first");
+     };
+-    let _lock = BuildLock::take(&user)?;
++    if stamp.release_version != release.version || stamp.title_id != release.title_id {
++        return fail("the game was built by another release: build it again");
++    }
+     let Some(source) = source else {
+         return fail("relink needs --source <iso or folder>");
+     };
+@@ -1321,12 +1394,17 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
              return Err(different(&sha1));
          }
      }
@@ -667,7 +780,19 @@ index d2bd7cd..512f7e7 100644
      emit(json!({"event": "done", "exe": stamp.exe, "game_dir": user.join("game")}));
      Ok(())
  }
-@@ -1419,6 +1453,16 @@ mod tests {
+@@ -1334,7 +1412,10 @@ fn cmd_relink(release: &Release, source: Option<PathBuf>) -> Result<(), Failure>
+ fn cmd_status(release: &Release) -> Result<(), Failure> {
+     let user = user_dir(&release.title_id)?;
+     let source: Option<SourceRecord> = read_json(&user.join("source.json"));
+-    let stamp: Option<Stamp> = read_json(&user.join("build.json"));
++    // A build set aside by one that did not finish: built, but not now.
++    let stamp: Option<Stamp> = read_json(&user.join("build.json"))
++        .or_else(|| read_json::<Stamp>(&user.join("build.prev.json"))
++            .map(|s| Stamp { exe: String::new(), ..s }));
+     let state = match &stamp {
+         Some(s) if s.release_version == release.version
+             && Path::new(&s.exe).is_file() && !game_intact(&user) => "moved",
+@@ -1419,6 +1500,17 @@ mod tests {
          d
      }
  
@@ -676,7 +801,8 @@ index d2bd7cd..512f7e7 100644
 +        for ok in ["default.xbe", "media", "Data.bin", "a b"] {
 +            assert!(safe_component(ok), "{ok}");
 +        }
-+        for bad in ["", ".", "..", "..\\x", "a\\b", "C:", "c:x", "CON", "nul.txt", "x.", "x ", "a*"] {
++        for bad in ["", ".", "..", "..\\x", "a\\b", "a/b", "C:", "c:x", "CON", "nul.txt", "x.",
++                    "x ", "a*", "COM1", "lpt9.log", "COM\u{b9}", "LPT\u{b3}.txt", "conin$"] {
 +            assert!(!safe_component(bad), "{bad}");
 +        }
 +    }
