@@ -42,7 +42,7 @@ index ad5caf1..6218af9 100644
  
  In the Freedesktop SDK on SteamOS (with the `llvm22` and `rust-stable`
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index b8edfae..83a8deb 100644
+index b8edfae..a4ba2af 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
 @@ -1067,6 +1067,17 @@ fn run_with_err(cmd: &mut Command, log: &Path, what: &str, mut on_line: impl FnM
@@ -114,7 +114,7 @@ index b8edfae..83a8deb 100644
          }
      }
      Ok(())
-@@ -1256,7 +1309,607 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
+@@ -1256,7 +1309,613 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
      Ok(())
  }
  
@@ -172,6 +172,10 @@ index b8edfae..83a8deb 100644
 +struct ReleaseFiles {
 +    root: String,
 +    files: std::collections::BTreeMap<String, (String, u64)>,
++    /// This build's view could not be recorded, and an older one may stay
++    /// behind: the build folder it makes must not be reused (no marker).
++    #[serde(skip)]
++    stuck: bool,
 +}
 +
 +/// The release folders a build reads by date: the compiler (its headers and
@@ -296,7 +300,7 @@ index b8edfae..83a8deb 100644
 +    if clock_behind {
 +        fresh = true;
 +    }
-+    let mut new = ReleaseFiles { root, files: Default::default() };
++    let mut new = ReleaseFiles { root, files: Default::default(), stuck: false };
 +    for (rel, (_, sha)) in &list.files {
 +        if !DATED_TREES.iter().any(|t| rel.starts_with(t)) {
 +            continue;
@@ -356,6 +360,7 @@ index b8edfae..83a8deb 100644
 +            record_stuck = true;
 +        }
 +    }
++    new.stuck = record_stuck;
 +    let note = if record_stuck {
 +        "release-files.json could be neither written nor removed, so the build starts afresh"
 +    } else if !known {
@@ -717,13 +722,14 @@ index b8edfae..83a8deb 100644
 +/// something is stuck, its zig is ended, and the build goes on.
 +const WARM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 +
-+fn build(release: &Release, user: &Path, log: &Path, tc_id: &str, zig_lib: Option<&Path>)
++fn build(release: &Release, user: &Path, log: &Path, tc_id: &str, zig_lib: Option<&Path>,
++         reusable: bool)
 +    -> Result<PathBuf, Failure>
 +{
      let r = &release.dir;
      let tc = r.join("toolchain");
      let bdir = user.join("build");
-@@ -1275,17 +1928,42 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
+@@ -1275,17 +1934,42 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
          // (a folder CMake may not be able to read).
          c.current_dir(user)
              .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
@@ -769,7 +775,20 @@ index b8edfae..83a8deb 100644
          remove_owned(&bdir)?;
      }
      if !bdir.join("CMakeCache.txt").is_file() {
-@@ -1580,8 +2258,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
+@@ -1313,7 +1997,11 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
+             progress("configure", lines.min(CONFIGURE_LINES - 1), CONFIGURE_LINES,
+                      &what.chars().take(80).collect::<String>());
+         })?;
+-        fs::write(&marker, &want).ok();
++        // Without a marker the next build starts afresh: so for a folder
++        // built while release-files.json was stuck on an older view.
++        if reusable {
++            fs::write(&marker, &want).ok();
++        }
+     }
+     progress("configure", 1, 1, "");
+ 
+@@ -1580,8 +2268,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
          Ok(())
      })?;
      let image = checked.into_inner().expect("prepare_checked checks the copy");
@@ -806,11 +825,11 @@ index b8edfae..83a8deb 100644
 +            Err(e) => writeln!(f, "\nwarming the zig cache failed (the build goes on): {e}"),
 +        };
 +    }
-+    let built = build(release, &user, &log, &tc_id, zig_lib.as_deref())?;
++    let built = build(release, &user, &log, &tc_id, zig_lib.as_deref(), !seen.stuck)?;
      let exe = install(release, &user, &built, &image.sha1)?;
      emit(json!({"event": "done", "exe": exe, "game_dir": user.join("game")}));
      Ok(())
-@@ -2220,6 +2928,110 @@ mod tests {
+@@ -2220,6 +2938,129 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
@@ -880,6 +899,25 @@ index b8edfae..83a8deb 100644
 +        fs::create_dir_all(user.join("build")).unwrap();
 +        assert!(settle_release_dates(&moved, &user).unwrap().0.is_some());
 +        assert!(!user.join("build").exists());
++
++        // The record can be neither written nor removed (here: a folder in
++        // its place): the build folder goes and is marked not reusable.
++        fs::create_dir_all(user.join("build")).unwrap();
++        assert!(settle_release_dates(&moved, &user).unwrap().0.is_some());
++        let record = user.join("release-files.json");
++        let _ = fs::remove_file(&record);
++        fs::create_dir_all(record.join("held")).unwrap();
++        fs::create_dir_all(user.join("build")).unwrap();
++        let (l, seen, note) = settle_release_dates(&moved, &user).unwrap();
++        assert!(l.is_some() && seen.stuck, "{note}");
++        assert!(!user.join("build").exists());
++        // Writable again (back to the first release): no view of it is
++        // known, so the build starts afresh rather than reuse that folder.
++        fs::remove_dir_all(&record).unwrap();
++        fs::create_dir_all(user.join("build")).unwrap();
++        let (_, seen, _) = settle_release_dates(&moved, &user).unwrap();
++        assert!(!seen.stuck);
++        assert!(!user.join("build").exists());
 +        let _ = fs::remove_dir_all(&base);
 +    }
 +
@@ -921,6 +959,25 @@ index b8edfae..83a8deb 100644
      #[test]
      fn the_recipe_sync_leaves_unchanged_files_alone() {
          let d = scratch("sync");
+diff --git a/tools/release/fetch_toolchain.py b/tools/release/fetch_toolchain.py
+index 594e226..c09a641 100644
+--- a/tools/release/fetch_toolchain.py
++++ b/tools/release/fetch_toolchain.py
+@@ -219,10 +219,12 @@ def main():
+     (tc / "bin").mkdir(parents=True)
+     if windows:
+         # No shell to run a script: one small program, by the release's own
+-        # zig, under each name (zigwrap.c).
++        # zig, under each name (zigwrap.c). Stripped (-s): without it each
++        # build gets a new time stamp and PDB id, so every packaged release
++        # would look like a new toolchain and start the player's build afresh.
+         wrap = tc / "bin" / "zigwrap.exe"
+         r = subprocess.run([str(tc / "zig" / "zig.exe"), "cc", "-target", TARGETS[plat],
+-                            "-O2", "-municode", str(Path(__file__).with_name("zigwrap.c")),
++                            "-O2", "-municode", "-s", str(Path(__file__).with_name("zigwrap.c")),
+                             "-o", str(wrap)],
+                            env=dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(cache / "zig-cache"),
+                                     ZIG_LOCAL_CACHE_DIR=str(cache / "zig-cache")))
 diff --git a/tools/release/make_release.py b/tools/release/make_release.py
 index 2d4db5a..f2815ec 100644
 --- a/tools/release/make_release.py
