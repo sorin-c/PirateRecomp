@@ -1402,7 +1402,7 @@ Each one, with the reason it exists:
   game takes it: clamped to 50..200 and rounded to the nearest 10 (155 is
   160%, 300 is 200%; not a number is 100%).
 
-- **0113-light-indices-grow** (`src/d3d/d3d8_device.c`, `d3d8_internal.h`,
+- **0115-light-indices-grow** (`src/d3d/d3d8_device.c`, `d3d8_internal.h`,
   `d3d8_shaders.c`, `src/hle/hle_d3d8_record.c`, three test stubs). After a while of play
   every character was drawn as a black silhouette (a player's review of
   v1.2.0; at any frame rate). The host device kept lights in a fixed table
