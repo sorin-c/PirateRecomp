@@ -967,6 +967,7 @@ typedef struct {
     int   known;                         /* 1 its x (bx0, bw), 2 its y (by0, bh) */
     int   claimed;                       /* a label of the next frame took it */
     float vx, vy;                        /* how far it moved from the frame before */
+    int   vknown;                        /* vx, vy known for sure */
 } pirates_label_rec_t;
 
 static volatile int g_lbl_pct = 100;     /* sea_label_scale, read as a sailing frame begins */
@@ -982,6 +983,7 @@ static struct {
     float    c0, c2, r0, r2;             /* column 0's left, 2's right, row 0's top, 2's bottom */
     float    px, py;                     /* the pointer's tip */
     float    vx, vy;                     /* how far this label moved from the frame before */
+    int      vknown;                     /* vx, vy known for sure */
     float    bw, bh;                     /* the box's size from the frame before */
     int      carried;                    /* 3 when bw, bh are */
     float    mvx, mvy;                   /* how far the labels moved in the frame before */
@@ -1061,25 +1063,32 @@ static void pirates_label_end(void)
     r.ay = (seen & PIRATES_LABEL_PTR) ? g_lbl.py : (r.known & 2) ? r.by0 + r.bh + 4.0f : g_lbl.ay;
     r.vx = g_lbl.vx;
     r.vy = g_lbl.vy;
+    r.vknown = g_lbl.vknown;
     if (g_lbl.carried != 3 && (seen & PIRATES_LABEL_PTR) && r.known == 3) {
         /* Not matched as it began (new, or unsure which it was): its tip
          * and size, known now, tell which label of the frame before it is,
          * so the next frame has its own motion to place it by. */
-        float best = PIRATES_LABEL_MATCH;
+        float best = PIRATES_LABEL_MATCH, next = PIRATES_LABEL_MATCH;
         int i, k = -1;
         for (i = 0; i < g_lbl.prev_n; i++) {
             pirates_label_rec_t *p = &g_lbl.prev[i];
             float d = fabsf(p->ax - r.ax) + fabsf(p->ay - r.ay);
-            if (!p->claimed && p->known == 3 && fabsf(p->bw - r.bw) <= 2.0f &&
-                fabsf(p->bh - r.bh) <= 2.0f && d < best) {
+            if (p->claimed || p->known != 3 || fabsf(p->bw - r.bw) > 2.0f ||
+                fabsf(p->bh - r.bh) > 2.0f)
+                continue;
+            if (d < best) {
+                next = best;
                 best = d;
                 k = i;
+            } else if (d < next) {
+                next = d;
             }
         }
-        if (k >= 0) {
+        if (k >= 0 && next - best > 2.0f) {  /* one that fits clearly best: it */
             g_lbl.prev[k].claimed = 1;
             r.vx = r.ax - g_lbl.prev[k].ax;
             r.vy = r.ay - g_lbl.prev[k].ay;
+            r.vknown = 1;
         }
     }
     g_lbl.cur[g_lbl.n++] = r;
@@ -1137,14 +1146,16 @@ static int pirates_label_fits(int col, int row, float lo_x, float lo_y, float hi
  * is scaled, or whether it is left out of this frame. */
 static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, float hi_y)
 {
-    int col = (piece - 1) / 3, row = (piece - 1) % 3, i, found = -1, found_raw = -1, found_own = -1;
-    float best = PIRATES_LABEL_MATCH, best_raw = PIRATES_LABEL_MATCH, best_own = PIRATES_LABEL_OWN,
+    int col = (piece - 1) / 3, row = (piece - 1) % 3, i, found = -1, found_raw = -1, found_own = -1,
+        n_own = 0;
+    float best = PIRATES_LABEL_MATCH, best_raw = PIRATES_LABEL_MATCH,
           s = (float)g_lbl_pct / 100.0f, bx0, bx1, by0, by1;
 
     g_lbl.state = 1;
     g_lbl.seen = 0;
     g_lbl.carried = 0;
     g_lbl.vx = g_lbl.vy = 0.0f;
+    g_lbl.vknown = 0;
     g_lbl.lo_x = lo_x; g_lbl.hi_x = hi_x; g_lbl.lo_y = lo_y; g_lbl.hi_y = hi_y;
     /* Where this piece was in each label of the frame before, moved as the
      * labels moved then (they move together with the view). */
@@ -1171,11 +1182,13 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
         }
         d = fabsf(lo_x - pirates_label_px(p, col) - p->vx) +
             fabsf(lo_y - pirates_label_py(p, row) - p->vy);
-        if (d <= best_own) {                 /* and as it moved itself (two at once: neither) */
-            found_own = d < best_own ? i : -1;
-            best_own = d;
+        if (p->vknown && d <= PIRATES_LABEL_OWN) {   /* and as it moved itself */
+            found_own = i;
+            n_own++;
         }
     }
+    if (n_own != 1)
+        found_own = -1;                      /* none, or two that fit: neither */
     /* The motion is only a hint: if another label of the frame before fits
      * about as well, moved or not, and hangs from another tip, which one
      * this is cannot be told from this piece. A corner tells its box by
@@ -1227,6 +1240,7 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
         g_lbl.carried = 3;
         g_lbl.vx = sx;
         g_lbl.vy = sy;
+        g_lbl.vknown = 1;
         g_lbl.sum_x += sx;
         g_lbl.sum_y += sy;
         g_lbl.moved++;
