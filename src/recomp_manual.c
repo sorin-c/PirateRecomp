@@ -956,6 +956,7 @@ static int pirates_sea_label_scale(void)
 #define PIRATES_LABEL_MATCH  32.0f      /* buffer px a label may move in a frame */
 #define PIRATES_LABEL_NEAR   256.0f     /* buffer px from a label to its tip, at most */
 #define PIRATES_LABEL_EDGE   16.0f      /* below 100%: px from the edge where it grows back */
+#define PIRATES_LABEL_AMBIG  8.0f       /* buffer px within which two labels' corners are one */
 #define PIRATES_LABEL_COL(c) (0x0Eu << 3 * (c))  /* the pieces 1 + c * 3 + r, r = 0..2 */
 #define PIRATES_LABEL_ROW(r) (0x92u << (r))      /* the pieces 1 + c * 3 + r, c = 0..2 */
 #define PIRATES_LABEL_PTR    (1u << 10)
@@ -1148,7 +1149,10 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
     }
     /* The motion is only a hint: if another label of the frame before fits
      * about as well, moved or not, and hangs from another tip, which one
-     * this is cannot be told from this piece. */
+     * this is cannot be told from this piece. A corner tells its box by
+     * nothing but where it is, so for one, about as well is within
+     * PIRATES_LABEL_AMBIG px (two labels moving a few px a frame can swap
+     * places that close): such a label is drawn as it is for the frame. */
     if (found < 0) {
         found = found_raw;
         best = best_raw;
@@ -1163,7 +1167,7 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
             continue;
         other = i == found_raw ||            /* the best had the labels stopped */
                 fminf(fabsf(dx - g_lbl.mvx) + fabsf(dy - g_lbl.mvy), fabsf(dx) + fabsf(dy)) <=
-                    best + 2.0f;
+                    best + (col == 1 ? 2.0f : PIRATES_LABEL_AMBIG);
         if (other &&
             fabsf((f->ax - pirates_label_px(f, col)) - (p->ax - pirates_label_px(p, col))) +
             fabsf((f->ay - pirates_label_py(f, row)) - (p->ay - pirates_label_py(p, row))) > 2.0f) {
