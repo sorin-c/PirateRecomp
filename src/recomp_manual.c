@@ -4331,9 +4331,12 @@ extern void sub_000D6340_gen(void);
 void sub_000D6340(void) { if (!btl_off_tick_bit(0u, 8u)) sub_000D6340_gen(); }  /* countdowns, fires started */
 /* A cannonball's splash warning (sub_000CAF60). Not its launch smoke,
  * sub_000CB030, which the console runs every frame of the launch: held to
- * the tick, it left the particle emitters it feeds (0x4E6B80, 0x4E66A0)
- * so that every later scene drew its characters black (the plunder
- * deck, the governor, the tavern). */
+ * the tick, the muzzle flash's light it keeps lit (0x4E6B80,
+ * fx_cannon_light.nif) went out on every frame between ticks and was added
+ * to the scene again on the next, and each add takes a new light index.
+ * Past the host's 256 indices every later scene drew its characters black
+ * (the plunder deck, the governor, the tavern); toolkit patch 0115 has
+ * since let the indices grow, as the XDK does. */
 extern void sub_000CBEE0_gen(void);
 void sub_000CBEE0(void) { if (!btl_off_tick_bit(4u, 0x20u)) sub_000CBEE0_gen(); }
 
