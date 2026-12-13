@@ -956,6 +956,7 @@ static int pirates_sea_label_scale(void)
 #define PIRATES_LABEL_MATCH  32.0f      /* buffer px a label may move in a frame */
 #define PIRATES_LABEL_EDGE   4.0f       /* px from the edge where a label is left out */
 #define PIRATES_LABEL_AMBIG  8.0f       /* buffer px within which two labels' corners are one */
+#define PIRATES_LABEL_OWN    0.75f      /* buffer px off where a label's own motion takes it */
 #define PIRATES_LABEL_COL(c) (0x0Eu << 3 * (c))  /* the pieces 1 + c * 3 + r, r = 0..2 */
 #define PIRATES_LABEL_ROW(r) (0x92u << (r))      /* the pieces 1 + c * 3 + r, c = 0..2 */
 #define PIRATES_LABEL_PTR    (1u << 10)
@@ -965,6 +966,7 @@ typedef struct {
     float ax, ay;                        /* the tip it hangs from */
     int   known;                         /* 1 its x (bx0, bw), 2 its y (by0, bh) */
     int   claimed;                       /* a label of the next frame took it */
+    float vx, vy;                        /* how far it moved from the frame before */
 } pirates_label_rec_t;
 
 static volatile int g_lbl_pct = 100;     /* sea_label_scale, read as a sailing frame begins */
@@ -979,6 +981,7 @@ static struct {
     float    mx0, mx1, my0, my1;         /* the middle column's x, the middle row's y */
     float    c0, c2, r0, r2;             /* column 0's left, 2's right, row 0's top, 2's bottom */
     float    px, py;                     /* the pointer's tip */
+    float    vx, vy;                     /* how far this label moved from the frame before */
     float    bw, bh;                     /* the box's size from the frame before */
     int      carried;                    /* 3 when bw, bh are */
     float    mvx, mvy;                   /* how far the labels moved in the frame before */
@@ -1056,6 +1059,29 @@ static void pirates_label_end(void)
         r.known &= ~2;
     r.ax = (seen & PIRATES_LABEL_PTR) ? g_lbl.px : (r.known & 1) ? r.bx0 + r.bw * 0.5f : g_lbl.ax;
     r.ay = (seen & PIRATES_LABEL_PTR) ? g_lbl.py : (r.known & 2) ? r.by0 + r.bh + 4.0f : g_lbl.ay;
+    r.vx = g_lbl.vx;
+    r.vy = g_lbl.vy;
+    if (g_lbl.carried != 3 && (seen & PIRATES_LABEL_PTR) && r.known == 3) {
+        /* Not matched as it began (new, or unsure which it was): its tip
+         * and size, known now, tell which label of the frame before it is,
+         * so the next frame has its own motion to place it by. */
+        float best = PIRATES_LABEL_MATCH;
+        int i, k = -1;
+        for (i = 0; i < g_lbl.prev_n; i++) {
+            pirates_label_rec_t *p = &g_lbl.prev[i];
+            float d = fabsf(p->ax - r.ax) + fabsf(p->ay - r.ay);
+            if (!p->claimed && p->known == 3 && fabsf(p->bw - r.bw) <= 2.0f &&
+                fabsf(p->bh - r.bh) <= 2.0f && d < best) {
+                best = d;
+                k = i;
+            }
+        }
+        if (k >= 0) {
+            g_lbl.prev[k].claimed = 1;
+            r.vx = r.ax - g_lbl.prev[k].ax;
+            r.vy = r.ay - g_lbl.prev[k].ay;
+        }
+    }
     g_lbl.cur[g_lbl.n++] = r;
 }
 
@@ -1111,13 +1137,14 @@ static int pirates_label_fits(int col, int row, float lo_x, float lo_y, float hi
  * is scaled, or whether it is left out of this frame. */
 static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, float hi_y)
 {
-    int col = (piece - 1) / 3, row = (piece - 1) % 3, i, found = -1, found_raw = -1;
-    float best = PIRATES_LABEL_MATCH, best_raw = PIRATES_LABEL_MATCH, s = (float)g_lbl_pct / 100.0f,
-          bx0, bx1, by0, by1;
+    int col = (piece - 1) / 3, row = (piece - 1) % 3, i, found = -1, found_raw = -1, found_own = -1;
+    float best = PIRATES_LABEL_MATCH, best_raw = PIRATES_LABEL_MATCH, best_own = PIRATES_LABEL_OWN,
+          s = (float)g_lbl_pct / 100.0f, bx0, bx1, by0, by1;
 
     g_lbl.state = 1;
     g_lbl.seen = 0;
     g_lbl.carried = 0;
+    g_lbl.vx = g_lbl.vy = 0.0f;
     g_lbl.lo_x = lo_x; g_lbl.hi_x = hi_x; g_lbl.lo_y = lo_y; g_lbl.hi_y = hi_y;
     /* Where this piece was in each label of the frame before, moved as the
      * labels moved then (they move together with the view). */
@@ -1142,18 +1169,31 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
             best_raw = d;
             found_raw = i;
         }
+        d = fabsf(lo_x - pirates_label_px(p, col) - p->vx) +
+            fabsf(lo_y - pirates_label_py(p, row) - p->vy);
+        if (d <= best_own) {                 /* and as it moved itself (two at once: neither) */
+            found_own = d < best_own ? i : -1;
+            best_own = d;
+        }
     }
     /* The motion is only a hint: if another label of the frame before fits
      * about as well, moved or not, and hangs from another tip, which one
      * this is cannot be told from this piece. A corner tells its box by
      * nothing but where it is, so for one, about as well is within
      * PIRATES_LABEL_AMBIG px (two labels moving a few px a frame can swap
-     * places that close): such a label is left out of the frame. */
+     * places that close): such a label is left out of the frame. That lasts
+     * one frame: once its pointer is drawn it is told by its tip and size
+     * (pirates_label_end), so by the next each of the two has a motion of
+     * its own to be placed by (below). */
     if (found < 0) {
         found = found_raw;
         best = best_raw;
     }
-    for (i = 0; found >= 0 && i < g_lbl.prev_n; i++) {
+    /* A label that keeps still, or keeps moving as it moved in the frame
+     * before, lands where it said it would: that one it is. */
+    if (found_own >= 0)
+        found = found_own;
+    for (i = 0; found >= 0 && found != found_own && i < g_lbl.prev_n; i++) {
         const pirates_label_rec_t *p = &g_lbl.prev[i], *f = &g_lbl.prev[found];
         float dx = lo_x - pirates_label_px(p, col), dy = lo_y - pirates_label_py(p, row);
         int other;
@@ -1185,6 +1225,8 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
         g_lbl.bw = p->bw;
         g_lbl.bh = p->bh;
         g_lbl.carried = 3;
+        g_lbl.vx = sx;
+        g_lbl.vy = sy;
         g_lbl.sum_x += sx;
         g_lbl.sum_y += sy;
         g_lbl.moved++;
@@ -1202,8 +1244,9 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
             g_lbl.mode = 2;                  /* new or unsure: left out of this one frame */
     }
     /* At the screen's edge the game leaves out pieces: the label is left
-     * out while its console-size box is that close to it. */
-    if (fmaxf(fmaxf(-bx0, bx1 - 720.0f), fmaxf(-by0, fmaxf(by1, g_lbl.ay) - 480.0f)) >
+     * out while its console-size box, or its pointer's tip under it (the
+     * pointer is cut as the box is), is that close to it. */
+    if (fmaxf(fmaxf(-bx0, bx1 - 720.0f), fmaxf(-by0, fmaxf(by1, g_lbl.ay) - 480.0f)) >=
             -PIRATES_LABEL_EDGE || s <= 0.0f)
         g_lbl.mode = 2;
     g_lbl.s = s;
