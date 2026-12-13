@@ -42,10 +42,28 @@ index ad5caf1..6218af9 100644
  
  In the Freedesktop SDK on SteamOS (with the `llvm22` and `rust-stable`
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index b8edfae..c05df5a 100644
+index b8edfae..140c6e5 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -1074,7 +1074,38 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
+@@ -1067,6 +1067,17 @@ fn run_with_err(cmd: &mut Command, log: &Path, what: &str, mut on_line: impl FnM
+ 
+ /// The recipe's files into the player's project folder, leaving files that
+ /// have not changed alone so the build does not redo them.
++/// The permissions a synced file gets: the source's (an executable helper
++/// stays one), but never Windows' read-only flag, which a release archive
++/// can carry and which would stop the next update replacing the file.
++fn synced_permissions(m: &fs::Metadata) -> fs::Permissions {
++    let mut p = m.permissions();
++    if cfg!(windows) {
++        p.set_readonly(false);
++    }
++    p
++}
++
+ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
+     fs::create_dir_all(to).or_else(|e| fail(format!("cannot create {}: {e}", to.display())))?;
+     for entry in fs::read_dir(from).or_else(|e| fail(format!("cannot read {}: {e}", from.display())))?.flatten() {
+@@ -1074,7 +1085,49 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
          if src.is_dir() {
              sync_tree(&src, &dst)?;
          } else if fs::read(&dst).ok() != fs::read(&src).ok() {
@@ -70,22 +88,33 @@ index b8edfae..c05df5a 100644
 +                // With the source's permissions (an executable helper stays
 +                // one), set last: a read-only one could not be dated after.
 +                .and_then(|_| fs::metadata(&src))
-+                .and_then(|m| fs::set_permissions(&tmp, m.permissions()))
-+                .and_then(|_| fs::rename(&tmp, &dst))
++                .and_then(|m| fs::set_permissions(&tmp, synced_permissions(&m)))
++                .and_then(|_| {
++                    // An older copy made read-only (an earlier builder kept
++                    // the archive's flag) would refuse to be replaced.
++                    if let Ok(d) = fs::metadata(&dst) {
++                        if cfg!(windows) && d.permissions().readonly() {
++                            let mut w = d.permissions();
++                            w.set_readonly(false);
++                            fs::set_permissions(&dst, w)?;
++                        }
++                    }
++                    fs::rename(&tmp, &dst)
++                })
 +                .or_else(|e| {
 +                    let _ = fs::remove_file(&tmp);
 +                    fail(format!("cannot copy {}: {e}", src.display()))
 +                })?;
 +        } else if let (Ok(s), Ok(d)) = (fs::metadata(&src), fs::metadata(&dst)) {
 +            // The same content, its permissions changed.
-+            if s.permissions() != d.permissions() {
-+                fs::set_permissions(&dst, s.permissions())
++            if synced_permissions(&s) != d.permissions() {
++                fs::set_permissions(&dst, synced_permissions(&s))
 +                    .or_else(|e| fail(format!("cannot set {}'s permissions: {e}", dst.display())))?;
 +            }
          }
      }
      Ok(())
-@@ -1256,7 +1287,600 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
+@@ -1256,7 +1309,599 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
      Ok(())
  }
  
@@ -100,13 +129,12 @@ index b8edfae..c05df5a 100644
 +/// engine's sources and libraries, which change in most releases, are left
 +/// to Ninja. Without a list the build folder is never kept, so then this
 +/// only needs to be stable.
-+fn toolchain_id(r: &Path, list: Option<&ReleaseFileList>, user: &Path) -> String {
++fn toolchain_id(r: &Path, list: Option<&ReleaseFileList>, seen: &ReleaseFiles) -> String {
 +    use sha2::{Digest, Sha256};
 +    let mut h = Sha256::new();
 +    if let Some(l) = list {
 +        // The engine's by what settle_release_dates found in them, which a
 +        // hand edit changes; else the list's.
-+        let seen: ReleaseFiles = read_json(&user.join("release-files.json")).unwrap_or_default();
 +        for (rel, (_, sha)) in &l.files {
 +            let cmake = rel.ends_with(".cmake") || rel.ends_with("/CMakeLists.txt");
 +            if rel.starts_with("toolchain/") || (rel.starts_with("engine/") && cmake) {
@@ -240,14 +268,14 @@ index b8edfae..c05df5a 100644
 +///
 +/// Returns the release's list when the build may use it (the zig mirror).
 +fn settle_release_dates(r: &Path, user: &Path)
-+    -> Result<(Option<ReleaseFileList>, &'static str), Failure>
++    -> Result<(Option<ReleaseFileList>, ReleaseFiles, &'static str), Failure>
 +{
 +    let bdir = user.join("build");
 +    let path = user.join("release-files.json");
 +    let Some(list) = release_file_list(r) else {
 +        let _ = fs::remove_file(&path);
 +        remove_owned(&bdir)?;
-+        return Ok((None, "the release's files.json is missing or does not match its files, \
++        return Ok((None, ReleaseFiles::default(), "the release's files.json is missing or does not match its files, \
 +                          so the build starts afresh"));
 +    };
 +    let old: ReleaseFiles = read_json(&path).unwrap_or_default();
@@ -331,7 +359,7 @@ index b8edfae..c05df5a 100644
 +    } else {
 +        "unchanged files keep their dates"
 +    };
-+    Ok((Some(list), note))
++    Ok((Some(list), new, note))
 +}
 +
 +fn sha256_hex(path: &Path) -> io::Result<String> {
@@ -687,7 +715,7 @@ index b8edfae..c05df5a 100644
      let r = &release.dir;
      let tc = r.join("toolchain");
      let bdir = user.join("build");
-@@ -1275,17 +1899,42 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
+@@ -1275,17 +1920,42 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
          // (a folder CMake may not be able to read).
          c.current_dir(user)
              .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
@@ -733,7 +761,7 @@ index b8edfae..c05df5a 100644
          remove_owned(&bdir)?;
      }
      if !bdir.join("CMakeCache.txt").is_file() {
-@@ -1580,8 +2229,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
+@@ -1580,8 +2250,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
          Ok(())
      })?;
      let image = checked.into_inner().expect("prepare_checked checks the copy");
@@ -742,12 +770,12 @@ index b8edfae..c05df5a 100644
 +    let started = std::time::Instant::now();
 +    // Whatever zig the warming leaves running ends with this program.
 +    end_children_with_this_process();
-+    let (list, note) = settle_release_dates(&release.dir, &user)?;
++    let (list, seen, note) = settle_release_dates(&release.dir, &user)?;
 +    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&log) {
 +        let _ = writeln!(f, "\nrelease files checked ({:.1} s): {note}",
 +                         started.elapsed().as_secs_f64());
 +    }
-+    let tc_id = toolchain_id(&release.dir, list.as_ref(), &user);
++    let tc_id = toolchain_id(&release.dir, list.as_ref(), &seen);
 +    let jobs = WarmJobs::default();
 +    let warm = warm_toolchain(release, &user, list, jobs.clone());
 +    // A failed lift is reported at once, the warming's zig ended.
@@ -774,7 +802,7 @@ index b8edfae..c05df5a 100644
      let exe = install(release, &user, &built, &image.sha1)?;
      emit(json!({"event": "done", "exe": exe, "game_dir": user.join("game")}));
      Ok(())
-@@ -2220,6 +2899,110 @@ mod tests {
+@@ -2220,6 +2920,110 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
@@ -886,7 +914,7 @@ index b8edfae..c05df5a 100644
      fn the_recipe_sync_leaves_unchanged_files_alone() {
          let d = scratch("sync");
 diff --git a/tools/release/make_release.py b/tools/release/make_release.py
-index 2d4db5a..afc59ad 100644
+index 2d4db5a..f2815ec 100644
 --- a/tools/release/make_release.py
 +++ b/tools/release/make_release.py
 @@ -47,6 +47,7 @@ has. On a Mac it needs Xcode, Cargo and a Vulkan SDK (VULKAN_SDK, or
@@ -910,7 +938,7 @@ index 2d4db5a..afc59ad 100644
  def main():
      ap = argparse.ArgumentParser(description=__doc__,
                                   formatter_class=argparse.RawDescriptionHelpFormatter)
-@@ -586,6 +593,26 @@ def main():
+@@ -586,6 +593,28 @@ def main():
          release["release_name"] = recipe["release_name"]
          release["platform"] = PLATFORM
      (rel / "release.json").write_text(json.dumps(release, indent=2) + "\n")
@@ -925,6 +953,8 @@ index 2d4db5a..afc59ad 100644
 +    # list with a link on the way).
 +    listed = {}
 +    for tree in ("toolchain", "engine"):
++        if _is_link(rel / tree):
++            continue
 +        for dirpath, dirnames, filenames in os.walk(rel / tree):
 +            dirnames[:] = [d for d in dirnames if not _is_link(Path(dirpath) / d)]
 +            for name in filenames:
