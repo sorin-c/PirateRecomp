@@ -1,0 +1,218 @@
+diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
+--- a/src/d3d/d3d8_device.c
++++ b/src/d3d/d3d8_device.c
+@@ -37,8 +37,18 @@
+  * only limits how many are enabled together (8, which d3d8_shaders.c packs).
+  * At 8 slots every SetLight and LightEnable above index 7 was dropped.
+  * Sid Meier's Pirates! lights its rooms with lights 39-43, so its characters
+- * there were lit by nothing and drew as black silhouettes. */
+-#define MAX_LIGHTS           256
++ * there were lit by nothing and drew as black silhouettes.
++ *
++ * Nor is there a fixed number of indices: the XDK grows its light array to
++ * the highest index set, and Gamebryo gives a light a new index every time
++ * one is added to the scene (Pirates!: a cannon's muzzle flash each shot, a
++ * room's lights each visit), so the indices only climb over a session. A
++ * fixed table of 256 dropped every light past it, and after enough cannon
++ * fire every character was drawn black. The table now grows with the
++ * highest index used, up to LIGHT_INDEX_LIMIT (RECOMP_D3D8_LIGHT_INDICES
++ * sets another limit; 256 is the old table). The enabled ones are kept in
++ * a list of their own, so a draw does not walk every index. */
++#define LIGHT_INDEX_LIMIT    (1u << 20)
+ 
+ typedef struct D3D8DeviceState {
+ 
+@@ -76,8 +86,12 @@ typedef struct D3D8DeviceState {
+     D3DMATRIX               transforms[MAX_TRANSFORMS];
+     D3DVIEWPORT8            viewport;
+     D3DMATERIAL8            material;
+-    D3DLIGHT8               lights[MAX_LIGHTS];
+-    BOOL                    light_enable[MAX_LIGHTS];
++    D3DLIGHT8              *lights;          /* [light_cap], grown on use */
++    BOOL                   *light_enable;    /* [light_cap] */
++    DWORD                   light_cap;
++    DWORD                   light_count;     /* highest index used, plus one */
++    DWORD                  *lights_on;       /* the enabled indices, ascending */
++    DWORD                   lights_on_count, lights_on_cap;
+ 
+     /* Current shader/FVF */
+     DWORD                   vertex_shader;
+@@ -969,11 +983,101 @@ const D3DMATRIX     *d3d8_GetTransform(D3DTRANSFORMSTATETYPE type) {
+ }
+ 
+ const D3DLIGHT8     *d3d8_GetLight(DWORD index) {
+-    return (index < MAX_LIGHTS) ? &g_device_state.lights[index] : NULL;
++    return (index < g_device_state.light_count) ? &g_device_state.lights[index] : NULL;
+ }
+ 
+ BOOL                 d3d8_GetLightEnable(DWORD index) {
+-    return (index < MAX_LIGHTS) ? g_device_state.light_enable[index] : FALSE;
++    return (index < g_device_state.light_count) ? g_device_state.light_enable[index] : FALSE;
++}
++
++/* The enabled lights' indices, ascending: what a draw is lit by. */
++UINT                 d3d8_GetEnabledLights(const DWORD **indices) {
++    *indices = g_device_state.lights_on;
++    return g_device_state.lights_on_count;
++}
++
++/* The highest index a light may have: RECOMP_D3D8_LIGHT_INDICES, else
++ * LIGHT_INDEX_LIMIT. */
++static DWORD light_index_limit(void)
++{
++    static DWORD limit;
++    if (!limit) {
++        const char *v = getenv("RECOMP_D3D8_LIGHT_INDICES");
++        unsigned long n = v && *v ? strtoul(v, NULL, 0) : 0;
++        limit = (n >= 8 && n <= LIGHT_INDEX_LIMIT) ? (DWORD)n : LIGHT_INDEX_LIMIT;
++        if (limit != LIGHT_INDEX_LIMIT)
++            fprintf(stderr, "[D3D8] light indices limited to %lu (RECOMP_D3D8_LIGHT_INDICES)\n",
++                    (unsigned long)limit);
++    }
++    return limit;
++}
++
++/* Makes index usable, growing the table: FALSE past the limit (or out of
++ * memory), and the light is then dropped as D3D8 would refuse it. */
++static BOOL light_reserve(DWORD index)
++{
++    D3D8DeviceState *s = &g_device_state;
++    if (index >= light_index_limit()) {
++        static int said;
++        if (!said) {
++            said = 1;
++            fprintf(stderr, "[D3D8] light index %lu past the limit of %lu: dropped\n",
++                    (unsigned long)index, (unsigned long)light_index_limit());
++        }
++        return FALSE;
++    }
++    if (index >= s->light_cap) {
++        DWORD cap = s->light_cap ? s->light_cap : 64;
++        D3DLIGHT8 *l;
++        BOOL *e;
++        while (cap <= index)
++            cap *= 2;
++        if (cap > light_index_limit())
++            cap = light_index_limit();
++        l = (D3DLIGHT8 *)realloc(s->lights, (size_t)cap * sizeof *l);
++        if (!l)
++            return FALSE;
++        s->lights = l;
++        e = (BOOL *)realloc(s->light_enable, (size_t)cap * sizeof *e);
++        if (!e)
++            return FALSE;
++        s->light_enable = e;
++        memset(l + s->light_cap, 0, (size_t)(cap - s->light_cap) * sizeof *l);
++        memset(e + s->light_cap, 0, (size_t)(cap - s->light_cap) * sizeof *e);
++        s->light_cap = cap;
++        fprintf(stderr, "[D3D8] light table grown to %lu indices (index %lu set)\n",
++                (unsigned long)cap, (unsigned long)index);
++    }
++    if (index >= s->light_count)
++        s->light_count = index + 1;
++    return TRUE;
++}
++
++/* Keeps lights_on in step with light_enable[index] having changed. */
++static void lights_on_update(DWORD index, BOOL on)
++{
++    D3D8DeviceState *s = &g_device_state;
++    DWORD i = 0;
++    while (i < s->lights_on_count && s->lights_on[i] < index)
++        i++;
++    if (on) {
++        if (s->lights_on_count == s->lights_on_cap) {
++            DWORD cap = s->lights_on_cap ? s->lights_on_cap * 2 : 16;
++            DWORD *p = (DWORD *)realloc(s->lights_on, (size_t)cap * sizeof *p);
++            if (!p)
++                return;
++            s->lights_on = p;
++            s->lights_on_cap = cap;
++        }
++        memmove(s->lights_on + i + 1, s->lights_on + i,
++                (size_t)(s->lights_on_count - i) * sizeof *s->lights_on);
++        s->lights_on[i] = index;
++        s->lights_on_count++;
++    } else if (i < s->lights_on_count && s->lights_on[i] == index) {
++        memmove(s->lights_on + i, s->lights_on + i + 1,
++                (size_t)(s->lights_on_count - i - 1) * sizeof *s->lights_on);
++        s->lights_on_count--;
++    }
+ }
+ 
+ const D3DMATERIAL8  *d3d8_GetMaterial(void) {
+@@ -985,7 +1089,7 @@ DWORD                d3d8_GetCurrentFVF(void) {
+ }
+ 
+ UINT                 d3d8_GetNumLights(void) {
+-    return MAX_LIGHTS;
++    return g_device_state.light_count;
+ }
+ 
+ /* ================================================================
+@@ -3236,21 +3340,28 @@ static HRESULT __stdcall dev_GetMaterial(IDirect3DDevice8 *self, D3DMATERIAL8 *p
+ static HRESULT __stdcall dev_SetLight(IDirect3DDevice8 *self, DWORD Index, const D3DLIGHT8 *pLight)
+ {
+     (void)self;
+-    if (Index < MAX_LIGHTS && pLight) g_device_state.lights[Index] = *pLight;
++    if (pLight && light_reserve(Index)) g_device_state.lights[Index] = *pLight;
+     return S_OK;
+ }
+ 
+ static HRESULT __stdcall dev_GetLight(IDirect3DDevice8 *self, DWORD Index, D3DLIGHT8 *pLight)
+ {
+     (void)self;
+-    if (Index < MAX_LIGHTS && pLight) *pLight = g_device_state.lights[Index];
++    if (!pLight) return S_OK;
++    if (Index < g_device_state.light_count) *pLight = g_device_state.lights[Index];
++    else memset(pLight, 0, sizeof *pLight);
+     return S_OK;
+ }
+ 
+ static HRESULT __stdcall dev_LightEnable(IDirect3DDevice8 *self, DWORD Index, BOOL Enable)
+ {
+     (void)self;
+-    if (Index < MAX_LIGHTS) g_device_state.light_enable[Index] = Enable;
++    BOOL on = Enable ? TRUE : FALSE;
++    if (!light_reserve(Index)) return S_OK;
++    if (g_device_state.light_enable[Index] != on) {
++        g_device_state.light_enable[Index] = on;
++        lights_on_update(Index, on);
++    }
+     return S_OK;
+ }
+ 
+diff --git a/src/d3d/d3d8_internal.h b/src/d3d/d3d8_internal.h
+--- a/src/d3d/d3d8_internal.h
++++ b/src/d3d/d3d8_internal.h
+@@ -100,7 +100,10 @@ const D3DMATRIX     *d3d8_GetTransform(D3DTRANSFORMSTATETYPE type);
+ const D3DLIGHT8     *d3d8_GetLight(DWORD index);
+ BOOL                 d3d8_GetLightEnable(DWORD index);
+ const D3DMATERIAL8  *d3d8_GetMaterial(void);
++/* One past the highest light index the title has used (it grows). */
+ UINT                 d3d8_GetNumLights(void);
++/* The enabled lights' indices, ascending; returns how many. */
++UINT                 d3d8_GetEnabledLights(const DWORD **indices);
+ DWORD                d3d8_GetCurrentFVF(void);
+ 
+ /* How many vertices DrawPrimitiveUP reads from the caller, and how many
+diff --git a/src/d3d/d3d8_shaders.c b/src/d3d/d3d8_shaders.c
+--- a/src/d3d/d3d8_shaders.c
++++ b/src/d3d/d3d8_shaders.c
+@@ -1333,11 +1333,11 @@ static void ff_vs_prepare_draw(DWORD fvf)
+             lb->mat_ambient[0] = lb->mat_ambient[1] = lb->mat_ambient[2] = lb->mat_ambient[3] = 1.0f;
+         }
+ 
+-        /* Lights — pack enabled lights contiguously */
+-        for (i = 0; i < d3d8_GetNumLights() && active_count < 8; i++) {
+-            const D3DLIGHT8 *light;
+-            if (!d3d8_GetLightEnable(i)) continue;
+-            light = d3d8_GetLight(i);
++        /* Lights — pack enabled lights contiguously, lowest index first */
++        const DWORD *on_idx;
++        UINT on_count = d3d8_GetEnabledLights(&on_idx);
++        for (i = 0; i < on_count && active_count < 8; i++) {
++            const D3DLIGHT8 *light = d3d8_GetLight(on_idx[i]);
+             if (!light) continue;
+ 
+             lb->lights[active_count].pos_type[0] = light->Position.x;
