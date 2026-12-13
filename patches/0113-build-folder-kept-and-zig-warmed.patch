@@ -1,0 +1,147 @@
+diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
+index b8edfae..a16b20f 100644
+--- a/tools/builder/src/main.rs
++++ b/tools/builder/src/main.rs
+@@ -1256,6 +1256,97 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
+     Ok(())
+ }
+ 
++/// Which toolchain a build folder was made with: the sizes of its compiler,
++/// CMake and Ninja (a new version of any of them is another size). Not
++/// their dates, which every unpacking of the release renews.
++fn toolchain_id(tc: &Path) -> String {
++    ["zig/zig", "cmake/bin/cmake", "ninja/bin/ninja"].iter()
++        .map(|t| {
++            let size = fs::metadata(tool(tc, t)).map(|m| m.len().to_string())
++                .unwrap_or_else(|_| "-".into());
++            format!("{t}={size}")
++        })
++        .collect::<Vec<_>>().join(" ")
++}
++
++/// The first build with an empty zig cache (a new player, a moved build
++/// folder, RecompLauncher's own folder) waits for zig to build its C and
++/// C++ runtime libraries, about 25 s inside CMake's compiler check, and its
++/// resource compiler, about 25 s in front of the link for the game's icon.
++/// None of that needs the lifted code, so it is started here, beside the
++/// lift (about 40 s of mostly one core): a tiny program in each language and
++/// a tiny resource, compiled and linked as CMake and Ninja will, put them in
++/// the cache, and the build that follows finds them there. With a warm
++/// cache this takes about a second. Best effort: a failure here is logged
++/// (tmp/warm.log) and the build goes on as it would have.
++fn warm_toolchain(release: &Release, user: &Path) -> std::thread::JoinHandle<Result<(), String>> {
++    let tc = release.dir.join("toolchain");
++    let zig_cache = user.join("zig-cache");
++    let dir = user.join("tmp").join("warm");
++    std::thread::spawn(move || {
++        let _ = remove_owned(&dir);
++        fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
++        let log = dir.with_file_name("warm.log");
++        let _ = fs::write(&log, "");
++        let src = |name: &str, text: &str| -> Result<PathBuf, String> {
++            let p = dir.join(name);
++            fs::write(&p, text).map_err(|e| format!("cannot write {}: {e}", p.display()))?;
++            Ok(p)
++        };
++        let c = src("warm.c", "int main(void) { return 0; }\n")?;
++        let cxx = src("warm.cpp", "#include <string>\nint main() { return (int)std::string(\"x\").size() - 1; }\n")?;
++        let mut jobs: Vec<Command> = Vec::new();
++        // As CMake's compiler check does (no flags), then as the game's
++        // link does (Release flags, the C++ driver, a windowed program).
++        let mut cc = Command::new(tool(&tc, "bin/zcc"));
++        cc.arg(&c).arg("-o").arg(dir.join(exe_name("warm_c")));
++        jobs.push(cc);
++        let mut cxx_id = Command::new(tool(&tc, "bin/zc++"));
++        cxx_id.arg(&cxx).arg("-o").arg(dir.join(exe_name("warm_cxx")));
++        jobs.push(cxx_id);
++        let mut link = Command::new(tool(&tc, "bin/zc++"));
++        link.args(["-O3", "-DNDEBUG"]);
++        if cfg!(windows) {
++            link.arg("-mwindows");
++        }
++        link.arg(&cxx).arg("-o").arg(dir.join(exe_name("warm_release")));
++        jobs.push(link);
++        let mut rc = None;
++        if cfg!(windows) {
++            let script = src("warm.rc", "STRINGTABLE\nBEGIN\n  1, \"warm\"\nEND\n")?;
++            let mut c = Command::new(tool(&tc, "bin/zrc"));
++            c.arg("/fo").arg(dir.join("warm.res")).arg(&script);
++            rc = Some(c);
++        }
++        let env = |c: &mut Command| {
++            c.current_dir(&dir)
++                .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
++        };
++        // The resource compiler is one long job of its own: beside the rest.
++        let rc_job = rc.map(|mut c| {
++            env(&mut c);
++            let log = log.clone();
++            std::thread::spawn(move || run(&mut c, &log, "zig rc (warming)", |_| {})
++                .map_err(|f| f.message))
++        });
++        let mut result = Ok(());
++        for mut c in jobs {
++            env(&mut c);
++            if let Err(f) = run(&mut c, &log, "zig (warming)", |_| {}) {
++                result = Err(f.message);
++                break;
++            }
++        }
++        if let Some(j) = rc_job {
++            let r = j.join().unwrap_or_else(|_| Err("zig rc (warming) panicked".into()));
++            if result.is_ok() {
++                result = r;
++            }
++        }
++        result
++    })
++}
++
+ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure> {
+     let r = &release.dir;
+     let tc = r.join("toolchain");
+@@ -1281,10 +1372,19 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
+     };
+ 
+     progress("configure", 0, 1, "");
+-    // A build folder made by another release (another engine, another
+-    // compiler) starts again; one from this release is built incrementally.
++    // A build folder made by another toolchain, or by a release in another
++    // folder (CMake's cache holds the compiler's and the engine's paths),
++    // starts again. One from this folder and toolchain is built
++    // incrementally, also when the release is a newer version: an update
++    // unpacked over the old one keeps the folder, and Ninja recompiles only
++    // what changed. The generated C, about 900 CPU-seconds of compiling,
++    // includes nothing from the engine, so an update that does not change
++    // it costs seconds instead of a minute or more. A changed engine header
++    // or compile flag still rebuilds what uses it (Ninja's depfiles and
++    // command lines), a changed engine library relinks, and a changed
++    // CMakeLists or engine package re-runs CMake by itself.
+     let marker = bdir.join("xboxrecomp-release.txt");
+-    let want = format!("{}\n{}\n", release.version, r.display());
++    let want = format!("{}\n{}\n", toolchain_id(&tc), r.display());
+     if fs::read_to_string(&marker).ok().as_deref() != Some(want.as_str()) {
+         remove_owned(&bdir)?;
+     }
+@@ -1580,7 +1680,20 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
+         Ok(())
+     })?;
+     let image = checked.into_inner().expect("prepare_checked checks the copy");
+-    lift(release, &image, &user, &log)?;
++    let started = std::time::Instant::now();
++    let warm = warm_toolchain(release, &user);
++    let lifted = lift(release, &image, &user, &log);
++    // Waited for either way, so no zig is left writing to the cache after
++    // a failed lift.
++    let warmed = warm.join().unwrap_or_else(|_| Err("panicked".into()));
++    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&log) {
++        let _ = match &warmed {
++            Ok(()) => writeln!(f, "\nzig cache warmed beside the lift ({:.1} s after it began)",
++                               started.elapsed().as_secs_f64()),
++            Err(e) => writeln!(f, "\nwarming the zig cache failed (the build goes on): {e}"),
++        };
++    }
++    lifted?;
+     let built = build(release, &user, &log)?;
+     let exe = install(release, &user, &built, &image.sha1)?;
+     emit(json!({"event": "done", "exe": exe, "game_dir": user.join("game")}));
