@@ -36,10 +36,10 @@ index ad5caf1..0704cc3 100644
  
  In the Freedesktop SDK on SteamOS (with the `llvm22` and `rust-stable`
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index b8edfae..872f7d2 100644
+index b8edfae..1e7131e 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -1074,7 +1074,20 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
+@@ -1074,7 +1074,21 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
          if src.is_dir() {
              sync_tree(&src, &dst)?;
          } else if fs::read(&dst).ok() != fs::read(&src).ok() {
@@ -50,7 +50,8 @@ index b8edfae..872f7d2 100644
 +            // Copied and dated beside it, then moved in, so a copy cut short
 +            // never stands there with the new content and an old date.
 +            let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-+            let tmp = to.join(format!(".{name}.part"));
++            // A name no recipe file has: this program's, with its process id.
++            let tmp = to.join(format!(".{name}.xboxrecomp-build-{}.tmp", std::process::id()));
 +            fs::copy(&src, &tmp)
 +                .and_then(|_| touch_now(&tmp))
 +                .and_then(|_| fs::rename(&tmp, &dst))
@@ -61,22 +62,27 @@ index b8edfae..872f7d2 100644
          }
      }
      Ok(())
-@@ -1256,7 +1269,424 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
+@@ -1256,7 +1270,559 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
      Ok(())
  }
  
 -fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure> {
-+/// Which toolchain a build folder was made with: the sizes of its compiler,
-+/// CMake and Ninja (a new version of any of them is another size), and the
++/// Which toolchain a build folder was made with: its compiler, CMake and
++/// Ninja (by the release's SHA-256s, or without a list by size), and the
 +/// wrappers CMake is given as the compilers (toolchain/bin, which hold the
 +/// target), by content. Not their dates, which every unpacking renews.
-+fn toolchain_id(tc: &Path) -> String {
++fn toolchain_id(tc: &Path, list: Option<&ReleaseFileList>) -> String {
 +    use sha2::{Digest, Sha256};
++    // By the release's list, their SHA-256s; else their sizes.
 +    let mut id = ["zig/zig", "cmake/bin/cmake", "ninja/bin/ninja"].iter()
 +        .map(|t| {
-+            let size = fs::metadata(tool(tc, t)).map(|m| m.len().to_string())
-+                .unwrap_or_else(|_| "-".into());
-+            format!("{t}={size}")
++            let listed = list.and_then(|l| l.files.get(&format!("toolchain/{}", exe_name(t))));
++            let what = match listed {
++                Some((_, sha)) => sha.clone(),
++                None => fs::metadata(tool(tc, t)).map(|m| m.len().to_string())
++                    .unwrap_or_else(|_| "-".into()),
++            };
++            format!("{t}={what}")
 +        })
 +        .collect::<Vec<_>>().join(" ");
 +    let mut h = Sha256::new();
@@ -151,6 +157,16 @@ index b8edfae..872f7d2 100644
 +    if list.format != 1 {
 +        return None;
 +    }
++    // Plain relative names inside toolchain/ or engine/, nothing else: no
++    // "..", no drive or root, no backslashes, no empty parts.
++    let plain_name = |rel: &str| {
++        DATED_TREES.iter().any(|t| rel.starts_with(t))
++            && rel.split('/').all(|c| !c.is_empty() && c != "." && c != ".."
++                                  && !c.contains(['\\', ':']))
++    };
++    if !list.files.keys().all(|k| plain_name(k)) {
++        return None;
++    }
 +    for (rel, (size, _)) in &list.files {
 +        let ok = fs::symlink_metadata(listed_path(r, rel))
 +            .is_ok_and(|m| m.is_file() && m.len() == *size);
@@ -180,13 +196,16 @@ index b8edfae..872f7d2 100644
 +/// lift) cannot leave the next one a folder this view no longer describes.
 +///
 +/// Returns the release's list when the build may use it (the zig mirror).
-+fn settle_release_dates(r: &Path, user: &Path) -> Result<Option<ReleaseFileList>, Failure> {
++fn settle_release_dates(r: &Path, user: &Path)
++    -> Result<(Option<ReleaseFileList>, &'static str), Failure>
++{
 +    let bdir = user.join("build");
 +    let path = user.join("release-files.json");
 +    let Some(list) = release_file_list(r) else {
 +        let _ = fs::remove_file(&path);
 +        remove_owned(&bdir)?;
-+        return Ok(None);
++        return Ok((None, "the release's files.json is missing or does not match its files, \
++                          so the build starts afresh"));
 +    };
 +    let old: ReleaseFiles = read_json(&path).unwrap_or_default();
 +    let root = r.display().to_string();
@@ -199,6 +218,18 @@ index b8edfae..872f7d2 100644
 +        }
 +        let p = listed_path(r, rel);
 +        let now = fs::metadata(&p).map(|m| mtime_ns(&m)).unwrap_or(0);
++        // The engine's files, which a developer may edit by hand, are hashed
++        // here, every build (240 files, 30 MB, a fraction of a second): an
++        // edit is seen whatever its size and date. zig's 23,000 are taken
++        // from the list.
++        let mut sha = sha.clone();
++        if rel.starts_with("engine/") {
++            match sha256_hex(&p) {
++                Ok(h) => sha = h,
++                Err(_) => fresh = true,
++            }
++        }
++        let sha = &sha;
 +        let date = match old.files.get(rel) {
 +            Some((was_sha, was)) if known && was_sha == sha => {
 +                // The same file: its old date back. If that fails it keeps
@@ -229,7 +260,29 @@ index b8edfae..872f7d2 100644
 +        // The next build then has no view and starts again.
 +        let _ = fs::remove_file(&path);
 +    }
-+    Ok(Some(list))
++    let note = if !known {
++        "first build from this release folder, so the build starts afresh"
++    } else if fresh {
++        "a changed file could not be dated, so the build starts afresh"
++    } else {
++        "unchanged files keep their dates"
++    };
++    Ok((Some(list), note))
++}
++
++fn sha256_hex(path: &Path) -> io::Result<String> {
++    use sha2::{Digest, Sha256};
++    let mut f = File::open(path)?;
++    let mut h = Sha256::new();
++    let mut buf = vec![0u8; 1 << 20];
++    loop {
++        let n = f.read(&mut buf)?;
++        if n == 0 {
++            break;
++        }
++        h.update(&buf[..n]);
++    }
++    Ok(format!("{:x}", h.finalize()))
 +}
 +
 +/// zig's own library folder (its C headers, and the sources of the C and C++
@@ -242,7 +295,9 @@ index b8edfae..872f7d2 100644
 +/// a file is copied only when the release's differs, so the others stay
 +/// the same files, with the same dates. Anything else in it, links
 +/// included, is removed without following them. About 180 MB, 19,500 files.
-+fn mirror_zig_lib(r: &Path, user: &Path, list: &ReleaseFileList) -> Result<PathBuf, String> {
++fn mirror_zig_lib(r: &Path, user: &Path, list: &ReleaseFileList, jobs: &WarmJobs)
++    -> Result<PathBuf, String>
++{
 +    const PREFIX: &str = "toolchain/zig/lib/";
 +    let wanted: std::collections::BTreeMap<&str, &(u64, String)> = list.files.iter()
 +        .filter_map(|(k, v)| k.strip_prefix(PREFIX).map(|rel| (rel, v)))
@@ -280,14 +335,29 @@ index b8edfae..872f7d2 100644
 +    let mut record: std::collections::BTreeMap<String, String> =
 +        read_json(&record_path).unwrap_or_default();
 +    let src_base = listed_path(r, PREFIX.trim_end_matches('/'));
-+    let mut changed = false;
-+    for (rel, (size, sha)) in &wanted {
-+        let d = listed_path(&dst, rel);
-+        let same = record.get(*rel) == Some(sha)
-+            && fs::symlink_metadata(&d).is_ok_and(|m| m.is_file() && m.len() == *size);
-+        if same {
-+            continue;
++    let stale: Vec<(&str, &(u64, String))> = wanted.iter()
++        .filter(|(rel, (size, sha))| {
++            let d = listed_path(&dst, rel);
++            !(record.get(**rel) == Some(sha)
++              && fs::symlink_metadata(&d).is_ok_and(|m| m.is_file() && m.len() == *size))
++        })
++        .map(|(k, v)| (*k, *v)).collect();
++    record.retain(|k, _| wanted.contains_key(k.as_str()));
++    if !stale.is_empty() {
++        // Out of the record before any is replaced: a copy cut short then
++        // leaves those files unvouched for, and the next build copies them
++        // again, whichever release it is for.
++        for (rel, _) in &stale {
++            record.remove(*rel);
 +        }
++        write_json(&record_path, &record).map_err(|f| f.message)?;
++    }
++    let changed = !stale.is_empty();
++    for (rel, (_, sha)) in stale {
++        if jobs.abandoned() {
++            return Err("ended with the build".into());
++        }
++        let d = listed_path(&dst, rel);
 +        let parent = d.parent().expect("a listed file has a folder");
 +        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
 +        // Beside it, then moved in: a copy cut short never stands as the file.
@@ -296,9 +366,7 @@ index b8edfae..872f7d2 100644
 +            .and_then(|_| fs::rename(&tmp, &d))
 +            .map_err(|e| { let _ = fs::remove_file(&tmp); format!("cannot copy {rel}: {e}") })?;
 +        record.insert(rel.to_string(), sha.clone());
-+        changed = true;
 +    }
-+    record.retain(|k, _| wanted.contains_key(k.as_str()));
 +    if changed || !record_path.is_file() {
 +        write_json(&record_path, &record).map_err(|f| f.message)?;
 +    }
@@ -353,6 +421,10 @@ index b8edfae..872f7d2 100644
 +        }
 +    }
 +
++    fn abandoned(&self) -> bool {
++        self.0.lock().unwrap().0
++    }
++
 +    /// No more started, and those running ended.
 +    fn abandon(&self) {
 +        let mut g = self.0.lock().unwrap();
@@ -364,6 +436,70 @@ index b8edfae..872f7d2 100644
 +        g.1.clear();
 +    }
 +}
++
++/// On Windows, this process and everything it starts go in a job that ends
++/// them all when this process ends, so no zig the warming started (the
++/// wrappers start zig.exe as a process of their own, which ending the
++/// wrapper leaves running) outlives the build and its lock. Best effort: a
++/// process already in a job that refuses this simply stays as it was.
++#[cfg(windows)]
++fn end_children_with_this_process() {
++    use std::ffi::c_void;
++    #[repr(C)]
++    #[derive(Default)]
++    struct Basic {
++        per_process_user_time_limit: i64,
++        per_job_user_time_limit: i64,
++        limit_flags: u32,
++        minimum_working_set_size: usize,
++        maximum_working_set_size: usize,
++        active_process_limit: u32,
++        affinity: usize,
++        priority_class: u32,
++        scheduling_class: u32,
++    }
++    #[repr(C)]
++    #[derive(Default)]
++    struct Extended {
++        basic: Basic,
++        io: [u64; 6],
++        process_memory_limit: usize,
++        job_memory_limit: usize,
++        peak_process_memory_used: usize,
++        peak_job_memory_used: usize,
++    }
++    extern "system" {
++        fn CreateJobObjectW(sa: *mut c_void, name: *const u16) -> *mut c_void;
++        fn SetInformationJobObject(job: *mut c_void, class: i32, info: *mut c_void, len: u32) -> i32;
++        fn AssignProcessToJobObject(job: *mut c_void, process: *mut c_void) -> i32;
++        fn GetCurrentProcess() -> *mut c_void;
++        fn CloseHandle(h: *mut c_void) -> i32;
++    }
++    static ONCE: std::sync::Once = std::sync::Once::new();
++    ONCE.call_once(|| unsafe {
++        let job = CreateJobObjectW(std::ptr::null_mut(), std::ptr::null());
++        if job.is_null() {
++            return;
++        }
++        let mut info = Extended::default();
++        info.basic.limit_flags = 0x2000;            // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
++        let ok = SetInformationJobObject(job, 9,    // JobObjectExtendedLimitInformation
++                                         &mut info as *mut Extended as *mut c_void,
++                                         std::mem::size_of::<Extended>() as u32) != 0
++            && AssignProcessToJobObject(job, GetCurrentProcess()) != 0;
++        if !ok {
++            CloseHandle(job);
++        }
++        // Otherwise the handle stays open until this process ends, and
++        // closing it then ends the rest of the job.
++    });
++}
++
++/// Elsewhere a child that outlives the build is ended with it by the
++/// warming's own bookkeeping (WarmJobs), and zig there is the wrapper's
++/// exec, not a child of it.
++#[cfg(not(windows))]
++fn end_children_with_this_process() {}
 +
 +/// What the warming hands the build: zig's mirrored library folder when it
 +/// is whole, and how the warming went.
@@ -402,7 +538,7 @@ index b8edfae..872f7d2 100644
 +            }
 +        }
 +        let lib = match &list {
-+            Some(l) => mirror_zig_lib(&r, &user, l),
++            Some(l) => mirror_zig_lib(&r, &user, l, &jobs),
 +            None => Err("the release has no file list".into()),
 +        };
 +        let zig_lib = lib.as_ref().ok().cloned();
@@ -481,13 +617,13 @@ index b8edfae..872f7d2 100644
 +/// something is stuck, its zig is ended, and the build goes on.
 +const WARM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 +
-+fn build(release: &Release, user: &Path, log: &Path, zig_lib: Option<&Path>)
++fn build(release: &Release, user: &Path, log: &Path, tc_id: &str, zig_lib: Option<&Path>)
 +    -> Result<PathBuf, Failure>
 +{
      let r = &release.dir;
      let tc = r.join("toolchain");
      let bdir = user.join("build");
-@@ -1275,16 +1705,35 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
+@@ -1275,16 +1841,35 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
          // (a folder CMake may not be able to read).
          c.current_dir(user)
              .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
@@ -521,24 +657,26 @@ index b8edfae..872f7d2 100644
      let marker = bdir.join("xboxrecomp-release.txt");
 -    let want = format!("{}\n{}\n", release.version, r.display());
 +    // And which zig library folder CMake's compiler checks saw.
-+    let want = format!("{}\n{}\nzig-lib={}\n", toolchain_id(&tc), r.display(),
++    let want = format!("{}\n{}\nzig-lib={}\n", tc_id, r.display(),
 +                       zig_lib.map(|l| l.display().to_string()).unwrap_or_default());
      if fs::read_to_string(&marker).ok().as_deref() != Some(want.as_str()) {
          remove_owned(&bdir)?;
      }
-@@ -1580,8 +2029,36 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
+@@ -1580,8 +2165,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
          Ok(())
      })?;
      let image = checked.into_inner().expect("prepare_checked checks the copy");
 -    lift(release, &image, &user, &log)?;
 -    let built = build(release, &user, &log)?;
 +    let started = std::time::Instant::now();
-+    let list = settle_release_dates(&release.dir, &user)?;
++    // Whatever zig the warming leaves running ends with this program.
++    end_children_with_this_process();
++    let (list, note) = settle_release_dates(&release.dir, &user)?;
 +    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&log) {
-+        let _ = writeln!(f, "\nrelease files checked ({:.1} s){}",
-+                         started.elapsed().as_secs_f64(),
-+                         if list.is_some() { "" } else { "; no usable file list, so the build starts afresh" });
++        let _ = writeln!(f, "\nrelease files checked ({:.1} s): {note}",
++                         started.elapsed().as_secs_f64());
 +    }
++    let tc_id = toolchain_id(&release.dir.join("toolchain"), list.as_ref());
 +    let jobs = WarmJobs::default();
 +    let warm = warm_toolchain(release, &user, list, jobs.clone());
 +    // A failed lift is reported at once, the warming's zig ended.
@@ -561,11 +699,11 @@ index b8edfae..872f7d2 100644
 +            Err(e) => writeln!(f, "\nwarming the zig cache failed (the build goes on): {e}"),
 +        };
 +    }
-+    let built = build(release, &user, &log, zig_lib.as_deref())?;
++    let built = build(release, &user, &log, &tc_id, zig_lib.as_deref())?;
      let exe = install(release, &user, &built, &image.sha1)?;
      emit(json!({"event": "done", "exe": exe, "game_dir": user.join("game")}));
      Ok(())
-@@ -2220,6 +2697,110 @@ mod tests {
+@@ -2220,6 +2835,110 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
@@ -598,16 +736,16 @@ index b8edfae..872f7d2 100644
 +                     (lib.as_path(), "engine/build/libxbox.a", "l1")];
 +
 +        // No list: the build folder goes.
-+        assert!(settle_release_dates(&rel, &user).unwrap().is_none());
++        assert!(settle_release_dates(&rel, &user).unwrap().0.is_none());
 +        assert!(!user.join("build").exists());
 +        // The first look records, and the build folder goes.
 +        list(&files);
 +        fs::create_dir_all(user.join("build")).unwrap();
-+        assert!(settle_release_dates(&rel, &user).unwrap().is_some());
++        assert!(settle_release_dates(&rel, &user).unwrap().0.is_some());
 +        assert!(!user.join("build").exists());
 +        // Nothing moved: kept, dates untouched.
 +        fs::create_dir_all(user.join("build")).unwrap();
-+        assert!(settle_release_dates(&rel, &user).unwrap().is_some());
++        assert!(settle_release_dates(&rel, &user).unwrap().0.is_some());
 +        assert!(user.join("build").exists());
 +        let was = date(&hdr);
 +
@@ -618,14 +756,14 @@ index b8edfae..872f7d2 100644
 +        fs::write(&lib, "lib2").unwrap();
 +        set_mtime(&lib, old).unwrap();
 +        list(&[files[0], (lib.as_path(), "engine/build/libxbox.a", "l2")]);
-+        assert!(settle_release_dates(&rel, &user).unwrap().is_some());
++        assert!(settle_release_dates(&rel, &user).unwrap().0.is_some());
 +        assert!(user.join("build").exists(), "kept: the dates say what changed");
 +        assert_eq!(date(&hdr), was, "an unchanged file gets its old date back");
 +        assert!(date(&lib) > was, "a changed file is dated after the last build");
 +
 +        // A list that does not match the files (a size): not used.
 +        fs::write(&lib, "longer").unwrap();
-+        assert!(settle_release_dates(&rel, &user).unwrap().is_none());
++        assert!(settle_release_dates(&rel, &user).unwrap().0.is_none());
 +        assert!(!user.join("build").exists());
 +
 +        // Another release folder: a fresh look, the build folder goes.
@@ -633,7 +771,7 @@ index b8edfae..872f7d2 100644
 +        let moved = base.join("rel2");
 +        fs::rename(&rel, &moved).unwrap();
 +        fs::create_dir_all(user.join("build")).unwrap();
-+        assert!(settle_release_dates(&moved, &user).unwrap().is_some());
++        assert!(settle_release_dates(&moved, &user).unwrap().0.is_some());
 +        assert!(!user.join("build").exists());
 +        let _ = fs::remove_dir_all(&base);
 +    }
@@ -654,7 +792,7 @@ index b8edfae..872f7d2 100644
 +        fs::write(lib.join("include/stdint.h"), "a").unwrap();
 +        fs::write(lib.join("gone.h"), "x").unwrap();
 +        let m = mirror_zig_lib(&rel, &user, &listing(&[("include/stdint.h", "s1", 1),
-+                                                        ("gone.h", "g", 1)])).unwrap();
++                                                        ("gone.h", "g", 1)]), &WarmJobs::default()).unwrap();
 +        assert_eq!(fs::read(m.join("include/stdint.h")).unwrap(), b"a");
 +
 +        // The release unpacked again, same content: left alone (a marker in
@@ -663,12 +801,12 @@ index b8edfae..872f7d2 100644
 +        fs::write(m.join("include/stdint.h"), "b").unwrap();
 +        fs::write(m.join("stray.h"), "s").unwrap();
 +        fs::remove_file(lib.join("gone.h")).unwrap();
-+        mirror_zig_lib(&rel, &user, &listing(&[("include/stdint.h", "s1", 1)])).unwrap();
++        mirror_zig_lib(&rel, &user, &listing(&[("include/stdint.h", "s1", 1)]), &WarmJobs::default()).unwrap();
 +        assert_eq!(fs::read(m.join("include/stdint.h")).unwrap(), b"b");
 +        assert!(!m.join("gone.h").exists() && !m.join("stray.h").exists());
 +        // Changed content: copied.
 +        fs::write(lib.join("include/stdint.h"), "cc").unwrap();
-+        mirror_zig_lib(&rel, &user, &listing(&[("include/stdint.h", "s2", 2)])).unwrap();
++        mirror_zig_lib(&rel, &user, &listing(&[("include/stdint.h", "s2", 2)]), &WarmJobs::default()).unwrap();
 +        assert_eq!(fs::read(m.join("include/stdint.h")).unwrap(), b"cc");
 +        let _ = fs::remove_dir_all(&base);
 +    }

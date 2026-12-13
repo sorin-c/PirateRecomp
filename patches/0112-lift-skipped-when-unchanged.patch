@@ -70,10 +70,10 @@ index 3b46aa9..d480964 100644
      main()
 diff --git a/tools/recomp/lift_cache.py b/tools/recomp/lift_cache.py
 new file mode 100644
-index 0000000..e5272d4
+index 0000000..1253f11
 --- /dev/null
 +++ b/tools/recomp/lift_cache.py
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,262 @@
 +"""
 +Skip a lift whose inputs have not changed since the last one.
 +
@@ -129,7 +129,7 @@ index 0000000..e5272d4
 +# The toolkit's trees: its pipeline output and build folders are not inputs.
 +_SKIP_DIRS = {"__pycache__", "output", ".git", "target"}
 +# A folder an argument names (--hle-impl): all of it, as the lifter scans it.
-+_ARG_SKIP_DIRS = {"__pycache__", ".git"}
++_ARG_SKIP_DIRS = {".git"}
 +# The environment the lifter's output depends on (localregs.py, translator.py).
 +_ENV = ("RECOMP_LOCAL_REGS", "RECOMP_DEBUG_FUNC")
 +
@@ -194,6 +194,11 @@ index 0000000..e5272d4
 +        return
 +    h.update(f"\0capstone {getattr(capstone, '__version__', '?')} "
 +             f"{capstone.cs_version()!r}".encode())
++    # The native library it actually loaded, wherever that was found.
++    loaded = getattr(getattr(capstone, "_cs", None), "_name", None)
++    h.update(f"\0capstone loaded {loaded!r}".encode("utf-8", "replace"))
++    if loaded and os.path.isfile(loaded):
++        _file_hash(loaded, h)
 +    # A library from elsewhere, as capstone allows.
 +    for var in ("LIBCAPSTONE_PATH", "CAPSTONE_LIB"):
 +        where = os.environ.get(var)
