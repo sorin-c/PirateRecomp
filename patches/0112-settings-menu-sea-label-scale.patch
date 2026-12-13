@@ -1,5 +1,5 @@
 diff --git a/src/hle/hle_settings_menu.c b/src/hle/hle_settings_menu.c
-index f992bdd..65acf39 100644
+index f992bdd..9197eea 100644
 --- a/src/hle/hle_settings_menu.c
 +++ b/src/hle/hle_settings_menu.c
 @@ -103,8 +103,8 @@ typedef struct {
@@ -24,7 +24,7 @@ index f992bdd..65acf39 100644
      { TAB_GAME, "Sound", "Sound", "mute", "RECOMP_MUTE", LIVE_NONE, 1, 0, 2,
        { "0", "1" }, { "On", "Off" },
        "Turns all of the game's sound off." },
-@@ -392,6 +396,17 @@ static int current_index(const Item *it)
+@@ -392,6 +396,20 @@ static int current_index(const Item *it)
              (strcmp(v, "2") == 0 || strcmp(v, "4") == 0 || strcmp(v, "mirror") == 0 ||
               strcmp(v, "improved") == 0))
              v = "clear";
@@ -33,7 +33,10 @@ index f992bdd..65acf39 100644
 +        if (v && *v && strcmp(it->key, "sea_label_scale") == 0) {
 +            char *end;
 +            long p = strtol(v, &end, 10);
-+            if (end == v)
++            if (end != v)
++                while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
++                    end++;
++            if (end == v || *end)
 +                p = 100;                     /* not a number: the default */
 +            p = p < 50 ? 50 : p > 200 ? 200 : p;
 +            snprintf(buf, sizeof buf, "%ld", (p + 5) / 10 * 10);

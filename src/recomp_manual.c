@@ -321,9 +321,6 @@ static volatile int g_pirates_in_sea_frame;
  * sneak's (0xA43FA), and a count of them (the sailing labels below). */
 static volatile int      g_pirates_sailing_frame;
 static volatile uint32_t g_pirates_sailing_frame_no;
-/* The sailing frame that last drew the map at sea (BLACK; 0x91B32, below). */
-static volatile int      g_pirates_map_seen;
-static volatile uint32_t g_pirates_map_frame_no;
 static volatile int g_pirates_battle_seen;
 static volatile uint32_t g_pirates_battle_ms;
 
@@ -891,8 +888,9 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
 /* sea_label_scale (RECOMP_PIRATES_SEA_LABEL_SCALE, F2 Game "Sailing
  * labels", 100 by default, live): the size of the names over towns and
  * ships while sailing, in percent, 50 to 200 in steps of 10 (another number
- * is taken to the nearest step in range; one that is not a number is 100).
- * Read at most four times a second, as hide_compass. */
+ * is taken to the nearest step in range; anything but a number, spaces
+ * around it allowed, is 100). Read at most four times a second, as
+ * hide_compass, and once a frame by the frame's start (g_lbl_pct). */
 static int pirates_sea_label_scale(void)
 {
     static int pct = -1;
@@ -905,7 +903,10 @@ static int pirates_sea_label_scale(void)
         if (v && *v) {
             char *end;
             p = strtol(v, &end, 10);
-            if (end == v)
+            if (end != v)
+                while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n')
+                    end++;
+            if (end == v || *end)
                 p = 100;                     /* not a number: the default */
         }
         p = p < 50 ? 50 : p > 200 ? 200 : p;
@@ -923,38 +924,58 @@ static int pirates_sea_label_scale(void)
 /* The sailing labels. While sailing, each town's and ship's name is a
  * label the game lays out on the screen each frame (camera-facing quads,
  * FVF 0x142, at a fixed depth, as the HUD is): a box drawn from the 128x64
- * label sheet (fmt 6) a piece a draw -- the nine 13-texel pieces of a
- * 9-slice, columns at texels 52, 65 and 78, rows at 1, 14 and 27, any
- * order, those off the screen left out -- then the pointer under it (texels
- * 52..64 x 40..48) whose tip is the point the label hangs from, then the
- * name, one draw from the 256x256 font, inside the box. Measured at sea in
- * the 720x480 buffer: Margarita's box 576..664 x -34..1, its pointer
- * 614..626 x -3..5, its name 586.5..654.5 x -29.5..-6.5; a ship's 314..407
- * x 90..125, 354..366 x 121..129, 324.5..397.5 x 94.5..119.5. The town
- * menu's 9-slice is on the same sheet's left half (texels 1..49), so not a
- * label.
+ * label sheet (fmt 6) a piece a draw -- the nine pieces of a 9-slice,
+ * columns at texels 52, 65 and 78, rows at 1, 14 and 27, any order -- then
+ * the pointer under it (texels 52..64 x 40..48) whose tip is the point the
+ * label hangs from, then the name, one draw from the 256x256 font, inside
+ * the box. Measured at sea in the 720x480 buffer: Margarita's box 576..664
+ * x -34..1, its pointer 614..626 x -3..5, its name 586.5..654.5 x
+ * -29.5..-6.5; a ship's 314..407 x 90..125, 354..366 x 121..129. So the
+ * corners are 13 px, the middle column is the name's width and the middle
+ * row 9 or 10 px; the box is centred on the pointer, whose tip is 4 px
+ * under it. Pieces off the screen (or nearly) are left out by the game,
+ * the pointer and name too. The town menu's 9-slice is on the same sheet's
+ * left half (texels 1..49), so not a label.
  *
  * Each label is scaled on the screen about its pointer's tip, so it grows
- * up and out from the place it names. The tip is drawn last, after the box,
- * so the box's pieces take it from the same label in the frame before (its
- * first piece's corner to its tip, which stays put while the label moves
- * with the view); a label new this frame estimates it from that first piece
- * (the box's middle and its usual 9-row middle) for one frame. The pointer
- * and the name follow the box's anchor, so a label is always whole. */
+ * up and out from the place it names. The tip is drawn after the box, so
+ * the box's first piece finds its label in the frame before (the box
+ * recorded there, where the same piece would be) and takes the tip from
+ * it. A middle-column piece gives the tip by itself (the box is centred on
+ * it); a label with neither is new this frame and is left out of that one
+ * frame, so it is never drawn in the wrong place. Below 100% a label grows
+ * back to the console's size as it reaches the edge of the screen, where
+ * the game leaves out pieces that a smaller box would otherwise show. */
 #define PIRATES_LABELS_MAX   48
-#define PIRATES_LABEL_MATCH  64.0f      /* buffer px a label may move in a frame */
+#define PIRATES_LABEL_MATCH  128.0f     /* buffer px a label may move in a frame */
+#define PIRATES_LABEL_NEAR   256.0f     /* buffer px from a label to its tip, at most */
+#define PIRATES_LABEL_EDGE   16.0f      /* below 100%: px from the edge where it grows back */
+#define PIRATES_LABEL_COL(c) (0x49u << (c))      /* the pieces 1 + c * 3 + r, r = 0..2 */
+#define PIRATES_LABEL_ROW(r) (0x0Eu << (r))      /* the pieces 1 + c * 3 + r, c = 0..2 */
+#define PIRATES_LABEL_PTR    (1u << 10)
 
-typedef struct { float fx, fy, dx, dy; int key; } pirates_label_mark_t;
+typedef struct {
+    float bx0, by0, bw, bh;              /* the whole box, buffer px */
+    float ax, ay;                        /* the tip it hangs from */
+    int   known;                         /* 1 its x (bx0, bw), 2 its y (by0, bh) */
+} pirates_label_rec_t;
+
+static volatile int g_lbl_pct = 100;     /* sea_label_scale, read as a sailing frame begins */
 
 static struct {
     int      state;                      /* 0 none, 1 box drawn, 2 pointer drawn */
-    float    ax, ay;                     /* the anchor, buffer px */
-    float    fx, fy;                     /* the first piece's top left, as drawn */
-    int      key;                        /* the first piece: column * 3 + row */
-    float    lo_x, lo_y, hi_x, hi_y;     /* the box, as drawn */
-    uint32_t frame;                      /* the frame the marks below are from */
+    int      mode;                       /* 0 as drawn, 1 scaled about (ax, ay), 2 left out */
+    unsigned seen;                       /* the pieces drawn, bit 1..9 box, 10 pointer */
+    float    ax, ay, s;
+    float    lo_x, lo_y, hi_x, hi_y;     /* the pieces drawn */
+    float    mx0, mx1, my0, my1;         /* the middle column's x, the middle row's y */
+    float    c0, c2, r0, r2;             /* column 0's left, 2's right, row 0's top, 2's bottom */
+    float    px, py;                     /* the pointer's tip */
+    float    bw, bh;                     /* the box's size from the frame before */
+    int      carried;                    /* 3 when bw, bh are */
+    uint32_t frame;                      /* the frame cur is from */
     int      n, prev_n;
-    pirates_label_mark_t cur[PIRATES_LABELS_MAX], prev[PIRATES_LABELS_MAX];
+    pirates_label_rec_t cur[PIRATES_LABELS_MAX], prev[PIRATES_LABELS_MAX];
 } g_lbl;
 
 /* A piece of the label sheet: 1 + column * 3 + row for the box's, 10 for
@@ -978,6 +999,117 @@ static int pirates_label_piece(float u0, float v0, float u1, float v1)
     return 0;
 }
 
+/* The label being drawn is done: its box, as far as its pieces (and the
+ * size it had in the frame before) tell, for the next frame. */
+static void pirates_label_end(void)
+{
+    pirates_label_rec_t r;
+    unsigned seen = g_lbl.seen;
+
+    if (g_lbl.state == 0)
+        return;
+    g_lbl.state = 0;
+    if (g_lbl.n >= PIRATES_LABELS_MAX)
+        return;
+    memset(&r, 0, sizeof r);
+    if (seen & PIRATES_LABEL_COL(1)) {
+        r.bx0 = g_lbl.mx0 - 13.0f; r.bw = g_lbl.mx1 - g_lbl.mx0 + 26.0f; r.known |= 1;
+    } else if ((seen & PIRATES_LABEL_COL(0)) && (seen & PIRATES_LABEL_COL(2))) {
+        r.bx0 = g_lbl.c0; r.bw = g_lbl.c2 - g_lbl.c0; r.known |= 1;
+    } else if (seen & PIRATES_LABEL_PTR) {
+        if (seen & PIRATES_LABEL_COL(0)) {
+            r.bx0 = g_lbl.c0; r.bw = 2.0f * (g_lbl.px - g_lbl.c0);
+        } else {
+            r.bw = 2.0f * (g_lbl.c2 - g_lbl.px); r.bx0 = g_lbl.c2 - r.bw;
+        }
+        r.known |= 1;
+    } else if (g_lbl.carried & 1) {
+        r.bw = g_lbl.bw;
+        r.bx0 = (seen & PIRATES_LABEL_COL(0)) ? g_lbl.c0 : g_lbl.c2 - r.bw;
+        r.known |= 1;
+    }
+    if (seen & PIRATES_LABEL_ROW(1)) {
+        r.by0 = g_lbl.my0 - 13.0f; r.bh = g_lbl.my1 - g_lbl.my0 + 26.0f; r.known |= 2;
+    } else if ((seen & PIRATES_LABEL_ROW(0)) && (seen & PIRATES_LABEL_ROW(2))) {
+        r.by0 = g_lbl.r0; r.bh = g_lbl.r2 - g_lbl.r0; r.known |= 2;
+    } else if ((seen & PIRATES_LABEL_PTR) && (seen & PIRATES_LABEL_ROW(0))) {
+        r.by0 = g_lbl.r0; r.bh = g_lbl.py - 4.0f - g_lbl.r0; r.known |= 2;
+    } else if (g_lbl.carried & 2) {
+        r.bh = g_lbl.bh;
+        r.by0 = (seen & PIRATES_LABEL_ROW(0)) ? g_lbl.r0 : g_lbl.r2 - r.bh;
+        r.known |= 2;
+    }
+    r.ax = (seen & PIRATES_LABEL_PTR) ? g_lbl.px : (r.known & 1) ? r.bx0 + r.bw * 0.5f : g_lbl.ax;
+    r.ay = (seen & PIRATES_LABEL_PTR) ? g_lbl.py : (r.known & 2) ? r.by0 + r.bh + 4.0f : g_lbl.ay;
+    g_lbl.cur[g_lbl.n++] = r;
+}
+
+/* A label's first piece, drawn at lo..hi: where its tip is, how much it
+ * is scaled, or whether it is left out of this frame. */
+static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, float hi_y)
+{
+    int col = (piece - 1) / 3, row = (piece - 1) % 3, i, found = -1, near = 0;
+    float best = PIRATES_LABEL_MATCH, s = (float)g_lbl_pct / 100.0f, o;
+    float bx0 = 0.0f, by0 = 0.0f;
+
+    g_lbl.state = 1;
+    g_lbl.seen = 0;
+    g_lbl.carried = 0;
+    g_lbl.lo_x = lo_x; g_lbl.hi_x = hi_x; g_lbl.lo_y = lo_y; g_lbl.hi_y = hi_y;
+    for (i = 0; i < g_lbl.prev_n; i++) {
+        const pirates_label_rec_t *p = &g_lbl.prev[i];
+        float ex, ey, d;
+        if (p->known != 3) {
+            if (fabsf(p->ax - (lo_x + hi_x) * 0.5f) + fabsf(p->ay - (lo_y + hi_y) * 0.5f) <
+                PIRATES_LABEL_NEAR)
+                near = 1;                    /* a label only partly known: may be this one */
+            continue;
+        }
+        if ((col == 1 && fabsf(hi_x - lo_x - (p->bw - 26.0f)) > 2.0f) ||
+            (row == 1 && fabsf(hi_y - lo_y - (p->bh - 26.0f)) > 2.0f))
+            continue;                        /* not its size */
+        ex = col == 0 ? p->bx0 : col == 1 ? p->bx0 + 13.0f : p->bx0 + p->bw - 13.0f;
+        ey = row == 0 ? p->by0 : row == 1 ? p->by0 + 13.0f : p->by0 + p->bh - 13.0f;
+        d = fabsf(lo_x - ex) + fabsf(lo_y - ey);
+        if (d < best) {
+            best = d;
+            found = i;
+        }
+    }
+    g_lbl.mode = 1;
+    if (found >= 0) {
+        const pirates_label_rec_t *p = &g_lbl.prev[found];
+        float ex = col == 0 ? p->bx0 : col == 1 ? p->bx0 + 13.0f : p->bx0 + p->bw - 13.0f;
+        float ey = row == 0 ? p->by0 : row == 1 ? p->by0 + 13.0f : p->by0 + p->bh - 13.0f;
+        bx0 = p->bx0 + lo_x - ex;
+        by0 = p->by0 + lo_y - ey;
+        g_lbl.ax = p->ax + lo_x - ex;
+        g_lbl.ay = p->ay + lo_y - ey;
+        g_lbl.bw = p->bw;
+        g_lbl.bh = p->bh;
+        g_lbl.carried = 3;
+    } else if (col == 1) {                   /* centred on the tip; the middle row 9 px */
+        g_lbl.ax = (lo_x + hi_x) * 0.5f;
+        g_lbl.ay = row == 0 ? lo_y + 39.0f : row == 1 ? hi_y + 17.0f : hi_y + 4.0f;
+    } else if (near) {                       /* partly known: as well as its piece tells */
+        g_lbl.ax = col == 0 ? hi_x + 40.0f : lo_x - 40.0f;
+        g_lbl.ay = row == 0 ? lo_y + 39.0f : row == 1 ? hi_y + 17.0f : hi_y + 4.0f;
+    } else {
+        g_lbl.mode = 2;                      /* new: left out of this one frame */
+    }
+    /* Below 100%, back toward the console's size near the screen's edge. */
+    if (found >= 0)
+        o = fmaxf(fmaxf(-bx0, bx0 + g_lbl.bw - 720.0f), fmaxf(-by0, g_lbl.ay - 480.0f));
+    else
+        o = fmaxf(fmaxf(-lo_x, hi_x - 720.0f), fmaxf(-lo_y, hi_y - 480.0f));
+    if (s < 1.0f) {
+        float t = (o + PIRATES_LABEL_EDGE) / PIRATES_LABEL_EDGE;
+        t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
+        s += (1.0f - s) * t;
+    }
+    g_lbl.s = s;
+}
+
 static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                               const void *vertices, void *edited, unsigned stride,
                               unsigned count, const float *world, const float *view,
@@ -985,31 +1117,35 @@ static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned 
 {
     float wv[16], m[16], sx[256], sy[256], ww[256], lo_x = 1e9f, hi_x = -1e9f, lo_y = 1e9f,
           hi_y = -1e9f, u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, s, det = 0.0f, scale;
-    int sheet, font, piece = 0, pct, a = 0, b = 1, i, j, k;
+    int sheet, font, piece = 0, a = 0, b = 1, i, j, k;
     unsigned q;
 
-    /* Sailing, not the town sneak; and not while the map at sea is up (it
-     * shows the same labels over its towns), this frame or the one before
-     * (the labels may come before the map in a frame). */
+    if (g_lbl_pct == 100)
+        return 0;                            /* the console's size: as drawn */
+    /* Sailing, not the town sneak, and not with the map at sea up (it shows
+     * the same labels over its towns; sub_00091170 draws it when 0x4D65E4
+     * is set and 0x4D660C is not, read here as it reads them this frame). */
     if (!g_pirates_in_sea_frame || !g_pirates_sailing_frame ||
-        (g_pirates_map_seen && g_pirates_sailing_frame_no - g_pirates_map_frame_no <= 1u)) {
+        (*(volatile uint8_t *)((uintptr_t)0x004D65E4u + g_xbox_mem_offset) != 0 &&
+         *(volatile uint32_t *)((uintptr_t)0x004D660Cu + g_xbox_mem_offset) == 0)) {
         g_lbl.state = 0;
         return 0;
     }
-    sheet = handle == 0x142u && w == 128u && h == 64u && fmt == 0x06u && count == 4u;
-    font = handle == 0x142u && w == 256u && h == 256u && fmt == 0x0Eu && count <= 256u;
-    if ((!sheet && !font) || stride < 24u || (!sheet && g_lbl.state == 0)) {
-        g_lbl.state = 0;                     /* not a label's: whatever was open is done */
-        return 0;
-    }
-    if (g_lbl.frame != g_pirates_sailing_frame_no) {   /* a new frame: its marks */
-        int next = g_lbl.frame + 1u == g_pirates_sailing_frame_no;
+    if (g_lbl.frame != g_pirates_sailing_frame_no) {   /* a new frame: its labels */
+        int next;
+        pirates_label_end();
+        next = g_lbl.frame + 1u == g_pirates_sailing_frame_no;
         g_lbl.prev_n = next ? g_lbl.n : 0;
         if (next)
             memcpy(g_lbl.prev, g_lbl.cur, sizeof g_lbl.cur[0] * (size_t)g_lbl.n);
         g_lbl.n = 0;
-        g_lbl.state = 0;
         g_lbl.frame = g_pirates_sailing_frame_no;
+    }
+    sheet = handle == 0x142u && w == 128u && h == 64u && fmt == 0x06u && count == 4u;
+    font = handle == 0x142u && w == 256u && h == 256u && fmt == 0x0Eu && count <= 256u;
+    if ((!sheet && !font) || stride < 24u || (!sheet && g_lbl.state == 0)) {
+        pirates_label_end();                 /* not a label's: whatever was open is done */
+        return 0;
     }
     pirates_mat_mul(wv, world, view);
     pirates_mat_mul(m, wv, proj);
@@ -1017,7 +1153,7 @@ static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned 
         const float *v = (const float *)((const char *)vertices + (size_t)q * stride);
         ww[q] = v[0] * m[3] + v[1] * m[7] + v[2] * m[11] + m[15];
         if (!(ww[q] > 1e-6f)) {
-            g_lbl.state = 0;
+            pirates_label_end();
             return 0;
         }
         sx[q] = ((v[0] * m[0] + v[1] * m[4] + v[2] * m[8] + m[12]) / ww[q] * 0.5f + 0.5f) * 720.0f;
@@ -1034,65 +1170,61 @@ static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned 
     if (sheet) {
         piece = pirates_label_piece(u0, v0, u1, v1);
         if (!piece) {
-            g_lbl.state = 0;
+            pirates_label_end();
             return 0;
         }
     }
-    if (piece >= 1 && piece <= 9 && g_lbl.state != 1) {
-        /* A label's first piece: its anchor from the frame before, else an
-         * estimate from the piece itself. */
-        float best = PIRATES_LABEL_MATCH, ph = hi_y - lo_y;
-        int col = (piece - 1) / 3, row = (piece - 1) % 3, found = -1;
-        for (i = 0; i < g_lbl.prev_n; i++) {
-            const pirates_label_mark_t *p = &g_lbl.prev[i];
-            float d = fabsf(p->fx - lo_x) + fabsf(p->fy - lo_y);
-            if (p->key == piece && d < best) {
-                best = d;
-                found = i;
-            }
+    if (piece >= 1 && piece <= 9) {
+        int col = (piece - 1) / 3, row = (piece - 1) % 3;
+        if (g_lbl.state != 1 || (g_lbl.seen & (1u << piece))) {
+            pirates_label_end();             /* the one before had no name drawn */
+            pirates_label_begin(piece, lo_x, lo_y, hi_x, hi_y);
         }
-        if (found >= 0) {
-            g_lbl.ax = lo_x + g_lbl.prev[found].dx;
-            g_lbl.ay = lo_y + g_lbl.prev[found].dy;
-        } else {
-            g_lbl.ax = col == 0 ? hi_x + 40.0f : col == 2 ? lo_x - 40.0f : (lo_x + hi_x) * 0.5f;
-            g_lbl.ay = hi_y + 4.0f + (row == 0 ? 9.0f + ph : row == 1 ? 13.0f : 0.0f);
-        }
-        g_lbl.fx = lo_x;
-        g_lbl.fy = lo_y;
-        g_lbl.key = piece;
-        g_lbl.lo_x = lo_x; g_lbl.hi_x = hi_x; g_lbl.lo_y = lo_y; g_lbl.hi_y = hi_y;
-        g_lbl.state = 1;
-    } else if (piece >= 1 && piece <= 9) {
+        g_lbl.seen |= 1u << piece;
         if (lo_x < g_lbl.lo_x) g_lbl.lo_x = lo_x;
         if (hi_x > g_lbl.hi_x) g_lbl.hi_x = hi_x;
         if (lo_y < g_lbl.lo_y) g_lbl.lo_y = lo_y;
         if (hi_y > g_lbl.hi_y) g_lbl.hi_y = hi_y;
+        if (col == 0) g_lbl.c0 = lo_x;
+        if (col == 1) { g_lbl.mx0 = lo_x; g_lbl.mx1 = hi_x; }
+        if (col == 2) g_lbl.c2 = hi_x;
+        if (row == 0) g_lbl.r0 = lo_y;
+        if (row == 1) { g_lbl.my0 = lo_y; g_lbl.my1 = hi_y; }
+        if (row == 2) g_lbl.r2 = hi_y;
     } else if (piece == 10) {
-        /* The pointer: the tip this label hangs from, for the next frame. */
-        if (g_lbl.state != 1)
+        if (g_lbl.state != 1) {
+            pirates_label_end();
             return 0;                        /* a pointer with no box: leave it */
-        if (g_lbl.n < PIRATES_LABELS_MAX) {
-            pirates_label_mark_t *c = &g_lbl.cur[g_lbl.n++];
-            c->fx = g_lbl.fx;
-            c->fy = g_lbl.fy;
-            c->dx = (lo_x + hi_x) * 0.5f - g_lbl.fx;
-            c->dy = hi_y - g_lbl.fy;
-            c->key = g_lbl.key;
         }
+        g_lbl.seen |= PIRATES_LABEL_PTR;
+        g_lbl.px = (lo_x + hi_x) * 0.5f;
+        g_lbl.py = hi_y;
         g_lbl.state = 2;
     } else {
         /* The name: one draw, inside the box, right after the pointer (or
-         * the box, when the pointer is off the bottom of the screen). */
+         * the box, when the pointer is left out). */
         float cx = (lo_x + hi_x) * 0.5f, cy = (lo_y + hi_y) * 0.5f;
-        g_lbl.state = 0;
-        if (cx < g_lbl.lo_x || cx > g_lbl.hi_x || cy < g_lbl.lo_y || cy > g_lbl.hi_y)
+        int inside = cx >= g_lbl.lo_x && cx <= g_lbl.hi_x && cy >= g_lbl.lo_y && cy <= g_lbl.hi_y;
+        int mode = g_lbl.mode;
+        pirates_label_end();
+        if (!inside)
             return 0;
+        g_lbl.mode = mode;
     }
-    pct = pirates_sea_label_scale();
-    if (pct == 100)
-        return 0;                            /* the console's size: as drawn */
-    s = (float)pct / 100.0f;
+    if (g_lbl.mode == 0)
+        return 0;
+    memcpy(edited, vertices, (size_t)stride * count);
+    if (g_lbl.mode == 2) {                   /* left out: every vertex on the first */
+        const float *v0p = (const float *)vertices;
+        for (k = 1; k < (int)count; k++) {
+            float *v = (float *)((char *)edited + (size_t)k * stride);
+            v[0] = v0p[0]; v[1] = v0p[1]; v[2] = v0p[2];
+        }
+        return 1;
+    }
+    s = g_lbl.s;
+    if (s == 1.0f)
+        return 0;
     /* The two of the vertex's x, y, z that reach the screen (the label's
      * quads lie in x and z), and w from neither, as the round icons ask. */
     for (i = 0; i < 3; i++)
@@ -1108,7 +1240,6 @@ static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned 
     if (!(scale > 0.0f) || !(fabsf(det) > 1e-3f * scale * scale) ||
         fabsf(m[4 * a + 3]) > 1e-4f * scale || fabsf(m[4 * b + 3]) > 1e-4f * scale)
         return 0;
-    memcpy(edited, vertices, (size_t)stride * count);
     for (k = 0; k < (int)count; k++) {
         float *v = (float *)((char *)edited + (size_t)k * stride);
         float dcx = (g_lbl.ax + (sx[k] - g_lbl.ax) * s - sx[k]) * ww[k] / 360.0f;
@@ -3602,8 +3733,6 @@ static int parch_guest_hook(uint32_t va)
         break;
     }
     case 0x00091B32u:
-        g_pirates_map_frame_no = g_pirates_sailing_frame_no;   /* the map is up */
-        g_pirates_map_seen = 1;
         g_seamap.has_px = 0;
         g_seamap.in_draw = 0;
         if (parch_snap())
@@ -4558,8 +4687,10 @@ void sub_001A958A(void)
     if (ra == 0x0009190Fu || ra == 0x000A43FAu) { /* a sea frame begins */
         g_pirates_in_sea_frame = 1;
         g_pirates_sailing_frame = ra == 0x0009190Fu;
-        if (ra == 0x0009190Fu)
+        if (ra == 0x0009190Fu) {
             g_pirates_sailing_frame_no++;
+            g_lbl_pct = pirates_sea_label_scale();   /* one size a frame */
+        }
         if (ra == 0x000A43FAu)           /* the town sneak (sub_000A1E10) */
             sneak_begin_frame();
         if (ra == 0x0009190Fu) {         /* sub_00091170, the sea; 0xA43FA is the town sneak */
