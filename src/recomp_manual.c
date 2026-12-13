@@ -1194,10 +1194,10 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
      * this is cannot be told from this piece. A corner tells its box by
      * nothing but where it is, so for one, about as well is within
      * PIRATES_LABEL_AMBIG px (two labels moving a few px a frame can swap
-     * places that close): such a label is left out of the frame. That lasts
-     * one frame: once its pointer is drawn it is told by its tip and size
-     * (pirates_label_end), so by the next each of the two has a motion of
-     * its own to be placed by (below). */
+     * places that close): such a label is left out of the frame. Once its
+     * pointer is drawn it is told by its tip and size (pirates_label_end);
+     * when that settles it, it has a motion of its own to be placed by
+     * (below) and comes back the next frame, else it waits until one does. */
     if (found < 0) {
         found = found_raw;
         best = best_raw;
