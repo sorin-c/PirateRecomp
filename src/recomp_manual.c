@@ -886,8 +886,8 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
 }
 
 /* sea_label_scale (RECOMP_PIRATES_SEA_LABEL_SCALE, F2 Game "Sailing
- * labels", 100 by default, live): the size of the names over towns and
- * ships while sailing, in percent, 50 to 200 in steps of 10 (another number
+ * label scale", 100 by default, live): the size of the names over towns and
+ * ships while sailing, in percent, 0 (hidden) to 100 in steps of 10 (another number
  * is taken to the nearest step in range; anything but a number, spaces
  * around it allowed, is 100). Read at most four times a second, as
  * hide_compass, and once a frame by the frame's start (g_lbl_pct). */
@@ -909,7 +909,7 @@ static int pirates_sea_label_scale(void)
             if (end == v || *end)
                 p = 100;                     /* not a number: the default */
         }
-        p = p < 50 ? 50 : p > 200 ? 200 : p;
+        p = p < 0 ? 0 : p > 100 ? 100 : p;
         p = (p + 5) / 10 * 10;               /* as the F2 row shows it */
         read_ms = now;
         if ((int)p != pct) {
@@ -943,19 +943,18 @@ static int pirates_sea_label_scale(void)
  * recorded there, where the same piece would be) and takes the tip from
  * it. A middle-column piece gives the tip by itself (the box is centred on
  * it); a label with neither is new this frame and is left out of that one
- * frame, so it is never drawn in the wrong place (a piece near a label
- * only partly seen the frame before, at the screen's edge, is not new: it
- * is placed as well as it tells). The game's own pieces are sprites drawn
+ * frame, so it is never drawn in the wrong place; so is one that cannot be
+ * told from another label of the frame before. The game's own pieces are sprites drawn
  * one by one from a sorted list (sub_0021E820), with nothing on the guest
  * stack that names their label, so the frame before is what ties them.
  * Labels move a few px a frame; one that jumps further is new.
- * Near the edge of the screen, where the game leaves pieces out, a label
- * goes back to the console's size: below 100% as its box reaches the edge,
- * above as its tip does, so no left-out piece's gap is pulled in. */
+ * A label is always drawn at the set size or not at all, never between:
+ * one whose console-size box reaches the edge of the screen, where the
+ * game leaves its pieces out, is left out (smaller, those gaps would show
+ * inside the screen). At 0% every label is left out. */
 #define PIRATES_LABELS_MAX   48
 #define PIRATES_LABEL_MATCH  32.0f      /* buffer px a label may move in a frame */
-#define PIRATES_LABEL_NEAR   256.0f     /* buffer px from a label to its tip, at most */
-#define PIRATES_LABEL_EDGE   16.0f      /* below 100%: px from the edge where it grows back */
+#define PIRATES_LABEL_EDGE   4.0f       /* px from the edge where a label is left out */
 #define PIRATES_LABEL_AMBIG  8.0f       /* buffer px within which two labels' corners are one */
 #define PIRATES_LABEL_COL(c) (0x0Eu << 3 * (c))  /* the pieces 1 + c * 3 + r, r = 0..2 */
 #define PIRATES_LABEL_ROW(r) (0x92u << (r))      /* the pieces 1 + c * 3 + r, c = 0..2 */
@@ -972,7 +971,7 @@ static volatile int g_lbl_pct = 100;     /* sea_label_scale, read as a sailing f
 
 static struct {
     int      state;                      /* 0 none, 1 box drawn, 2 pointer drawn */
-    int      mode;                       /* 0 as drawn, 1 scaled about (ax, ay), 2 left out */
+    int      mode;                       /* 1 scaled about (ax, ay), 2 left out */
     unsigned seen;                       /* the pieces drawn, bit 1..9 box, 10 pointer */
     float    ax, ay, s;
     float    lo_x, lo_y, hi_x, hi_y;     /* the pieces drawn */
@@ -1111,9 +1110,9 @@ static int pirates_label_fits(int col, int row, float lo_x, float lo_y, float hi
  * is scaled, or whether it is left out of this frame. */
 static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, float hi_y)
 {
-    int col = (piece - 1) / 3, row = (piece - 1) % 3, i, found = -1, found_raw = -1, near = 0;
+    int col = (piece - 1) / 3, row = (piece - 1) % 3, i, found = -1, found_raw = -1;
     float best = PIRATES_LABEL_MATCH, best_raw = PIRATES_LABEL_MATCH, s = (float)g_lbl_pct / 100.0f,
-          o, t, bx0, bx1, by0, by1;
+          bx0, bx1, by0, by1;
 
     g_lbl.state = 1;
     g_lbl.seen = 0;
@@ -1126,12 +1125,8 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
         float d;
         if (p->claimed)
             continue;                        /* another label's */
-        if (p->known != 3) {
-            if (fabsf(p->ax - (lo_x + hi_x) * 0.5f) + fabsf(p->ay - (lo_y + hi_y) * 0.5f) <
-                PIRATES_LABEL_NEAR)
-                near = 1;                    /* a label only partly known: may be this one */
-            continue;
-        }
+        if (p->known != 3)
+            continue;                        /* only partly seen: not matched */
         if ((col == 1 && fabsf(hi_x - lo_x - (p->bw - 26.0f)) > 2.0f) ||
             (row == 1 && fabsf(hi_y - lo_y - (p->bh - 26.0f)) > 2.0f))
             continue;                        /* not its size */
@@ -1202,22 +1197,15 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
         bx1 = col == 1 ? hi_x + 13.0f : fmaxf(hi_x, 2.0f * g_lbl.ax - lo_x);
         by0 = g_lbl.ay - 39.0f;
         by1 = g_lbl.ay - 4.0f;
-        if (found == -2 || (col != 1 && near))
-            g_lbl.mode = 0;                  /* unsure where its tip is: as drawn */
-        else if (col != 1)
-            g_lbl.mode = 2;                  /* new: left out of this one frame */
+        if (found == -2 || col != 1)
+            g_lbl.mode = 2;                  /* new or unsure: left out of this one frame */
     }
-    /* Back toward the console's size at the screen's edge, where the game
-     * leaves out pieces: below 100% as the box reaches it (a smaller box
-     * would pull those gaps in), above as the tip does (a bigger box would
-     * push the pieces between the tip and the edge in). */
-    if (s < 1.0f)
-        o = fmaxf(fmaxf(-bx0, bx1 - 720.0f), fmaxf(-by0, fmaxf(by1, g_lbl.ay) - 480.0f));
-    else
-        o = fmaxf(fmaxf(-g_lbl.ax, g_lbl.ax - 720.0f), fmaxf(-g_lbl.ay, g_lbl.ay - 480.0f));
-    t = (o + PIRATES_LABEL_EDGE) / PIRATES_LABEL_EDGE;
-    t = t < 0.0f ? 0.0f : t > 1.0f ? 1.0f : t;
-    g_lbl.s = s + (1.0f - s) * t;
+    /* At the screen's edge the game leaves out pieces: the label is left
+     * out while its console-size box is that close to it. */
+    if (fmaxf(fmaxf(-bx0, bx1 - 720.0f), fmaxf(-by0, fmaxf(by1, g_lbl.ay) - 480.0f)) >
+            -PIRATES_LABEL_EDGE || s <= 0.0f)
+        g_lbl.mode = 2;
+    g_lbl.s = s;
 }
 
 static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
@@ -1309,12 +1297,13 @@ static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned 
     } else if (piece == 10) {
         if (g_lbl.state != 1) {
             pirates_label_end();
-            return 0;                        /* a pointer with no box: leave it */
-        }
+            g_lbl.mode = 2;                  /* a pointer with no box: its box was left out */
+        } else {
         g_lbl.seen |= PIRATES_LABEL_PTR;
         g_lbl.px = (lo_x + hi_x) * 0.5f;
         g_lbl.py = hi_y;
         g_lbl.state = 2;
+        }
     } else {
         /* The name: one draw, inside the box, right after the pointer (or
          * the box, when the pointer is left out). */

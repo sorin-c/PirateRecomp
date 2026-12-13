@@ -1,26 +1,15 @@
 diff --git a/src/hle/hle_settings_menu.c b/src/hle/hle_settings_menu.c
-index f992bdd..9197eea 100644
+index f992bdd..cca982b 100644
 --- a/src/hle/hle_settings_menu.c
 +++ b/src/hle/hle_settings_menu.c
-@@ -103,8 +103,8 @@ typedef struct {
-     int title;                           /* the title's own line: shown only if known */
-     int experimental;
-     int n;
--    const char *vals[12];                /* as written to the file */
--    const char *names[12];               /* as shown */
-+    const char *vals[16];                /* as written to the file */
-+    const char *names[16];               /* as shown */
-     const char *help;
- } Item;
- 
 @@ -239,6 +239,10 @@ static const Item ITEMS[] = {
      { TAB_GAME, "HUD", "Hide compass", "hide_compass", "RECOMP_PIRATES_HIDE_COMPASS", LIVE_TITLE, 1, 0, 2,
        { "0", "1" }, { "Off", "On" },
        "Hides the compass and its needle, at sea and in ship battles." },
-+    { TAB_GAME, "HUD", "Sailing labels", "sea_label_scale", "RECOMP_PIRATES_SEA_LABEL_SCALE", LIVE_TITLE, 1, 0, 16,
-+      { "50", "60", "70", "80", "90", "100", "110", "120", "130", "140", "150", "160", "170", "180", "190", "200" },
-+      { "50%", "60%", "70%", "80%", "90%", "100%", "110%", "120%", "130%", "140%", "150%", "160%", "170%", "180%", "190%", "200%" },
-+      "The size of the names shown over towns and ships while sailing." },
++    { TAB_GAME, "HUD", "Sailing label scale", "sea_label_scale", "RECOMP_PIRATES_SEA_LABEL_SCALE", LIVE_TITLE, 1, 0, 11,
++      { "0", "10", "20", "30", "40", "50", "60", "70", "80", "90", "100" },
++      { "0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%" },
++      "The size of the names shown over towns and ships while sailing. 0% hides them." },
      { TAB_GAME, "Sound", "Sound", "mute", "RECOMP_MUTE", LIVE_NONE, 1, 0, 2,
        { "0", "1" }, { "On", "Off" },
        "Turns all of the game's sound off." },
@@ -28,8 +17,8 @@ index f992bdd..9197eea 100644
              (strcmp(v, "2") == 0 || strcmp(v, "4") == 0 || strcmp(v, "mirror") == 0 ||
               strcmp(v, "improved") == 0))
              v = "clear";
-+        /* sea_label_scale as the game reads it: 50 to 200, to the nearest
-+         * 10 (a hand-edited 155 is 160, 300 is 200). */
++        /* sea_label_scale as the game reads it: 0 to 100, to the nearest
++         * 10 (a hand-edited 45 is 50, 200 is 100). */
 +        if (v && *v && strcmp(it->key, "sea_label_scale") == 0) {
 +            char *end;
 +            long p = strtol(v, &end, 10);
@@ -38,7 +27,7 @@ index f992bdd..9197eea 100644
 +                    end++;
 +            if (end == v || *end)
 +                p = 100;                     /* not a number: the default */
-+            p = p < 50 ? 50 : p > 200 ? 200 : p;
++            p = p < 0 ? 0 : p > 100 ? 100 : p;
 +            snprintf(buf, sizeof buf, "%ld", (p + 5) / 10 * 10);
 +            v = buf;
 +        }

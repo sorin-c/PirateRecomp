@@ -202,15 +202,16 @@ Every change is written to `pirates.ini` straight away, keeping its comments.
   once): `1` hides the compass and its needle, at sea and in ship
   battles, in both HUD layouts, at 4:3 and in widescreen, and in the
   sailing view behind the ship. `0`, the default, shows it.
-- **Sailing labels.** `sea_label_scale` (F2 Game tab "Sailing labels",
-  applies at once): the size of the names drawn over towns and ships
-  while sailing, in percent, from `50` to `200` in steps of 10; `100`,
-  the default, is the console's size. Another number is taken to the
-  nearest step in range; anything else is 100. Each label grows or
-  shrinks about the tip of its pointer. Near the edge of the screen,
-  where the game leaves out the parts of a label that would be cut, a
-  label goes back to the console's size, and a label that has just
-  appeared is left out for one frame while its place is found. The sea
+- **Sailing label scale.** `sea_label_scale` (F2 Game tab "Sailing label
+  scale", applies at once): the size of the names drawn over towns and
+  ships while sailing, in percent, from `0` to `100` in steps of 10; `100`,
+  the default, is the console's size and `0` hides them. Another number is
+  taken to the nearest step in range; anything else is 100. Each label
+  shrinks about the tip of its pointer and is always drawn at the set
+  size, never in between. Near the edge of the screen, where the game
+  leaves out the parts of a label that would be cut, the label is not
+  drawn, and a label that has just appeared is left out for one frame
+  while its place is found. The sea
   map, menus, battles, the HUD and the plain names of far-off towns are
   unchanged.
 - **Resolution.** `resolution` is how tall the picture is rendered:
@@ -252,7 +253,7 @@ defaults. Every line names the environment variable that overrides it, so a
 | `resolution` | `native` | Picture height: `native` (the display's), `480`, `720`, `1080`, `1440`, `2160`, `2880` or `4320`. |
 | `hud_layout` | `edges` | Widescreen HUD: `edges` (corners) or `centered` (the console's middle 4:3). |
 | `hide_compass` | `0` | `1` hides the compass at sea and in ship battles. |
-| `sea_label_scale` | `100` | Size of the town and ship names while sailing, in percent (`50` to `200`, steps of 10). |
+| `sea_label_scale` | `100` | Size of the town and ship names while sailing, in percent (`0` to `100`, steps of 10; `0` hides them). |
 | `frame_cap` | `adaptive` | `adaptive` (as the console), `60`, `30` or `0` (off). |
 | `frame_interp` | `1` | `1` off, `2` shows 60 where the game runs at 30. |
 | `game_fps` | `30` | Experimental: frames a second in every scene (`30`/`console` each scene at the console rate, `0` unlocked). |
