@@ -1,28 +1,30 @@
 diff --git a/docs/technical/self-build-release.md b/docs/technical/self-build-release.md
-index ad5caf1..a10ab29 100644
+index ad5caf1..0704cc3 100644
 --- a/docs/technical/self-build-release.md
 +++ b/docs/technical/self-build-release.md
 @@ -60,6 +60,8 @@ game/            the extracted image, or a mirror of links to the folder
  <exe>            the game, beside game/, where its main.c looks
  libdxcompiler.so a link to the release's, beside the game, where the renderer looks
  project/ pipe/ build/ zig-cache/ tmp/   the build, kept for incremental rebuilds
-+zig-lib/         a mirror of the release's zig/lib, for ZIG_LIB_DIR
-+release-files.json  size, date and SHA-256 of the release's toolchain/ and engine/
++zig-lib/         a mirror of the release's zig/lib, for ZIG_LIB_DIR (zig-lib.json: what it holds)
++release-files.json  SHA-256 and date of the release's toolchain/ and engine/ files
  source.json      what was chosen (an image's size and time, to skip re-extraction)
  build.json       what it was built from: release version, XBE SHA-1
  build.log        everything the tools printed: the file to attach to a bug report
-@@ -68,6 +70,21 @@ build.lock       held during a build; a dead build's is taken over
+@@ -68,6 +70,23 @@ build.lock       held during a build; a dead build's is taken over
  
  About 450 MB besides the game files for TimeSplitters 2.
  
 +A newer release unpacked in the same place (an update) builds into the same
 +folder, incrementally. Unpacking dates every file anew, and Ninja goes by
-+dates (zig's own headers are in every generated file's depfile), so before
-+building, `xboxrecomp-build` gives each release file whose content has not
-+changed its old date back and dates a changed one now (`release-files.json`).
-+zig keys the C and C++ runtimes it builds on the identity of its library
-+files, not only their content, so it is pointed at `zig-lib/`, which changes
-+only where the release did. The lift records its inputs and outputs
++dates, so before building, `xboxrecomp-build` gives each toolchain and engine
++file whose content has not changed its old date back and dates a changed one
++now (`release-files.json`), going by the release's own list of their SHA-256s
++(`files.json`, written by `make_release.py`: hashing 24,000 freshly unpacked
++files on Windows takes over a minute of Defender scanning). A release without
++a usable list builds afresh. zig keys the C and C++ runtimes it builds on the
++identity of its library files, not only their content, so it is pointed at
++`zig-lib/`, a copy kept by content that changes only where the release did. The lift records its inputs and outputs
 +(`tools/recomp/lift_cache.py`) and is skipped when neither changed;
 +`RECOMP_LIFT_CACHE=0` lifts anyway. While the lift runs, a tiny C, C++ and
 +resource build fills an empty zig cache (`tmp/warm.log`), work a first build
@@ -34,21 +36,32 @@ index ad5caf1..a10ab29 100644
  
  In the Freedesktop SDK on SteamOS (with the `llvm22` and `rust-stable`
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index b8edfae..3f2fdfa 100644
+index b8edfae..872f7d2 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -1075,6 +1075,10 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
+@@ -1074,7 +1074,20 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
+         if src.is_dir() {
              sync_tree(&src, &dst)?;
          } else if fs::read(&dst).ok() != fs::read(&src).ok() {
-             fs::copy(&src, &dst).or_else(|e| fail(format!("cannot copy {}: {e}", src.display())))?;
+-            fs::copy(&src, &dst).or_else(|e| fail(format!("cannot copy {}: {e}", src.display())))?;
 +            // Dated now, not with the release's date (which a copy keeps on
 +            // Windows and an unpacker may have kept from the archive): the
 +            // build must see it as newer than what it built from the old one.
-+            touch_now(&dst).or_else(|e| fail(format!("cannot date {}: {e}", dst.display())))?;
++            // Copied and dated beside it, then moved in, so a copy cut short
++            // never stands there with the new content and an old date.
++            let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
++            let tmp = to.join(format!(".{name}.part"));
++            fs::copy(&src, &tmp)
++                .and_then(|_| touch_now(&tmp))
++                .and_then(|_| fs::rename(&tmp, &dst))
++                .or_else(|e| {
++                    let _ = fs::remove_file(&tmp);
++                    fail(format!("cannot copy {}: {e}", src.display()))
++                })?;
          }
      }
      Ok(())
-@@ -1256,7 +1260,328 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
+@@ -1256,7 +1269,424 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
      Ok(())
  }
  
@@ -80,66 +93,72 @@ index b8edfae..3f2fdfa 100644
 +    id
 +}
 +
-+/// One file of the release the build reads: its size, date and content.
-+#[derive(Serialize, Deserialize, Clone, PartialEq, Debug)]
-+struct Dated {
-+    size: u64,
-+    mtime_ns: u64,
-+    sha256: String,
++/// The release's own list of its toolchain and engine files (files.json,
++/// written by make_release.py): each file's size and SHA-256. The builder
++/// reads it instead of hashing the files itself, which on Windows means
++/// opening 24,000 freshly unpacked files that Defender then scans: over a
++/// minute, as long as the compile an update saves.
++#[derive(Deserialize)]
++struct ReleaseFileList {
++    format: u32,
++    files: std::collections::BTreeMap<String, (u64, String)>,
 +}
 +
-+/// What the last build saw of the release: release-files.json.
++/// What the last build saw of the release: release-files.json in the build
++/// folder, each file's SHA-256 and the date it was given.
 +#[derive(Serialize, Deserialize, Default)]
 +struct ReleaseFiles {
 +    root: String,
-+    files: std::collections::BTreeMap<String, Dated>,
++    files: std::collections::BTreeMap<String, (String, u64)>,
 +}
 +
-+/// The release folders whose files a build reads by date: the compiler's
-+/// own headers and libraries (Ninja's depfiles list zig's libc headers) and
-+/// the engine (its headers, libraries and CMake package).
-+const DATED_TREES: [&str; 2] = ["toolchain", "engine"];
++/// The release folders a build reads by date: the compiler (its headers and
++/// runtime sources) and the engine (headers, libraries, CMake package).
++const DATED_TREES: [&str; 2] = ["toolchain/", "engine/"];
 +
 +fn mtime_ns(m: &fs::Metadata) -> u64 {
 +    m.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok())
 +        .map(|d| d.as_nanos() as u64).unwrap_or(0)
 +}
 +
++/// A file's date, set through a handle opened for its attributes only, so
++/// nothing reads (and no scanner scans) the file.
 +fn set_mtime(path: &Path, when: std::time::SystemTime) -> io::Result<()> {
-+    fs::OpenOptions::new().write(true).open(path)?.set_modified(when)
++    let mut o = fs::OpenOptions::new();
++    #[cfg(windows)]
++    {
++        use std::os::windows::fs::OpenOptionsExt;
++        o.access_mode(0x0100);                      // FILE_WRITE_ATTRIBUTES
++    }
++    #[cfg(not(windows))]
++    o.write(true);
++    o.open(path)?.set_modified(when)
 +}
 +
 +fn touch_now(path: &Path) -> io::Result<()> {
 +    set_mtime(path, std::time::SystemTime::now())
 +}
 +
-+fn sha256_hex(path: &Path) -> io::Result<String> {
-+    use sha2::{Digest, Sha256};
-+    let mut f = File::open(path)?;
-+    let mut h = Sha256::new();
-+    let mut buf = vec![0u8; 1 << 20];
-+    loop {
-+        let n = f.read(&mut buf)?;
-+        if n == 0 {
-+            break;
-+        }
-+        h.update(&buf[..n]);
-+    }
-+    Ok(format!("{:x}", h.finalize()))
++/// A path of files.json ("toolchain/zig/lib/...") under a folder.
++fn listed_path(base: &Path, rel: &str) -> PathBuf {
++    rel.split('/').fold(base.to_path_buf(), |p, c| p.join(c))
 +}
 +
-+fn dated_files(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) {
-+    let Ok(entries) = fs::read_dir(dir) else { return };
-+    for e in entries.flatten() {
-+        let name = e.file_name().to_string_lossy().into_owned();
-+        let rel = format!("{rel}/{name}");
-+        let Ok(ft) = e.file_type() else { continue };
-+        if ft.is_dir() {
-+            dated_files(&e.path(), &rel, out);
-+        } else if ft.is_file() {
-+            out.push((rel, e.path()));
++/// The release's file list, when it has one that matches its files (every
++/// listed file there, a plain file, of the listed size).
++fn release_file_list(r: &Path) -> Option<ReleaseFileList> {
++    let list: ReleaseFileList = read_json(&r.join("files.json"))?;
++    if list.format != 1 {
++        return None;
++    }
++    for (rel, (size, _)) in &list.files {
++        let ok = fs::symlink_metadata(listed_path(r, rel))
++            .is_ok_and(|m| m.is_file() && m.len() == *size);
++        if !ok {
++            return None;
 +        }
 +    }
++    Some(list)
 +}
 +
 +/// Make the dates of the release's files say what their contents say, so a
@@ -147,70 +166,70 @@ index b8edfae..3f2fdfa 100644
 +///
 +/// Unpacking a release, the launcher's update or anyone's, dates every file
 +/// anew (or keeps the archive's dates, which can be older than the last
-+/// build). Ninja and CMake go by dates: zig's own C headers in every
-+/// generated file's depfile made each update recompile all of it, about a
-+/// minute, for headers that had not changed. So the last build's view is
-+/// kept (release-files.json: size, date and SHA-256 of each file), and here
-+/// a file whose content is the same gets its old date back, while a file
-+/// that is new or changed is dated now, newer than anything built from the
-+/// old one. Hashing happens only for a file whose size or date moved, so a
-+/// build with nothing unpacked costs a walk of the folders.
++/// build). Ninja and CMake go by dates, so every update rebuilt everything
++/// that read an engine or compiler file, unchanged or not. So the last
++/// build's view is kept (release-files.json), and here a file whose
++/// SHA-256 in the release's list is the one it had gets its old date back,
++/// while a file that is new or changed is dated now, newer than anything
++/// built from the old one.
 +///
-+/// Returns whether the build folder can be kept: not when there is no view
-+/// of this release folder yet, or when a changed file could not be dated
-+/// now (the build would not see it).
-+fn settle_release_dates(r: &Path, user: &Path) -> bool {
++/// The build folder is removed here, before anything else runs, when it
++/// cannot be kept: there is no view of this release folder yet, the release
++/// has no usable list, or a changed file could not be dated. Removed now
++/// rather than at the compile, so a build that stops in between (a failed
++/// lift) cannot leave the next one a folder this view no longer describes.
++///
++/// Returns the release's list when the build may use it (the zig mirror).
++fn settle_release_dates(r: &Path, user: &Path) -> Result<Option<ReleaseFileList>, Failure> {
++    let bdir = user.join("build");
 +    let path = user.join("release-files.json");
++    let Some(list) = release_file_list(r) else {
++        let _ = fs::remove_file(&path);
++        remove_owned(&bdir)?;
++        return Ok(None);
++    };
 +    let old: ReleaseFiles = read_json(&path).unwrap_or_default();
 +    let root = r.display().to_string();
 +    let known = old.root == root;
-+    let mut keep = known;
-+    let mut files = Vec::new();
-+    for t in DATED_TREES {
-+        dated_files(&r.join(t), t, &mut files);
-+    }
-+    files.sort();
++    let mut fresh = !known;
 +    let mut new = ReleaseFiles { root, files: Default::default() };
-+    for (rel, p) in files {
-+        let Ok(m) = fs::metadata(&p) else { keep = false; continue };
-+        let (size, mtime) = (m.len(), mtime_ns(&m));
-+        let was = if known { old.files.get(&rel) } else { None };
-+        if let Some(w) = was {
-+            if w.size == size && w.mtime_ns == mtime {
-+                new.files.insert(rel, w.clone());
-+                continue;
-+            }
++    for (rel, (_, sha)) in &list.files {
++        if !DATED_TREES.iter().any(|t| rel.starts_with(t)) {
++            continue;
 +        }
-+        let Ok(sha) = sha256_hex(&p) else { keep = false; continue };
-+        let entry = match was {
-+            // The same file, unpacked again: its old date back. If that
-+            // fails it keeps the new one and the build just does more.
-+            Some(w) if w.sha256 == sha && w.size == size => {
-+                let back = UNIX_EPOCH + std::time::Duration::from_nanos(w.mtime_ns);
-+                if set_mtime(&p, back).is_ok() {
-+                    w.clone()
++        let p = listed_path(r, rel);
++        let now = fs::metadata(&p).map(|m| mtime_ns(&m)).unwrap_or(0);
++        let date = match old.files.get(rel) {
++            Some((was_sha, was)) if known && was_sha == sha => {
++                // The same file: its old date back. If that fails it keeps
++                // the new one, recorded, and the build only does more.
++                if now == *was
++                    || set_mtime(&p, UNIX_EPOCH + std::time::Duration::from_nanos(*was)).is_ok() {
++                    *was
 +                } else {
-+                    Dated { size, mtime_ns: mtime, sha256: sha }
++                    now
 +                }
 +            }
-+            // New or changed: dated now, unless this is the first look.
++            // New or changed: dated now, unless this is the first look
++            // (the build folder goes then anyway).
 +            _ if known => {
 +                if touch_now(&p).is_err() {
-+                    keep = false;
++                    fresh = true;
 +                }
-+                let mtime = fs::metadata(&p).map(|m| mtime_ns(&m)).unwrap_or(mtime);
-+                Dated { size, mtime_ns: mtime, sha256: sha }
++                fs::metadata(&p).map(|m| mtime_ns(&m)).unwrap_or(now)
 +            }
-+            _ => Dated { size, mtime_ns: mtime, sha256: sha },
++            _ => now,
 +        };
-+        new.files.insert(rel, entry);
++        new.files.insert(rel.clone(), (sha.clone(), date));
++    }
++    if fresh {
++        remove_owned(&bdir)?;
 +    }
 +    if write_json(&path, &new).is_err() {
-+        // Without the view the next build cannot tell what changed.
++        // The next build then has no view and starts again.
 +        let _ = fs::remove_file(&path);
-+        keep = false;
 +    }
-+    keep
++    Ok(Some(list))
 +}
 +
 +/// zig's own library folder (its C headers, and the sources of the C and C++
@@ -218,82 +237,178 @@ index b8edfae..3f2fdfa 100644
 +/// ZIG_LIB_DIR. zig keys its built runtimes on the identity of these files,
 +/// not only their content: unpacked again by an update, even unchanged,
 +/// they made it rebuild libc++, libc++abi, libunwind and MinGW's runtime,
-+/// about 25 s, on every update. The mirror changes only where the release
-+/// changed, so its files stay the same files. Run after
-+/// settle_release_dates, which gives an unchanged file its old date back:
-+/// a file whose size and date match the mirror's is left alone, any other
-+/// copied (with the release's date), and one the release no longer has
-+/// removed. About 180 MB, 4 s the first time.
-+fn mirror_zig_lib(tc: &Path, user: &Path) -> Result<PathBuf, String> {
-+    fn walk(src: &Path, dst: &Path) -> Result<(), String> {
-+        fs::create_dir_all(dst).map_err(|e| format!("cannot create {}: {e}", dst.display()))?;
-+        let mut wanted = HashSet::new();
-+        let entries = fs::read_dir(src).map_err(|e| format!("cannot read {}: {e}", src.display()))?;
-+        for e in entries.flatten() {
-+            let name = e.file_name();
-+            let (s, d) = (e.path(), dst.join(&name));
-+            wanted.insert(name);
-+            let ft = e.file_type().map_err(|e| format!("{}: {e}", s.display()))?;
-+            if ft.is_dir() {
-+                if d.is_file() {
-+                    let _ = fs::remove_file(&d);
-+                }
-+                walk(&s, &d)?;
-+            } else if ft.is_file() {
-+                let sm = fs::metadata(&s).map_err(|e| format!("{}: {e}", s.display()))?;
-+                let same = fs::metadata(&d).ok().is_some_and(|dm| dm.is_file()
-+                    && dm.len() == sm.len() && mtime_ns(&dm) == mtime_ns(&sm));
-+                if !same {
-+                    if d.is_dir() {
-+                        remove_owned(&d).map_err(|f| f.message)?;
-+                    }
-+                    fs::copy(&s, &d).map_err(|e| format!("cannot copy {}: {e}", s.display()))?;
-+                    let when = sm.modified().map_err(|e| format!("{}: {e}", s.display()))?;
-+                    set_mtime(&d, when).map_err(|e| format!("cannot date {}: {e}", d.display()))?;
-+                }
-+            }
++/// about 25 s, on every update. The mirror is kept by content, from the
++/// release's list (zig-lib.json records the SHA-256 of each file it holds):
++/// a file is copied only when the release's differs, so the others stay
++/// the same files, with the same dates. Anything else in it, links
++/// included, is removed without following them. About 180 MB, 19,500 files.
++fn mirror_zig_lib(r: &Path, user: &Path, list: &ReleaseFileList) -> Result<PathBuf, String> {
++    const PREFIX: &str = "toolchain/zig/lib/";
++    let wanted: std::collections::BTreeMap<&str, &(u64, String)> = list.files.iter()
++        .filter_map(|(k, v)| k.strip_prefix(PREFIX).map(|rel| (rel, v)))
++        .collect();
++    if wanted.is_empty() {
++        return Err("the release lists no zig library files".into());
++    }
++    let dst = user.join("zig-lib");
++    let record_path = user.join("zig-lib.json");
++    // Not a link, and not a file.
++    if let Ok(m) = fs::symlink_metadata(&dst) {
++        if !m.is_dir() {
++            remove_owned(&dst).map_err(|f| f.message)?;
 +        }
-+        for e in fs::read_dir(dst).map_err(|e| format!("cannot read {}: {e}", dst.display()))?.flatten() {
-+            if !wanted.contains(&e.file_name()) {
++    }
++    fs::create_dir_all(&dst).map_err(|e| format!("cannot create {}: {e}", dst.display()))?;
++    // Remove what the release does not have, links never followed.
++    fn prune(dir: &Path, rel: &str, wanted: &std::collections::BTreeMap<&str, &(u64, String)>)
++        -> Result<(), String>
++    {
++        let entries = fs::read_dir(dir).map_err(|e| format!("cannot read {}: {e}", dir.display()))?;
++        for e in entries.flatten() {
++            let name = e.file_name().to_string_lossy().into_owned();
++            let rel = if rel.is_empty() { name } else { format!("{rel}/{name}") };
++            let ft = e.file_type().map_err(|err| format!("{}: {err}", e.path().display()))?;
++            if ft.is_dir() && !ft.is_symlink() {
++                prune(&e.path(), &rel, wanted)?;
++            } else if ft.is_symlink() || !wanted.contains_key(rel.as_str()) {
 +                remove_owned(&e.path()).map_err(|f| f.message)?;
 +            }
 +        }
 +        Ok(())
 +    }
-+    // Used only once it is whole (Ok): a mirror cut short is finished by
-+    // the next build, and meanwhile zig uses its own folder.
-+    let dst = user.join("zig-lib");
-+    walk(&tc.join("zig").join("lib"), &dst)?;
++    prune(&dst, "", &wanted)?;
++    let mut record: std::collections::BTreeMap<String, String> =
++        read_json(&record_path).unwrap_or_default();
++    let src_base = listed_path(r, PREFIX.trim_end_matches('/'));
++    let mut changed = false;
++    for (rel, (size, sha)) in &wanted {
++        let d = listed_path(&dst, rel);
++        let same = record.get(*rel) == Some(sha)
++            && fs::symlink_metadata(&d).is_ok_and(|m| m.is_file() && m.len() == *size);
++        if same {
++            continue;
++        }
++        let parent = d.parent().expect("a listed file has a folder");
++        fs::create_dir_all(parent).map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
++        // Beside it, then moved in: a copy cut short never stands as the file.
++        let tmp = parent.join(format!(".{}.part", d.file_name().unwrap().to_string_lossy()));
++        fs::copy(listed_path(&src_base, rel), &tmp)
++            .and_then(|_| fs::rename(&tmp, &d))
++            .map_err(|e| { let _ = fs::remove_file(&tmp); format!("cannot copy {rel}: {e}") })?;
++        record.insert(rel.to_string(), sha.clone());
++        changed = true;
++    }
++    record.retain(|k, _| wanted.contains_key(k.as_str()));
++    if changed || !record_path.is_file() {
++        write_json(&record_path, &record).map_err(|f| f.message)?;
++    }
 +    Ok(dst)
 +}
++
++/// The zig processes the warming started, so a build that stops waiting for
++/// it (a failed lift, or past WARM_WAIT) can end them: none outlives the
++/// build or its lock.
++#[derive(Clone, Default)]
++struct WarmJobs(Arc<Mutex<(bool, Vec<std::process::Child>)>>);
++
++impl WarmJobs {
++    /// Start one, its output appended to log; None once abandoned.
++    fn spawn(&self, mut cmd: Command, log: &Path) -> Option<u32> {
++        let mut g = self.0.lock().unwrap();
++        if g.0 {
++            return None;
++        }
++        let out = fs::OpenOptions::new().create(true).append(true).open(log).ok()?;
++        let err = out.try_clone().ok()?;
++        #[cfg(windows)]
++        {
++            use std::os::windows::process::CommandExt;
++            cmd.creation_flags(0x0800_0000);        // CREATE_NO_WINDOW
++        }
++        let child = cmd.stdin(Stdio::null()).stdout(out).stderr(err).spawn().ok()?;
++        let id = child.id();
++        g.1.push(child);
++        Some(id)
++    }
++
++    /// Wait for the one with this id: whether it succeeded.
++    fn wait(&self, id: u32) -> bool {
++        loop {
++            {
++                let mut g = self.0.lock().unwrap();
++                let Some(i) = g.1.iter().position(|c| c.id() == id) else { return false };
++                match g.1[i].try_wait() {
++                    Ok(Some(status)) => {
++                        g.1.remove(i);
++                        return status.success();
++                    }
++                    Ok(None) => {}
++                    Err(_) => {
++                        g.1.remove(i);
++                        return false;
++                    }
++                }
++            }
++            std::thread::sleep(std::time::Duration::from_millis(20));
++        }
++    }
++
++    /// No more started, and those running ended.
++    fn abandon(&self) {
++        let mut g = self.0.lock().unwrap();
++        g.0 = true;
++        for c in g.1.iter_mut() {
++            let _ = c.kill();
++            let _ = c.wait();
++        }
++        g.1.clear();
++    }
++}
++
++/// What the warming hands the build: zig's mirrored library folder when it
++/// is whole, and how the warming went.
++type Warmed = (Option<PathBuf>, Result<(), String>);
 +
 +/// The first build with an empty zig cache (a new player, a moved build
 +/// folder, RecompLauncher's own folder) waits for zig to build its C and
 +/// C++ runtime libraries, about 25 s inside CMake's compiler check, and its
 +/// resource compiler, about 25 s in front of the link for the game's icon.
 +/// None of that needs the lifted code, so it is started here, beside the
-+/// lift (about 40 s of mostly one core): a tiny program in each language and
-+/// a tiny resource, compiled and linked as CMake and Ninja will, put them in
-+/// the cache, and the build that follows finds them there. With a warm
-+/// cache this takes about a second. Best effort: a failure here is logged
-+/// (tmp/warm.log, tmp/warm-rc.log) and the build goes on as it would have.
-+/// What the warming hands the build: zig's mirrored library folder when it
-+/// is whole, and how the warming went.
-+type Warmed = (Option<PathBuf>, Result<(), String>);
-+
-+fn warm_toolchain(release: &Release, user: &Path) -> std::sync::mpsc::Receiver<Warmed> {
-+    let tc = release.dir.join("toolchain");
++/// lift (about 40 s of mostly one core): zig's library folder is mirrored
++/// (mirror_zig_lib), then a tiny program in each language and a tiny
++/// resource, compiled and linked as CMake and Ninja will, put them in the
++/// cache, and the build that follows finds them there. With a warm cache it
++/// takes a few seconds, still beside the lift. Best effort: a failure here
++/// is logged (tmp/warm-<pid>.log) and the build goes on as it would have.
++fn warm_toolchain(release: &Release, user: &Path, list: Option<ReleaseFileList>, jobs: WarmJobs)
++    -> std::sync::mpsc::Receiver<Warmed>
++{
++    let r = release.dir.clone();
++    let tc = r.join("toolchain");
 +    let zig_cache = user.join("zig-cache");
-+    let dir = user.join("tmp").join("warm");
++    let tmp = user.join("tmp");
 +    let user = user.to_path_buf();
 +    let (tx, rx) = std::sync::mpsc::channel();
 +    std::thread::spawn(move || {
-+        let lib = mirror_zig_lib(&tc, &user);
++        // Each run its own scratch: a zig left from a run that stopped may
++        // still hold an old one, which is cleared once it is free.
++        let pid = std::process::id();
++        let dir = tmp.join(format!("warm-{pid}"));
++        let log = tmp.join(format!("warm-{pid}.log"));
++        for e in fs::read_dir(&tmp).into_iter().flatten().flatten() {
++            let name = e.file_name().to_string_lossy().into_owned();
++            if name.starts_with("warm") && !name.starts_with(&format!("warm-{pid}")) {
++                let _ = remove_owned(&e.path());
++            }
++        }
++        let lib = match &list {
++            Some(l) => mirror_zig_lib(&r, &user, l),
++            None => Err("the release has no file list".into()),
++        };
 +        let zig_lib = lib.as_ref().ok().cloned();
 +        let result = (|| -> Result<(), String> {
 +            let _ = remove_owned(&dir);
 +            fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-+            let log = dir.with_file_name("warm.log");
 +            let _ = fs::write(&log, "");
 +            let src = |name: &str, text: &str| -> Result<PathBuf, String> {
 +                let p = dir.join(name);
@@ -302,63 +417,58 @@ index b8edfae..3f2fdfa 100644
 +            };
 +            let c = src("warm.c", "int main(void) { return 0; }\n")?;
 +            let cxx = src("warm.cpp", "#include <string>\nint main() { return (int)std::string(\"x\").size() - 1; }\n")?;
-+            let mut jobs: Vec<Command> = Vec::new();
++            let env = |c: &mut Command| {
++                c.current_dir(&dir)
++                    .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
++                match &zig_lib {
++                    Some(l) => { c.env("ZIG_LIB_DIR", l); }
++                    None => { c.env_remove("ZIG_LIB_DIR"); }
++                }
++            };
++            // The resource compiler is one long job of its own: beside the rest.
++            let rc_job = if cfg!(windows) {
++                let script = src("warm.rc", "STRINGTABLE\nBEGIN\n  1, \"warm\"\nEND\n")?;
++                let mut c = Command::new(tool(&tc, "bin/zrc"));
++                c.arg("/fo").arg(dir.join("warm.res")).arg(&script);
++                env(&mut c);
++                Some(jobs.spawn(c, &log).ok_or("cannot start zig rc")?)
++            } else {
++                None
++            };
 +            // As CMake's compiler check does (no flags), then as the game's
 +            // link does (Release flags, the C++ driver, a windowed program).
++            let mut cmds = Vec::new();
 +            let mut cc = Command::new(tool(&tc, "bin/zcc"));
 +            cc.arg(&c).arg("-o").arg(dir.join(exe_name("warm_c")));
-+            jobs.push(cc);
++            cmds.push(cc);
 +            let mut cxx_id = Command::new(tool(&tc, "bin/zc++"));
 +            cxx_id.arg(&cxx).arg("-o").arg(dir.join(exe_name("warm_cxx")));
-+            jobs.push(cxx_id);
++            cmds.push(cxx_id);
 +            let mut link = Command::new(tool(&tc, "bin/zc++"));
 +            link.args(["-O3", "-DNDEBUG"]);
 +            if cfg!(windows) {
 +                link.arg("-mwindows");
 +            }
 +            link.arg(&cxx).arg("-o").arg(dir.join(exe_name("warm_release")));
-+            jobs.push(link);
-+            let mut rc = None;
-+            if cfg!(windows) {
-+                let script = src("warm.rc", "STRINGTABLE\nBEGIN\n  1, \"warm\"\nEND\n")?;
-+                let mut c = Command::new(tool(&tc, "bin/zrc"));
-+                c.arg("/fo").arg(dir.join("warm.res")).arg(&script);
-+                rc = Some(c);
-+            }
-+            let env = |c: &mut Command| {
-+                c.current_dir(&dir)
-+                    .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
-+                if let Some(l) = &zig_lib {
-+                    c.env("ZIG_LIB_DIR", l);
-+                }
-+            };
-+            // The resource compiler is one long job of its own: beside the rest.
-+            let rc_job = rc.map(|mut c| {
-+                env(&mut c);
-+                // A log of its own: two writers in one file interleave.
-+                let log = log.with_file_name("warm-rc.log");
-+                let _ = fs::write(&log, "");
-+                std::thread::spawn(move || run(&mut c, &log, "zig rc (warming)", |_| {})
-+                    .map_err(|f| f.message))
-+            });
++            cmds.push(link);
 +            let mut result = Ok(());
-+            for mut c in jobs {
++            for mut c in cmds {
 +                env(&mut c);
-+                if let Err(f) = run(&mut c, &log, "zig (warming)", |_| {}) {
-+                    result = Err(f.message);
++                let ok = jobs.spawn(c, &log).is_some_and(|id| jobs.wait(id));
++                if !ok {
++                    result = Err(format!("a zig step failed; see {}", log.display()));
 +                    break;
 +                }
 +            }
-+            if let Some(j) = rc_job {
-+                let r = j.join().unwrap_or_else(|_| Err("zig rc (warming) panicked".into()));
-+                if result.is_ok() {
-+                    result = r;
++            if let Some(id) = rc_job {
++                if !jobs.wait(id) && result.is_ok() {
++                    result = Err(format!("zig rc failed; see {}", log.display()));
 +                }
 +            }
 +            result
 +        })();
 +        let result = match (lib, result) {
-+            (Err(e), Ok(())) => Err(format!("mirroring zig's library folder: {e}")),
++            (Err(e), Ok(())) => Err(format!("zig's library folder not mirrored: {e}")),
 +            (_, r) => r,
 +        };
 +        let _ = tx.send((zig_lib, result));
@@ -368,17 +478,16 @@ index b8edfae..3f2fdfa 100644
 +
 +/// How long the build waits for the warming once the lift is done. It is
 +/// about a minute at worst (a cold cache on a slow machine); past this
-+/// something is stuck, and the build goes on: zig's cache is locked per
-+/// entry, so the compile and the warming can share it.
++/// something is stuck, its zig is ended, and the build goes on.
 +const WARM_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 +
-+fn build(release: &Release, user: &Path, log: &Path, keep: bool, zig_lib: Option<&Path>)
++fn build(release: &Release, user: &Path, log: &Path, zig_lib: Option<&Path>)
 +    -> Result<PathBuf, Failure>
 +{
      let r = &release.dir;
      let tc = r.join("toolchain");
      let bdir = user.join("build");
-@@ -1275,17 +1600,35 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
+@@ -1275,16 +1705,35 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
          // (a folder CMake may not be able to read).
          c.current_dir(user)
              .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
@@ -402,7 +511,8 @@ index b8edfae..3f2fdfa 100644
 +    // starts again. One from this folder and toolchain is built
 +    // incrementally, also when the release is a newer version: an update
 +    // unpacked over the old one keeps the folder, and Ninja recompiles only
-+    // what changed. The generated C, about 900 CPU-seconds of compiling,
++    // what changed, as settle_release_dates has dated the release's files by
++    // their content. The generated C, about 900 CPU-seconds of compiling,
 +    // includes nothing from the engine, so an update that does not change
 +    // it costs seconds instead of a minute or more. A changed engine header
 +    // or compile flag still rebuilds what uses it (Ninja's depfiles and
@@ -410,34 +520,38 @@ index b8edfae..3f2fdfa 100644
 +    // CMakeLists or engine package re-runs CMake by itself.
      let marker = bdir.join("xboxrecomp-release.txt");
 -    let want = format!("{}\n{}\n", release.version, r.display());
--    if fs::read_to_string(&marker).ok().as_deref() != Some(want.as_str()) {
 +    // And which zig library folder CMake's compiler checks saw.
 +    let want = format!("{}\n{}\nzig-lib={}\n", toolchain_id(&tc), r.display(),
 +                       zig_lib.map(|l| l.display().to_string()).unwrap_or_default());
-+    if !keep || fs::read_to_string(&marker).ok().as_deref() != Some(want.as_str()) {
+     if fs::read_to_string(&marker).ok().as_deref() != Some(want.as_str()) {
          remove_owned(&bdir)?;
      }
-     if !bdir.join("CMakeCache.txt").is_file() {
-@@ -1580,8 +1923,31 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
+@@ -1580,8 +2029,36 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
          Ok(())
      })?;
      let image = checked.into_inner().expect("prepare_checked checks the copy");
-+    let started = std::time::Instant::now();
-+    let keep = settle_release_dates(&release.dir, &user);
-+    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&log) {
-+        let _ = writeln!(f, "\nrelease files checked ({:.1} s); build folder {}",
-+                         started.elapsed().as_secs_f64(),
-+                         if keep { "kept if it matches" } else { "made afresh" });
-+    }
-+    let warm = warm_toolchain(release, &user);
-+    // A failed lift is reported at once; the warming's zig, if still
-+    // running, finishes on its own.
-     lift(release, &image, &user, &log)?;
+-    lift(release, &image, &user, &log)?;
 -    let built = build(release, &user, &log)?;
++    let started = std::time::Instant::now();
++    let list = settle_release_dates(&release.dir, &user)?;
++    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&log) {
++        let _ = writeln!(f, "\nrelease files checked ({:.1} s){}",
++                         started.elapsed().as_secs_f64(),
++                         if list.is_some() { "" } else { "; no usable file list, so the build starts afresh" });
++    }
++    let jobs = WarmJobs::default();
++    let warm = warm_toolchain(release, &user, list, jobs.clone());
++    // A failed lift is reported at once, the warming's zig ended.
++    if let Err(e) = lift(release, &image, &user, &log) {
++        jobs.abandon();
++        return Err(e);
++    }
 +    let (zig_lib, warmed) = match warm.recv_timeout(WARM_WAIT) {
 +        Ok(r) => r,
-+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) =>
-+            (None, Err(format!("still running after {} s; not waited for", WARM_WAIT.as_secs()))),
++        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
++            jobs.abandon();
++            (None, Err(format!("still running after {} s; ended", WARM_WAIT.as_secs())))
++        }
 +        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => (None, Err("stopped".into())),
 +    };
 +    if let Ok(mut f) = fs::OpenOptions::new().append(true).open(&log) {
@@ -447,11 +561,11 @@ index b8edfae..3f2fdfa 100644
 +            Err(e) => writeln!(f, "\nwarming the zig cache failed (the build goes on): {e}"),
 +        };
 +    }
-+    let built = build(release, &user, &log, keep, zig_lib.as_deref())?;
++    let built = build(release, &user, &log, zig_lib.as_deref())?;
      let exe = install(release, &user, &built, &image.sha1)?;
      emit(json!({"event": "done", "exe": exe, "game_dir": user.join("game")}));
      Ok(())
-@@ -2220,6 +2586,77 @@ mod tests {
+@@ -2220,6 +2697,110 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
@@ -461,67 +575,100 @@ index b8edfae..3f2fdfa 100644
 +        let (rel, user) = (base.join("rel"), base.join("user"));
 +        let hdr = rel.join("toolchain/zig/lib/include/stdint.h");
 +        let lib = rel.join("engine/build/libxbox.a");
++        fs::create_dir_all(user.join("build")).unwrap();
++        let list = |files: &[(&Path, &str, &str)]| {
++            let mut m = serde_json::Map::new();
++            for (p, rel_path, sha) in files {
++                fs::create_dir_all(p.parent().unwrap()).unwrap();
++                m.insert(rel_path.to_string(),
++                         json!([fs::metadata(p).map(|m| m.len()).unwrap_or(0), sha]));
++            }
++            fs::write(rel.join("files.json"),
++                      serde_json::to_string(&json!({"format": 1, "files": m})).unwrap()).unwrap();
++        };
 +        for (p, t) in [(&hdr, "int"), (&lib, "lib1")] {
 +            fs::create_dir_all(p.parent().unwrap()).unwrap();
 +            fs::write(p, t).unwrap();
 +        }
-+        fs::create_dir_all(&user).unwrap();
 +        let old = UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
 +        set_mtime(&hdr, old).unwrap();
 +        set_mtime(&lib, old).unwrap();
 +        let date = |p: &Path| mtime_ns(&fs::metadata(p).unwrap());
++        let files = [(hdr.as_path(), "toolchain/zig/lib/include/stdint.h", "h1"),
++                     (lib.as_path(), "engine/build/libxbox.a", "l1")];
 +
-+        // The first look records and keeps nothing.
-+        assert!(!settle_release_dates(&rel, &user));
-+        assert_eq!(date(&hdr), date(&lib));
++        // No list: the build folder goes.
++        assert!(settle_release_dates(&rel, &user).unwrap().is_none());
++        assert!(!user.join("build").exists());
++        // The first look records, and the build folder goes.
++        list(&files);
++        fs::create_dir_all(user.join("build")).unwrap();
++        assert!(settle_release_dates(&rel, &user).unwrap().is_some());
++        assert!(!user.join("build").exists());
 +        // Nothing moved: kept, dates untouched.
-+        assert!(settle_release_dates(&rel, &user));
++        fs::create_dir_all(user.join("build")).unwrap();
++        assert!(settle_release_dates(&rel, &user).unwrap().is_some());
++        assert!(user.join("build").exists());
 +        let was = date(&hdr);
 +
 +        // Unpacked again: the header the same, dated now; the library
-+        // changed, but with an old date (an unpacker that keeps the
++        // changed (same size), with an old date (an unpacker that keeps the
 +        // archive's). The header gets its date back, the library is dated now.
 +        fs::write(&hdr, "int").unwrap();
 +        fs::write(&lib, "lib2").unwrap();
-+        set_mtime(&lib, UNIX_EPOCH + std::time::Duration::from_secs(900_000_000)).unwrap();
-+        assert!(settle_release_dates(&rel, &user));
++        set_mtime(&lib, old).unwrap();
++        list(&[files[0], (lib.as_path(), "engine/build/libxbox.a", "l2")]);
++        assert!(settle_release_dates(&rel, &user).unwrap().is_some());
++        assert!(user.join("build").exists(), "kept: the dates say what changed");
 +        assert_eq!(date(&hdr), was, "an unchanged file gets its old date back");
 +        assert!(date(&lib) > was, "a changed file is dated after the last build");
 +
-+        // Another release folder: a fresh look, the build folder not kept.
++        // A list that does not match the files (a size): not used.
++        fs::write(&lib, "longer").unwrap();
++        assert!(settle_release_dates(&rel, &user).unwrap().is_none());
++        assert!(!user.join("build").exists());
++
++        // Another release folder: a fresh look, the build folder goes.
++        fs::write(&lib, "lib2").unwrap();
 +        let moved = base.join("rel2");
 +        fs::rename(&rel, &moved).unwrap();
-+        assert!(!settle_release_dates(&moved, &user));
-+        assert!(settle_release_dates(&moved, &user));
++        fs::create_dir_all(user.join("build")).unwrap();
++        assert!(settle_release_dates(&moved, &user).unwrap().is_some());
++        assert!(!user.join("build").exists());
 +        let _ = fs::remove_dir_all(&base);
 +    }
 +
 +    #[test]
 +    fn the_zig_library_mirror_keeps_unchanged_files() {
 +        let base = scratch("ziglib");
-+        let (tc, user) = (base.join("tc"), base.join("user"));
-+        let lib = tc.join("zig/lib");
++        let (rel, user) = (base.join("rel"), base.join("user"));
++        let lib = rel.join("toolchain/zig/lib");
 +        fs::create_dir_all(lib.join("include")).unwrap();
 +        fs::create_dir_all(&user).unwrap();
++        let listing = |entries: &[(&str, &str, u64)]| ReleaseFileList {
++            format: 1,
++            files: entries.iter()
++                .map(|(r, sha, n)| (format!("toolchain/zig/lib/{r}"), (*n, sha.to_string())))
++                .collect(),
++        };
 +        fs::write(lib.join("include/stdint.h"), "a").unwrap();
 +        fs::write(lib.join("gone.h"), "x").unwrap();
-+        let m = mirror_zig_lib(&tc, &user).unwrap();
++        let m = mirror_zig_lib(&rel, &user, &listing(&[("include/stdint.h", "s1", 1),
++                                                        ("gone.h", "g", 1)])).unwrap();
 +        assert_eq!(fs::read(m.join("include/stdint.h")).unwrap(), b"a");
-+        let date = |p: &Path| mtime_ns(&fs::metadata(p).unwrap());
-+        assert_eq!(date(&m.join("include/stdint.h")), date(&lib.join("include/stdint.h")));
 +
-+        // Left alone when size and date match (a marker shows it was not
-+        // copied again); copied when either moves; removed when gone.
-+        let back = date(&lib.join("include/stdint.h"));
++        // The release unpacked again, same content: left alone (a marker in
++        // the mirror shows it was not copied). One file gone: removed. A
++        // stray file: removed.
 +        fs::write(m.join("include/stdint.h"), "b").unwrap();
-+        set_mtime(&m.join("include/stdint.h"),
-+                  UNIX_EPOCH + std::time::Duration::from_nanos(back)).unwrap();
++        fs::write(m.join("stray.h"), "s").unwrap();
 +        fs::remove_file(lib.join("gone.h")).unwrap();
-+        mirror_zig_lib(&tc, &user).unwrap();
++        mirror_zig_lib(&rel, &user, &listing(&[("include/stdint.h", "s1", 1)])).unwrap();
 +        assert_eq!(fs::read(m.join("include/stdint.h")).unwrap(), b"b");
-+        assert!(!m.join("gone.h").exists());
++        assert!(!m.join("gone.h").exists() && !m.join("stray.h").exists());
++        // Changed content: copied.
 +        fs::write(lib.join("include/stdint.h"), "cc").unwrap();
-+        mirror_zig_lib(&tc, &user).unwrap();
++        mirror_zig_lib(&rel, &user, &listing(&[("include/stdint.h", "s2", 2)])).unwrap();
 +        assert_eq!(fs::read(m.join("include/stdint.h")).unwrap(), b"cc");
 +        let _ = fs::remove_dir_all(&base);
 +    }
@@ -529,3 +676,36 @@ index b8edfae..3f2fdfa 100644
      #[test]
      fn the_recipe_sync_leaves_unchanged_files_alone() {
          let d = scratch("sync");
+diff --git a/tools/release/make_release.py b/tools/release/make_release.py
+index 2d4db5a..7b18487 100644
+--- a/tools/release/make_release.py
++++ b/tools/release/make_release.py
+@@ -47,6 +47,7 @@ has. On a Mac it needs Xcode, Cargo and a Vulkan SDK (VULKAN_SDK, or
+ """
+ 
+ import argparse
++import hashlib
+ import json
+ import os
+ import plistlib
+@@ -586,6 +587,20 @@ def main():
+         release["release_name"] = recipe["release_name"]
+         release["platform"] = PLATFORM
+     (rel / "release.json").write_text(json.dumps(release, indent=2) + "\n")
++    # The toolchain's and the engine's files, each with its size and SHA-256
++    # (files.json), for the builder: after an update it gives a file whose
++    # content has not changed its old date back, so the build folder it
++    # keeps rebuilds only what changed, and it mirrors zig's library folder
++    # by content (tools/builder, settle_release_dates and mirror_zig_lib).
++    # Listed here because hashing them on the player's machine means opening
++    # 24,000 freshly unpacked files, which Windows Defender scans: a minute.
++    listed = {}
++    for tree in ("toolchain", "engine"):
++        for f in sorted((rel / tree).rglob("*")):
++            if f.is_file() and not f.is_symlink():
++                listed[f.relative_to(rel).as_posix()] = [
++                    f.stat().st_size, hashlib.sha256(f.read_bytes()).hexdigest()]
++    (rel / "files.json").write_text(json.dumps({"format": 1, "files": listed}) + "\n")
+     shutil.copy2(ROOT / "LICENSE", rel / "LICENSE")
+     notice = NOTICE.format(
+         title=recipe["title_name"],

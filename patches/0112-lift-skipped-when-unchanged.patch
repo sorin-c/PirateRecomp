@@ -1,5 +1,5 @@
 diff --git a/tools/recomp/__main__.py b/tools/recomp/__main__.py
-index 3b46aa9..fb36054 100644
+index 3b46aa9..d480964 100644
 --- a/tools/recomp/__main__.py
 +++ b/tools/recomp/__main__.py
 @@ -24,7 +24,7 @@ import os
@@ -11,7 +11,7 @@ index 3b46aa9..fb36054 100644
  from .translator import BatchTranslator, write_if_changed
  from .output import write_summary, print_stats, generate_header
  
-@@ -411,6 +411,40 @@ def main():
+@@ -411,6 +411,46 @@ def main():
                f".text 0x{config.TEXT_VA_START:08X}-0x{config.TEXT_VA_END:08X}",
                file=sys.stderr)
  
@@ -38,9 +38,15 @@ index 3b46aa9..fb36054 100644
 +            args.output_dir or os.path.join(
 +                os.path.dirname(os.path.abspath(__file__)), "output"),
 +            "icall_sites.json")
-+        cache_key = lift_cache.input_key(args, data_files, cache_hle,
-+                                         cache_icall)
-+        if lift_cache.unchanged(cache_key, cache_gen_dir, cache_out_dir):
++        try:
++            cache_key = lift_cache.input_key(args, data_files, cache_hle,
++                                             cache_icall)
++        except (OSError, ValueError, UnicodeDecodeError) as exc:
++            # Something it would read cannot be: no shortcut this time.
++            print(f"  lift cache off for this run ({exc})", file=sys.stderr)
++            cache_key = None
++        if cache_key and lift_cache.unchanged(cache_key, cache_gen_dir,
++                                              cache_out_dir):
 +            print(f"Lift unchanged: inputs and outputs are as the last lift "
 +                  f"left them, nothing to do ({time.time() - t0:.1f}s; "
 +                  f"RECOMP_LIFT_CACHE=0 lifts anyway)", file=sys.stderr)
@@ -52,7 +58,7 @@ index 3b46aa9..fb36054 100644
      print(f"Loading data files...", file=sys.stderr)
      t0 = time.time()
  
-@@ -873,6 +907,9 @@ def main():
+@@ -873,6 +913,9 @@ def main():
              sys.exit(1)
          print(f"Guest hooks placed: {len(hooks)}", file=sys.stderr)
  
@@ -64,10 +70,10 @@ index 3b46aa9..fb36054 100644
      main()
 diff --git a/tools/recomp/lift_cache.py b/tools/recomp/lift_cache.py
 new file mode 100644
-index 0000000..e622363
+index 0000000..e5272d4
 --- /dev/null
 +++ b/tools/recomp/lift_cache.py
-@@ -0,0 +1,248 @@
+@@ -0,0 +1,257 @@
 +"""
 +Skip a lift whose inputs have not changed since the last one.
 +
@@ -150,12 +156,13 @@ index 0000000..e622363
 +    return h
 +
 +
-+def _tree_into(h, root, skip=_SKIP_DIRS):
-+    """Every file under root (skip's folders left out), by name and content."""
++def _tree_into(h, root, skip=_SKIP_DIRS, follow=False):
++    """Every file under root (skip's folders left out), by name and content;
++    through links to folders when follow is set (as the HLE scan walks)."""
 +    if not os.path.isdir(root):
 +        h.update(b"\0missing\0" + root.encode("utf-8", "replace"))
 +        return
-+    for dirpath, dirnames, filenames in os.walk(root):
++    for dirpath, dirnames, filenames in os.walk(root, followlinks=follow):
 +        dirnames[:] = sorted(d for d in dirnames if d not in skip)
 +        for name in sorted(filenames):
 +            if name.endswith((".pyc", ".pyo")):
@@ -173,7 +180,7 @@ index 0000000..e622363
 +    elif os.path.isfile(path):
 +        _file_hash(path, h)
 +    elif os.path.isdir(path):
-+        _tree_into(h, path, _ARG_SKIP_DIRS)
++        _tree_into(h, path, _ARG_SKIP_DIRS, follow=True)
 +    else:
 +        h.update(b"absent")
 +
@@ -187,6 +194,14 @@ index 0000000..e622363
 +        return
 +    h.update(f"\0capstone {getattr(capstone, '__version__', '?')} "
 +             f"{capstone.cs_version()!r}".encode())
++    # A library from elsewhere, as capstone allows.
++    for var in ("LIBCAPSTONE_PATH", "CAPSTONE_LIB"):
++        where = os.environ.get(var)
++        h.update(f"\0{var}={where!r}".encode("utf-8", "replace"))
++        if where and os.path.isdir(where):
++            _tree_into(h, where, _ARG_SKIP_DIRS)
++        elif where and os.path.isfile(where):
++            _file_hash(where, h)
 +    lib = os.path.dirname(os.path.abspath(capstone.__file__))
 +    for dirpath, dirnames, filenames in os.walk(lib):
 +        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
