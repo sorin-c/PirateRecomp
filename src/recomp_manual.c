@@ -1110,8 +1110,8 @@ static int pirates_label_fits(int col, int row, float lo_x, float lo_y, float hi
  * is scaled, or whether it is left out of this frame. */
 static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, float hi_y)
 {
-    int col = (piece - 1) / 3, row = (piece - 1) % 3, i, found = -1, other = -1, near = 0;
-    float best = PIRATES_LABEL_MATCH, second = PIRATES_LABEL_MATCH, s = (float)g_lbl_pct / 100.0f,
+    int col = (piece - 1) / 3, row = (piece - 1) % 3, i, found = -1, near = 0;
+    float best = PIRATES_LABEL_MATCH, s = (float)g_lbl_pct / 100.0f,
           o, t, bx0, bx1, by0, by1;
 
     g_lbl.state = 1;
@@ -1137,21 +1137,31 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
         d = fabsf(lo_x - pirates_label_px(p, col) - g_lbl.mvx) +
             fabsf(lo_y - pirates_label_py(p, row) - g_lbl.mvy);
         if (d < best) {
-            second = best;
-            other = found;
             best = d;
             found = i;
-        } else if (d < second) {
-            second = d;
-            other = i;
         }
     }
-    if (found >= 0 && other >= 0 && best > 1.0f && second < best + 2.0f &&
-        fabsf((g_lbl.prev[found].ax - pirates_label_px(&g_lbl.prev[found], col)) -
-              (g_lbl.prev[other].ax - pirates_label_px(&g_lbl.prev[other], col))) +
-        fabsf((g_lbl.prev[found].ay - pirates_label_py(&g_lbl.prev[found], row)) -
-              (g_lbl.prev[other].ay - pirates_label_py(&g_lbl.prev[other], row))) > 2.0f)
-        found = -2;                          /* two labels it may be, with other tips */
+    /* The motion is only a hint: if another label of the frame before fits
+     * about as well, moved or not, and hangs from another tip, which one
+     * this is cannot be told from this piece. */
+    for (i = 0; found >= 0 && i < g_lbl.prev_n; i++) {
+        const pirates_label_rec_t *p = &g_lbl.prev[i], *f = &g_lbl.prev[found];
+        float dx, dy;
+        if (i == found || p->claimed || p->known != 3 ||
+            (col == 1 && fabsf(hi_x - lo_x - (p->bw - 26.0f)) > 2.0f) ||
+            (row == 1 && fabsf(hi_y - lo_y - (p->bh - 26.0f)) > 2.0f))
+            continue;
+        dx = lo_x - pirates_label_px(p, col);
+        dy = lo_y - pirates_label_py(p, row);
+        if (fminf(fabsf(dx - g_lbl.mvx) + fabsf(dy - g_lbl.mvy), fabsf(dx) + fabsf(dy)) >
+            best + 2.0f)
+            continue;
+        if (fabsf((f->ax - pirates_label_px(f, col)) - (p->ax - pirates_label_px(p, col))) +
+            fabsf((f->ay - pirates_label_py(f, row)) - (p->ay - pirates_label_py(p, row))) > 2.0f) {
+            found = -2;                      /* two labels it may be, with other tips */
+            break;
+        }
+    }
     g_lbl.mode = 1;
     if (found >= 0) {
         pirates_label_rec_t *p = &g_lbl.prev[found];
