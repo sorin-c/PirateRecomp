@@ -206,7 +206,12 @@ Every change is written to `pirates.ini` straight away, keeping its comments.
   applies at once): the size of the names drawn over towns and ships
   while sailing, in percent, from `50` to `200` in steps of 10; `100`,
   the default, is the console's size. Another number is taken to the
-  nearest step in range. The sea map, menus, battles and the HUD are
+  nearest step in range; anything else is 100. Each label grows or
+  shrinks about the tip of its pointer. Near the edge of the screen,
+  where the game leaves out the parts of a label that would be cut, a
+  label goes back to the console's size, and a label that has just
+  appeared is left out for one frame while its place is found. The sea
+  map, menus, battles, the HUD and the plain names of far-off towns are
   unchanged.
 - **Resolution.** `resolution` is how tall the picture is rendered:
   `native`, the default, is your display's own (the tallest 16:9 picture
