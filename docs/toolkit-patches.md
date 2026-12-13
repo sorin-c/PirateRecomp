@@ -1395,12 +1395,12 @@ Each one, with the reason it exists:
   frame times on `host_guest_time_ns` too, so the first frame after a pause
   is an ordinary one.
 - **0112-settings-menu-sea-label-scale** (`src/hle/hle_settings_menu.c`).
-  The F2 Game tab's "HUD" group gets "Sailing labels" (`sea_label_scale`,
-  50% to 200% in steps of 10, 100% by default, applies at once: the title
-  reads it and scales the names over towns and ships while sailing). A row
-  holds up to 16 values now (was 12). A hand-edited value is shown as the
-  game takes it: clamped to 50..200 and rounded to the nearest 10 (155 is
-  160%, 300 is 200%; not a number is 100%).
+  The F2 Game tab's "HUD" group gets "Sailing label scale"
+  (`sea_label_scale`, 0% to 100% in steps of 10, 100% by default, applies
+  at once: the title reads it and shrinks the names over towns and ships
+  while sailing; 0% hides them). A hand-edited value is shown as the game
+  takes it: clamped to 0..100 and rounded to the nearest 10 (45 is 50%,
+  200 is 100%; not a number is 100%).
 
 - **0115-light-indices-grow** (`src/d3d/d3d8_device.c`, `d3d8_internal.h`,
   `d3d8_shaders.c`, `src/hle/hle_d3d8_record.c`, three test stubs). After a while of play

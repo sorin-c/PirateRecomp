@@ -179,9 +179,9 @@
       "defaults": { "fps_overlay": "0" }
     },
     {
-      "id": "sea_label_scale", "label": "Sailing labels", "group": "Game",
-      "help": "The size of the names shown over towns and ships while sailing, in percent.",
-      "slider": { "key": "sea_label_scale", "min": 50, "max": 200, "step": 10, "format": "%.0f" },
+      "id": "sea_label_scale", "label": "Sailing label scale", "group": "Game",
+      "help": "The size of the names shown over towns and ships while sailing, in percent. 0 hides them.",
+      "slider": { "key": "sea_label_scale", "min": 0, "max": 100, "step": 10, "format": "%.0f" },
       "defaults": { "sea_label_scale": "100" }
     },
     {
