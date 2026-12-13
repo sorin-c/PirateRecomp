@@ -975,6 +975,7 @@ static struct {
     unsigned seen;                       /* the pieces drawn, bit 1..9 box, 10 pointer */
     float    ax, ay, s;
     float    lo_x, lo_y, hi_x, hi_y;     /* the pieces drawn */
+    float    bx0, by0, bx1, by1;         /* the whole box at the console's size, as placed */
     float    mx0, mx1, my0, my1;         /* the middle column's x, the middle row's y */
     float    c0, c2, r0, r2;             /* column 0's left, 2's right, row 0's top, 2's bottom */
     float    px, py;                     /* the pointer's tip */
@@ -1147,7 +1148,7 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
      * this is cannot be told from this piece. A corner tells its box by
      * nothing but where it is, so for one, about as well is within
      * PIRATES_LABEL_AMBIG px (two labels moving a few px a frame can swap
-     * places that close): such a label is drawn as it is for the frame. */
+     * places that close): such a label is left out of the frame. */
     if (found < 0) {
         found = found_raw;
         best = best_raw;
@@ -1206,6 +1207,7 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
             -PIRATES_LABEL_EDGE || s <= 0.0f)
         g_lbl.mode = 2;
     g_lbl.s = s;
+    g_lbl.bx0 = bx0; g_lbl.by0 = by0; g_lbl.bx1 = bx1; g_lbl.by1 = by1;
 }
 
 static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
@@ -1308,27 +1310,18 @@ static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned 
         /* The name: one draw, inside the box, right after the pointer (or
          * the box, when the pointer is left out). */
         float cx = (lo_x + hi_x) * 0.5f, cy = (lo_y + hi_y) * 0.5f;
-        int inside = cx >= g_lbl.lo_x && cx <= g_lbl.hi_x && cy >= g_lbl.lo_y && cy <= g_lbl.hi_y;
+        /* inside the pieces drawn, or the whole box when the game left
+         * some out (its name goes as the box goes) */
+        int inside = (cx >= g_lbl.lo_x && cx <= g_lbl.hi_x && cy >= g_lbl.lo_y && cy <= g_lbl.hi_y) ||
+                     (cx >= g_lbl.bx0 && cx <= g_lbl.bx1 && cy >= g_lbl.by0 && cy <= g_lbl.by1);
         int mode = g_lbl.mode;
         pirates_label_end();
         if (!inside)
             return 0;
         g_lbl.mode = mode;
     }
-    if (g_lbl.mode == 0)
-        return 0;
     memcpy(edited, vertices, (size_t)stride * count);
-    if (g_lbl.mode == 2) {                   /* left out: every vertex on the first */
-        const float *v0p = (const float *)vertices;
-        for (k = 1; k < (int)count; k++) {
-            float *v = (float *)((char *)edited + (size_t)k * stride);
-            v[0] = v0p[0]; v[1] = v0p[1]; v[2] = v0p[2];
-        }
-        return 1;
-    }
     s = g_lbl.s;
-    if (s == 1.0f)
-        return 0;
     /* The two of the vertex's x, y, z that reach the screen (the label's
      * quads lie in x and z), and w from neither, as the round icons ask. */
     for (i = 0; i < 3; i++)
@@ -1341,9 +1334,16 @@ static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned 
             }
         }
     scale = fabsf(m[4 * a]) + fabsf(m[4 * a + 1]) + fabsf(m[4 * b]) + fabsf(m[4 * b + 1]);
-    if (!(scale > 0.0f) || !(fabsf(det) > 1e-3f * scale * scale) ||
-        fabsf(m[4 * a + 3]) > 1e-4f * scale || fabsf(m[4 * b + 3]) > 1e-4f * scale)
-        return 0;
+    if (g_lbl.mode == 2 || !(scale > 0.0f) || !(fabsf(det) > 1e-3f * scale * scale) ||
+        fabsf(m[4 * a + 3]) > 1e-4f * scale || fabsf(m[4 * b + 3]) > 1e-4f * scale) {
+        /* left out (or not to be scaled this way): every vertex on the first */
+        const float *v0p = (const float *)vertices;
+        for (k = 1; k < (int)count; k++) {
+            float *v = (float *)((char *)edited + (size_t)k * stride);
+            v[0] = v0p[0]; v[1] = v0p[1]; v[2] = v0p[2];
+        }
+        return 1;
+    }
     for (k = 0; k < (int)count; k++) {
         float *v = (float *)((char *)edited + (size_t)k * stride);
         float dcx = (g_lbl.ax + (sx[k] - g_lbl.ax) * s - sx[k]) * ww[k] / 360.0f;
