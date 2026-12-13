@@ -1403,19 +1403,29 @@ Each one, with the reason it exists:
   160%, 300 is 200%; not a number is 100%).
 
 - **0112-light-indices-grow** (`src/d3d/d3d8_device.c`, `d3d8_internal.h`,
-  `d3d8_shaders.c`). After a while of play every character was drawn as a
-  black silhouette (a player's review of v1.2.0; at any frame rate). The
-  host device kept lights in a fixed table of 256 indices and dropped every
-  `SetLight` and `LightEnable` past it, but the game's light indices only
-  climb: Gamebryo gives a light a new index each time it is added to the
-  scene, and a cannon's muzzle flash (`fx_cannon_light.nif`, a point light)
-  is added for every shot. A two-minute ship battle used about 35 indices at
-  30 and at 120 frames a second, so after some 15 minutes of battles the
-  rooms' lights (the governor's, the tavern's) came past 256 and their
-  people were lit by nothing. The XDK grows its own light array to the
-  highest index, so the console never runs out. The table now grows with the
-  highest index used (to 2^20; `[D3D8] light table grown to N` once per
-  doubling), and the enabled lights are kept in a sorted list of their own,
-  which the fixed-function shader packs from as before (lowest index first,
-  at most 8), so a draw never walks the unused indices.
-  `RECOMP_D3D8_LIGHT_INDICES=256` brings the old limit back.
+  `d3d8_shaders.c`, `src/hle/hle_d3d8_record.c`, three test stubs). After a while of play
+  every character was drawn as a black silhouette (a player's review of
+  v1.2.0; at any frame rate). The host device kept lights in a fixed table
+  of 256 indices and dropped every `SetLight` and `LightEnable` past it, but
+  the game's light indices only climb: Gamebryo gives a light a new index
+  each time it is added to the scene, and a cannon's muzzle flash
+  (`fx_cannon_light.nif`, a point light) is added for every shot. A
+  two-minute ship battle used about 35 indices at 30 and at 120 frames a
+  second, so after some 15 minutes of battles the rooms' lights (the
+  governor's, the tavern's) came past 256 and their people were lit by
+  nothing. The XDK grows its own light array to the highest index, so the
+  console never runs out. Lights are now kept in pages of 256, made as an
+  index in them is first used, up to 65536 indices (`[D3D8] lights now
+  reach index N` as they climb). The enabled ones are also kept in a sorted
+  list, which the fixed-function shader packs from as before (lowest index
+  first, at most 8), so a draw never walks the unused indices; a capture's
+  and frame interpolation's start-of-frame snapshots list only the lights
+  the title has used (`d3d8_ForEachLight`), and the latter first forgets every
+  light (`d3d8_ResetLights`), so one the frame defines or enables only later
+  is not left on when the frame is drawn again. `SetLight`/`LightEnable`
+  past the limit or out of memory return an error and say so once, and the
+  recorded host calls keep only what the device took. Guest threads set
+  lights while the render thread draws, so the lights sit behind a lock and
+  readers copy them out (`d3d8_CopyEnabledLights`, `d3d8_ForEachLight`). The
+  smoke tests' device stubs gain the first.
+  `RECOMP_D3D8_LIGHT_INDICES=256` brings the old limit back (8 to 65536).
