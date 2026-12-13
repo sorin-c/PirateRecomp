@@ -42,7 +42,7 @@ index ad5caf1..6218af9 100644
  
  In the Freedesktop SDK on SteamOS (with the `llvm22` and `rust-stable`
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index b8edfae..140c6e5 100644
+index b8edfae..83a8deb 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
 @@ -1067,6 +1067,17 @@ fn run_with_err(cmd: &mut Command, log: &Path, what: &str, mut on_line: impl FnM
@@ -114,7 +114,7 @@ index b8edfae..140c6e5 100644
          }
      }
      Ok(())
-@@ -1256,7 +1309,599 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
+@@ -1256,7 +1309,607 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
      Ok(())
  }
  
@@ -346,11 +346,19 @@ index b8edfae..140c6e5 100644
 +    if fresh {
 +        remove_owned(&bdir)?;
 +    }
++    let mut record_stuck = false;
 +    if write_json(&path, &new).is_err() {
 +        // The next build then has no view and starts again.
-+        let _ = fs::remove_file(&path);
++        if fs::remove_file(&path).is_err() && path.exists() {
++            // An older view stays behind and would describe this build's
++            // files wrongly next time: build nothing it could vouch for.
++            remove_owned(&bdir)?;
++            record_stuck = true;
++        }
 +    }
-+    let note = if !known {
++    let note = if record_stuck {
++        "release-files.json could be neither written nor removed, so the build starts afresh"
++    } else if !known {
 +        "first build from this release folder, so the build starts afresh"
 +    } else if clock_behind {
 +        "the clock is behind the last build, so the build starts afresh"
@@ -715,7 +723,7 @@ index b8edfae..140c6e5 100644
      let r = &release.dir;
      let tc = r.join("toolchain");
      let bdir = user.join("build");
-@@ -1275,17 +1920,42 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
+@@ -1275,17 +1928,42 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
          // (a folder CMake may not be able to read).
          c.current_dir(user)
              .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
@@ -761,7 +769,7 @@ index b8edfae..140c6e5 100644
          remove_owned(&bdir)?;
      }
      if !bdir.join("CMakeCache.txt").is_file() {
-@@ -1580,8 +2250,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
+@@ -1580,8 +2258,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
          Ok(())
      })?;
      let image = checked.into_inner().expect("prepare_checked checks the copy");
@@ -802,7 +810,7 @@ index b8edfae..140c6e5 100644
      let exe = install(release, &user, &built, &image.sha1)?;
      emit(json!({"event": "done", "exe": exe, "game_dir": user.join("game")}));
      Ok(())
-@@ -2220,6 +2920,110 @@ mod tests {
+@@ -2220,6 +2928,110 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
