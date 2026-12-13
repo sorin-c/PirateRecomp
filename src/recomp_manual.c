@@ -1149,8 +1149,10 @@ static void pirates_label_begin(int piece, float lo_x, float lo_y, float hi_x, f
     /* The motion is only a hint: if another label of the frame before fits
      * about as well, moved or not, and hangs from another tip, which one
      * this is cannot be told from this piece. */
-    if (found < 0)
+    if (found < 0) {
         found = found_raw;
+        best = best_raw;
+    }
     for (i = 0; found >= 0 && i < g_lbl.prev_n; i++) {
         const pirates_label_rec_t *p = &g_lbl.prev[i], *f = &g_lbl.prev[found];
         float dx = lo_x - pirates_label_px(p, col), dy = lo_y - pirates_label_py(p, row);
