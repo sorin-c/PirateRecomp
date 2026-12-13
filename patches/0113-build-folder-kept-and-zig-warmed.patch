@@ -42,10 +42,10 @@ index ad5caf1..6218af9 100644
  
  In the Freedesktop SDK on SteamOS (with the `llvm22` and `rust-stable`
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index b8edfae..811ff61 100644
+index b8edfae..c05df5a 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -1074,7 +1074,28 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
+@@ -1074,7 +1074,38 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
          if src.is_dir() {
              sync_tree(&src, &dst)?;
          } else if fs::read(&dst).ok() != fs::read(&src).ok() {
@@ -67,15 +67,25 @@ index b8edfae..811ff61 100644
 +            };
 +            File::open(&src).and_then(|mut f| io::copy(&mut f, &mut out)).map(drop)
 +                .and_then(|_| { drop(out); touch_now(&tmp) })
++                // With the source's permissions (an executable helper stays
++                // one), set last: a read-only one could not be dated after.
++                .and_then(|_| fs::metadata(&src))
++                .and_then(|m| fs::set_permissions(&tmp, m.permissions()))
 +                .and_then(|_| fs::rename(&tmp, &dst))
 +                .or_else(|e| {
 +                    let _ = fs::remove_file(&tmp);
 +                    fail(format!("cannot copy {}: {e}", src.display()))
 +                })?;
++        } else if let (Ok(s), Ok(d)) = (fs::metadata(&src), fs::metadata(&dst)) {
++            // The same content, its permissions changed.
++            if s.permissions() != d.permissions() {
++                fs::set_permissions(&dst, s.permissions())
++                    .or_else(|e| fail(format!("cannot set {}'s permissions: {e}", dst.display())))?;
++            }
          }
      }
      Ok(())
-@@ -1256,7 +1277,582 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
+@@ -1256,7 +1287,600 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
      Ok(())
  }
  
@@ -83,19 +93,27 @@ index b8edfae..811ff61 100644
 +/// What a build folder's CMake configuration was made from, beyond the
 +/// release folder's path: the whole toolchain (by the release's list, every
 +/// file's SHA-256: zig, its runtime sources, CMake, Ninja, the wrappers that
-+/// carry the target), the engine's CMake package files, and the recipe's
++/// carry the target), the engine's CMake files (*.cmake, CMakeLists.txt), and the recipe's
 +/// CMakeLists.txt. Any change there starts the build folder afresh: CMake
 +/// keeps its compiler checks and cached options across a re-run, and the
 +/// link does not depend on zig's runtime sources. Those change rarely; the
 +/// engine's sources and libraries, which change in most releases, are left
 +/// to Ninja. Without a list the build folder is never kept, so then this
 +/// only needs to be stable.
-+fn toolchain_id(r: &Path, list: Option<&ReleaseFileList>) -> String {
++fn toolchain_id(r: &Path, list: Option<&ReleaseFileList>, user: &Path) -> String {
 +    use sha2::{Digest, Sha256};
 +    let mut h = Sha256::new();
 +    if let Some(l) = list {
++        // The engine's by what settle_release_dates found in them, which a
++        // hand edit changes; else the list's.
++        let seen: ReleaseFiles = read_json(&user.join("release-files.json")).unwrap_or_default();
 +        for (rel, (_, sha)) in &l.files {
-+            if rel.starts_with("toolchain/") || (rel.starts_with("engine/") && rel.ends_with(".cmake")) {
++            let cmake = rel.ends_with(".cmake") || rel.ends_with("/CMakeLists.txt");
++            if rel.starts_with("toolchain/") || (rel.starts_with("engine/") && cmake) {
++                let sha = match seen.files.get(rel) {
++                    Some((actual, _)) if rel.starts_with("engine/") => actual,
++                    _ => sha,
++                };
 +                h.update(rel.as_bytes());
 +                h.update([0u8]);
 +                h.update(sha.as_bytes());
@@ -242,6 +260,14 @@ index b8edfae..811ff61 100644
 +    let last_build = ["build/.ninja_log", "build/xboxrecomp-release.txt"].iter()
 +        .filter_map(|f| fs::metadata(user.join(f)).ok()).map(|m| mtime_ns(&m)).max()
 +        .unwrap_or(0);
++    // A clock now behind the last build (set back, or another machine's):
++    // the recipe's and the lift's new files would be dated before what was
++    // built from the old ones, so nothing is kept.
++    let clock_behind = std::time::SystemTime::now().duration_since(UNIX_EPOCH)
++        .map(|d| (d.as_nanos() as u64) <= last_build).unwrap_or(true);
++    if clock_behind {
++        fresh = true;
++    }
 +    let mut new = ReleaseFiles { root, files: Default::default() };
 +    for (rel, (_, sha)) in &list.files {
 +        if !DATED_TREES.iter().any(|t| rel.starts_with(t)) {
@@ -298,6 +324,8 @@ index b8edfae..811ff61 100644
 +    }
 +    let note = if !known {
 +        "first build from this release folder, so the build starts afresh"
++    } else if clock_behind {
++        "the clock is behind the last build, so the build starts afresh"
 +    } else if fresh {
 +        "a changed file could not be dated, so the build starts afresh"
 +    } else {
@@ -659,7 +687,7 @@ index b8edfae..811ff61 100644
      let r = &release.dir;
      let tc = r.join("toolchain");
      let bdir = user.join("build");
-@@ -1275,16 +1871,35 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
+@@ -1275,17 +1899,42 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
          // (a folder CMake may not be able to read).
          c.current_dir(user)
              .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
@@ -696,9 +724,16 @@ index b8edfae..811ff61 100644
 +    let want = format!("{}\n{}\nzig-lib={}\n", tc_id, r.display(),
 +                       zig_lib.map(|l| l.display().to_string()).unwrap_or_default());
      if fs::read_to_string(&marker).ok().as_deref() != Some(want.as_str()) {
++        if bdir.join("CMakeCache.txt").is_file() {
++            if let Ok(mut f) = fs::OpenOptions::new().append(true).open(log) {
++                let _ = writeln!(f, "\nthe toolchain, the engine's CMake files or the recipe's \
++                                     CMakeLists.txt changed, so the build starts afresh");
++            }
++        }
          remove_owned(&bdir)?;
      }
-@@ -1580,8 +2195,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
+     if !bdir.join("CMakeCache.txt").is_file() {
+@@ -1580,8 +2229,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
          Ok(())
      })?;
      let image = checked.into_inner().expect("prepare_checked checks the copy");
@@ -712,7 +747,7 @@ index b8edfae..811ff61 100644
 +        let _ = writeln!(f, "\nrelease files checked ({:.1} s): {note}",
 +                         started.elapsed().as_secs_f64());
 +    }
-+    let tc_id = toolchain_id(&release.dir, list.as_ref());
++    let tc_id = toolchain_id(&release.dir, list.as_ref(), &user);
 +    let jobs = WarmJobs::default();
 +    let warm = warm_toolchain(release, &user, list, jobs.clone());
 +    // A failed lift is reported at once, the warming's zig ended.
@@ -739,7 +774,7 @@ index b8edfae..811ff61 100644
      let exe = install(release, &user, &built, &image.sha1)?;
      emit(json!({"event": "done", "exe": exe, "game_dir": user.join("game")}));
      Ok(())
-@@ -2220,6 +2865,110 @@ mod tests {
+@@ -2220,6 +2899,110 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
@@ -851,7 +886,7 @@ index b8edfae..811ff61 100644
      fn the_recipe_sync_leaves_unchanged_files_alone() {
          let d = scratch("sync");
 diff --git a/tools/release/make_release.py b/tools/release/make_release.py
-index 2d4db5a..f94081e 100644
+index 2d4db5a..afc59ad 100644
 --- a/tools/release/make_release.py
 +++ b/tools/release/make_release.py
 @@ -47,6 +47,7 @@ has. On a Mac it needs Xcode, Cargo and a Vulkan SDK (VULKAN_SDK, or
@@ -862,7 +897,20 @@ index 2d4db5a..f94081e 100644
  import json
  import os
  import plistlib
-@@ -586,6 +587,26 @@ def main():
+@@ -367,6 +368,12 @@ def macos_icon(dst, title_png=None):
+     shutil.rmtree(iconset)
+ 
+ 
++def _is_link(p: Path) -> bool:
++    """A symbolic link, or on Windows a junction (os.path.isjunction, 3.12+)."""
++    isjunction = getattr(os.path, "isjunction", None)
++    return p.is_symlink() or bool(isjunction and isjunction(p))
++
++
+ def main():
+     ap = argparse.ArgumentParser(description=__doc__,
+                                  formatter_class=argparse.RawDescriptionHelpFormatter)
+@@ -586,6 +593,26 @@ def main():
          release["release_name"] = recipe["release_name"]
          release["platform"] = PLATFORM
      (rel / "release.json").write_text(json.dumps(release, indent=2) + "\n")
@@ -878,10 +926,10 @@ index 2d4db5a..f94081e 100644
 +    listed = {}
 +    for tree in ("toolchain", "engine"):
 +        for dirpath, dirnames, filenames in os.walk(rel / tree):
-+            dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
++            dirnames[:] = [d for d in dirnames if not _is_link(Path(dirpath) / d)]
 +            for name in filenames:
 +                f = Path(dirpath) / name
-+                if f.is_file() and not f.is_symlink():
++                if f.is_file() and not _is_link(f):
 +                    listed[f.relative_to(rel).as_posix()] = [
 +                        f.stat().st_size, hashlib.sha256(f.read_bytes()).hexdigest()]
 +    listed = dict(sorted(listed.items()))
