@@ -1,0 +1,484 @@
+diff --git a/tools/recomp/__main__.py b/tools/recomp/__main__.py
+index 3b46aa9..d480964 100644
+--- a/tools/recomp/__main__.py
++++ b/tools/recomp/__main__.py
+@@ -24,7 +24,7 @@ import os
+ import sys
+ import time
+ 
+-from . import config
++from . import config, lift_cache
+ from .translator import BatchTranslator, write_if_changed
+ from .output import write_summary, print_stats, generate_header
+ 
+@@ -411,6 +411,46 @@ def main():
+               f".text 0x{config.TEXT_VA_START:08X}-0x{config.TEXT_VA_END:08X}",
+               file=sys.stderr)
+ 
++    # An unchanged lift is not done again (lift_cache.py): same arguments,
++    # same inputs by content, and its outputs as it left them. Split mode
++    # only, the one a build runs; anything else always runs.
++    cache_key = None
++    cache_gen_dir = cache_out_dir = None
++    if ((args.split or args.split_lines or args.split_cost)
++            and not (args.function or args.header or args.list_categories
++                     or args.max_funcs or args.only_hle_thunks)
++            and lift_cache.enabled()):
++        cache_gen_dir = args.gen_dir or os.path.join(
++            os.path.dirname(os.path.dirname(os.path.dirname(__file__))),
++            "src", "game", "recomp", "gen")
++        cache_out_dir = args.output_dir or os.path.join(
++            os.path.dirname(__file__), "output")
++        cache_hle = args.hle_impl or [os.path.join(
++            os.path.dirname(os.path.dirname(os.path.dirname(
++                os.path.abspath(__file__)))), "src", "hle")]
++        t0 = time.time()
++        # The indirect-call targets the translator will read (below).
++        cache_icall = args.icall_sites or os.path.join(
++            args.output_dir or os.path.join(
++                os.path.dirname(os.path.abspath(__file__)), "output"),
++            "icall_sites.json")
++        try:
++            cache_key = lift_cache.input_key(args, data_files, cache_hle,
++                                             cache_icall)
++        except (OSError, ValueError, UnicodeDecodeError) as exc:
++            # Something it would read cannot be: no shortcut this time.
++            print(f"  lift cache off for this run ({exc})", file=sys.stderr)
++            cache_key = None
++        if cache_key and lift_cache.unchanged(cache_key, cache_gen_dir,
++                                              cache_out_dir):
++            print(f"Lift unchanged: inputs and outputs are as the last lift "
++                  f"left them, nothing to do ({time.time() - t0:.1f}s; "
++                  f"RECOMP_LIFT_CACHE=0 lifts anyway)", file=sys.stderr)
++            print(f"\n=== Split Translation Complete (cached) ===",
++                  file=sys.stderr)
++            return
++        lift_cache.forget(cache_out_dir)
++
+     print(f"Loading data files...", file=sys.stderr)
+     t0 = time.time()
+ 
+@@ -873,6 +913,9 @@ def main():
+             sys.exit(1)
+         print(f"Guest hooks placed: {len(hooks)}", file=sys.stderr)
+ 
++    if cache_key:
++        lift_cache.record(cache_key, cache_gen_dir, cache_out_dir)
++
+ 
+ if __name__ == "__main__":
+     main()
+diff --git a/tools/recomp/lift_cache.py b/tools/recomp/lift_cache.py
+new file mode 100644
+index 0000000..1253f11
+--- /dev/null
++++ b/tools/recomp/lift_cache.py
+@@ -0,0 +1,262 @@
++"""
++Skip a lift whose inputs have not changed since the last one.
++
++A lift reads the image, the earlier stages' JSON, the title's hand-written
++functions, its hooks and the lifter itself, and from those alone writes the
++same C every time. Pirates! takes about 30 s to do it (10 s of that just
++loading the function tables), and a release update or a developer rebuild
++usually changes none of those inputs: only the runtime or the title's own
++recomp_manual.c bodies. So the lift records what it read and what it wrote,
++and the next one with the same inputs, whose outputs are still exactly as it
++left them, stops before loading anything.
++
++What counts as an input:
++  * the arguments, as given (paths included: another work folder is another
++    lift);
++  * every file an argument names, by content (the image, functions.json and
++    the rest of the stage outputs, the hooks, the XDK symbols, the
++    per-site icall targets...);
++  * what recomp_manual.c defines, wraps and names, as manual_scan reads it,
++    not its bytes: a changed body there does not change the lift;
++  * the lifter and what it reads from the toolkit: tools/, templates/runtime
++    (the headers copied beside the C), src/hle (the replacements' names) and
++    config/, by content;
++  * the environment variables the lifter reads, the Python version and the
++    disassembler's (Capstone's) version and library.
++
++What counts as an output: every file in the generated-code folder and the
++lift's -o folder, by content, and nothing else in the generated folder (a
++stray .c there would be compiled). The runtime headers there must also match
++the toolkit's templates/runtime, so one a lift could not refresh (a file held
++open) is refreshed by the next. Any difference and the lift runs as before.
++
++The record is only a shortcut: one that cannot be read or written is
++ignored, and the lift runs.
++
++RECOMP_LIFT_CACHE=0 always lifts.
++"""
++
++import hashlib
++import json
++import os
++import sys
++import tempfile
++
++STAMP_NAME = "lift_cache.json"
++FORMAT = 1
++
++_TOOLKIT = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)),
++                                         "..", ".."))
++# What the lift reads from the toolkit, beside its own code.
++_TOOLKIT_TREES = ("tools", os.path.join("templates", "runtime"),
++                  os.path.join("src", "hle"), "config")
++# The toolkit's trees: its pipeline output and build folders are not inputs.
++_SKIP_DIRS = {"__pycache__", "output", ".git", "target"}
++# A folder an argument names (--hle-impl): all of it, as the lifter scans it.
++_ARG_SKIP_DIRS = {".git"}
++# The environment the lifter's output depends on (localregs.py, translator.py).
++_ENV = ("RECOMP_LOCAL_REGS", "RECOMP_DEBUG_FUNC")
++
++# Arguments whose value is a file (or a folder of them) the lift reads.
++_INPUT_ARGS = ("xbe_path", "functions", "labels", "identified", "abi",
++               "manual_functions", "xbe_original", "hle_symbols",
++               "trace_functions", "guest_hooks")
++# Of the stage outputs it finds (find_data_files), the ones it translates
++# from. Not the folders as a whole: the disassembler's cache record there
++# holds the time of its last run. Not summary.json either, read only to
++# check the image's name.
++_DATA_FILES = ("functions", "labels", "identified", "abi")
++
++
++def enabled():
++    return os.environ.get("RECOMP_LIFT_CACHE", "1") != "0"
++
++
++def _file_hash(path, h=None):
++    h = h or hashlib.sha256()
++    with open(path, "rb") as f:
++        for block in iter(lambda: f.read(1 << 20), b""):
++            h.update(block)
++    return h
++
++
++def _tree_into(h, root, skip=_SKIP_DIRS, follow=False):
++    """Every file under root (skip's folders left out), by name and content;
++    through links to folders when follow is set (as the HLE scan walks)."""
++    if not os.path.isdir(root):
++        h.update(b"\0missing\0" + root.encode("utf-8", "replace"))
++        return
++    for dirpath, dirnames, filenames in os.walk(root, followlinks=follow):
++        dirnames[:] = sorted(d for d in dirnames if d not in skip)
++        for name in sorted(filenames):
++            if name.endswith((".pyc", ".pyo")):
++                continue
++            p = os.path.join(dirpath, name)
++            rel = os.path.relpath(p, root).replace(os.sep, "/")
++            h.update(b"\0file\0" + rel.encode("utf-8", "replace") + b"\0")
++            _file_hash(p, h)
++
++
++def _path_into(h, label, path):
++    h.update(b"\0arg\0" + label.encode() + b"\0")
++    if not path:
++        h.update(b"none")
++    elif os.path.isfile(path):
++        _file_hash(path, h)
++    elif os.path.isdir(path):
++        _tree_into(h, path, _ARG_SKIP_DIRS, follow=True)
++    else:
++        h.update(b"absent")
++
++
++def _capstone_into(h):
++    """The decoder's version and its native library, whose decoding the lift is."""
++    try:
++        import capstone
++    except ImportError:
++        h.update(b"\0capstone none")
++        return
++    h.update(f"\0capstone {getattr(capstone, '__version__', '?')} "
++             f"{capstone.cs_version()!r}".encode())
++    # The native library it actually loaded, wherever that was found.
++    loaded = getattr(getattr(capstone, "_cs", None), "_name", None)
++    h.update(f"\0capstone loaded {loaded!r}".encode("utf-8", "replace"))
++    if loaded and os.path.isfile(loaded):
++        _file_hash(loaded, h)
++    # A library from elsewhere, as capstone allows.
++    for var in ("LIBCAPSTONE_PATH", "CAPSTONE_LIB"):
++        where = os.environ.get(var)
++        h.update(f"\0{var}={where!r}".encode("utf-8", "replace"))
++        if where and os.path.isdir(where):
++            _tree_into(h, where, _ARG_SKIP_DIRS)
++        elif where and os.path.isfile(where):
++            _file_hash(where, h)
++    lib = os.path.dirname(os.path.abspath(capstone.__file__))
++    for dirpath, dirnames, filenames in os.walk(lib):
++        dirnames[:] = sorted(d for d in dirnames if d != "__pycache__")
++        for name in sorted(filenames):
++            if name.endswith((".dll", ".so", ".dylib", ".py")) or ".so." in name:
++                p = os.path.join(dirpath, name)
++                h.update(b"\0" + os.path.relpath(p, lib).encode("utf-8", "replace"))
++                _file_hash(p, h)
++
++
++def input_key(args, data_files, hle_impl_paths, icall_sites_path):
++    """A digest of everything the lift reads."""
++    h = hashlib.sha256()
++    h.update(f"format {FORMAT}\0python {sys.version}\0".encode())
++    _capstone_into(h)
++    h.update(json.dumps(sys.argv[1:]).encode("utf-8", "replace"))
++    for name in _ENV:
++        h.update(f"\0env {name}={os.environ.get(name)!r}".encode("utf-8", "replace"))
++    for name in _INPUT_ARGS:
++        _path_into(h, name, getattr(args, name, None))
++    # The per-site indirect-call targets the translator reads: --icall-sites,
++    # else the one in -o.
++    _path_into(h, "icall_sites", icall_sites_path)
++    # The files the lift found by itself (functions.json beside the disasm
++    # output and so on), whichever folder they came from.
++    for name in _DATA_FILES:
++        _path_into(h, "data:" + name, data_files.get(name))
++    for p in hle_impl_paths:
++        _path_into(h, "hle_impl", p)
++    if getattr(args, "exclude_manual", None):
++        from .manual_scan import scan
++        skip, wrap, referenced = scan(args.exclude_manual)
++        h.update(b"\0manual\0" + json.dumps([sorted(skip), sorted(wrap),
++                                             sorted(referenced)]).encode())
++    for tree in _TOOLKIT_TREES:
++        h.update(b"\0toolkit\0" + tree.replace(os.sep, "/").encode() + b"\0")
++        _tree_into(h, os.path.join(_TOOLKIT, tree))
++    return h.hexdigest()
++
++
++def _outputs(gen_dir, output_dir):
++    """{path: sha256} of what the lift leaves in its two folders."""
++    out = {}
++    for folder in (gen_dir, output_dir):
++        if not folder or not os.path.isdir(folder):
++            continue
++        for name in sorted(os.listdir(folder)):
++            p = os.path.join(folder, name)
++            if (name == STAMP_NAME or name.startswith(STAMP_NAME + ".")
++                    or not os.path.isfile(p)):
++                continue
++            out[os.path.abspath(p)] = _file_hash(p).hexdigest()
++    return out
++
++
++def stamp_path(output_dir):
++    return os.path.join(output_dir, STAMP_NAME)
++
++
++def forget(output_dir):
++    """Before a real lift: a run cut short must not leave an old stamp."""
++    try:
++        os.remove(stamp_path(output_dir))
++    except OSError:
++        pass
++
++
++def _runtime_headers_current(gen_dir):
++    """The runtime headers beside the C are the toolkit's (read as text, as
++    runtime_headers.refresh_runtime_headers compares them)."""
++    from .runtime_headers import RUNTIME_DIR, RUNTIME_HEADERS
++    for name in RUNTIME_HEADERS:
++        src = os.path.join(RUNTIME_DIR, name)
++        if not os.path.isfile(src):
++            continue
++        with open(src, encoding="utf-8") as f:
++            want = f.read()
++        with open(os.path.join(gen_dir, name), encoding="utf-8") as f:
++            if f.read() != want:
++                return False
++    return True
++
++
++def unchanged(key, gen_dir, output_dir):
++    """Whether the last lift had these inputs and its outputs are untouched."""
++    try:
++        with open(stamp_path(output_dir), encoding="utf-8") as f:
++            stamp = json.load(f)
++        if not isinstance(stamp, dict):
++            return False
++        if stamp.get("format") != FORMAT or stamp.get("key") != key:
++            return False
++        recorded = stamp.get("outputs")
++        if not isinstance(recorded, dict) or not recorded:
++            return False
++        return (_outputs(gen_dir, output_dir) == recorded
++                and _runtime_headers_current(gen_dir))
++    except (OSError, ValueError, UnicodeDecodeError):
++        return False
++
++
++def record(key, gen_dir, output_dir, out=sys.stderr):
++    """After a lift that finished: what it read and what it wrote. Not when
++    a runtime header could not be refreshed, and never failing the lift:
++    without a record the next lift just runs."""
++    tmp = None
++    try:
++        if not _runtime_headers_current(gen_dir):
++            print("  lift not recorded: the runtime headers beside the C are "
++                  "not the toolkit's", file=out)
++            return
++        os.makedirs(output_dir, exist_ok=True)
++        stamp = {"format": FORMAT, "key": key,
++                 "outputs": _outputs(gen_dir, output_dir)}
++        fd, tmp = tempfile.mkstemp(prefix=STAMP_NAME + ".", suffix=".tmp",
++                                   dir=output_dir)
++        with os.fdopen(fd, "w", encoding="utf-8") as f:
++            json.dump(stamp, f, indent=0, sort_keys=True)
++        os.replace(tmp, stamp_path(output_dir))
++        tmp = None
++    except (OSError, ValueError, UnicodeDecodeError) as exc:
++        print(f"  lift not recorded ({exc}); the next one runs in full",
++              file=out)
++    finally:
++        if tmp:
++            try:
++                os.remove(tmp)
++            except OSError:
++                pass
+diff --git a/tools/recomp/test_lift_cache.py b/tools/recomp/test_lift_cache.py
+new file mode 100644
+index 0000000..68801a7
+--- /dev/null
++++ b/tools/recomp/test_lift_cache.py
+@@ -0,0 +1,140 @@
++"""lift_cache: an unchanged lift is skipped, and only an unchanged one.
++
++The cache is only worth having if it can never hand a build stale C, so
++each thing the lift reads is changed in turn here and must force a lift.
++"""
++import argparse
++import os
++import tempfile
++
++from . import lift_cache
++
++
++def _write(path, text):
++    os.makedirs(os.path.dirname(path), exist_ok=True)
++    with open(path, "w", encoding="utf-8") as f:
++        f.write(text)
++
++
++def _args(d, **kw):
++    a = argparse.Namespace(xbe_path=os.path.join(d, "default.xbe"),
++                           functions=None, labels=None, identified=None,
++                           abi=None, icall_sites=None, manual_functions=None,
++                           xbe_original=None, hle_symbols=None,
++                           trace_functions=None, guest_hooks=os.path.join(d, "hooks.json"),
++                           disasm_dir=os.path.join(d, "disasm"),
++                           func_id_dir=None, abi_dir=None,
++                           exclude_manual=os.path.join(d, "recomp_manual.c"))
++    for k, v in kw.items():
++        setattr(a, k, v)
++    return a
++
++
++def test_lift_cache():
++    with tempfile.TemporaryDirectory() as d:
++        gen, out = os.path.join(d, "gen"), os.path.join(d, "out")
++        _write(os.path.join(d, "default.xbe"), "XBEH image")
++        _write(os.path.join(d, "hooks.json"), '{"hooks": ["0x1000"]}')
++        _write(os.path.join(d, "disasm", "functions.json"), "[1, 2]")
++        _write(os.path.join(d, "recomp_manual.c"),
++               "void sub_00011000(void)\n{\n    eax = 1;\n}\n")
++        data = {"functions": os.path.join(d, "disasm", "functions.json")}
++        hle = [os.path.join(d, "hle")]
++        icall = os.path.join(out, "icall_sites.json")
++        _write(os.path.join(d, "hle", "hle_x.c"), "HLE_EXPORT(X)")
++
++        key = lift_cache.input_key(_args(d), data, hle, icall)
++        assert not lift_cache.unchanged(key, gen, out), "no stamp: must lift"
++
++        # The lift's outputs, then its record.
++        _write(os.path.join(gen, "recomp_0000.c"), "void sub_00012000(void) {}")
++        from .runtime_headers import RUNTIME_DIR, RUNTIME_HEADERS
++        for name in RUNTIME_HEADERS:
++            with open(os.path.join(RUNTIME_DIR, name), encoding="utf-8") as f:
++                _write(os.path.join(gen, name), f.read())
++        _write(os.path.join(out, "summary.json"), "{}")
++        lift_cache.record(key, gen, out)
++        assert lift_cache.unchanged(key, gen, out), "same inputs: skip"
++        assert lift_cache.input_key(_args(d), data, hle, icall) == key, "key is stable"
++
++        # A body changed by hand in recomp_manual.c does not change the lift...
++        _write(os.path.join(d, "recomp_manual.c"),
++               "void sub_00011000(void)\n{\n    eax = 2;\n}\n")
++        assert lift_cache.input_key(_args(d), data, hle, icall) == key
++        # ...a newly defined function does.
++        _write(os.path.join(d, "recomp_manual.c"),
++               "void sub_00011000(void)\n{\n    eax = 2;\n}\n"
++               "void sub_00013000(void)\n{\n}\n")
++        assert lift_cache.input_key(_args(d), data, hle, icall) != key
++
++        _write(os.path.join(d, "recomp_manual.c"),
++               "void sub_00011000(void)\n{\n    eax = 1;\n}\n")
++        assert lift_cache.input_key(_args(d), data, hle, icall) == key
++
++        # The disassembler's own cache record is not an input.
++        _write(os.path.join(d, "disasm", "cache.json"), '{"timestamp": 1}')
++        assert lift_cache.input_key(_args(d), data, hle, icall) == key
++
++        # Each input, by content.
++        for path, text in ((os.path.join(d, "default.xbe"), "XBEH other"),
++                           (os.path.join(d, "hooks.json"), '{"hooks": []}'),
++                           (os.path.join(d, "disasm", "functions.json"), "[1]"),
++                           (os.path.join(d, "hle", "hle_x.c"), "HLE_EXPORT(Y)"),
++                           (os.path.join(d, "hle", "target", "hle_t.c"), "HLE_EXPORT(T)"),
++                           (icall, '{"0x1000": ["0x2000"]}')):
++            old = open(path, encoding="utf-8").read() if os.path.exists(path) else None
++            _write(path, text)
++            assert lift_cache.input_key(_args(d), data, hle, icall) != key, path
++            if old is None:
++                os.remove(path)
++            else:
++                _write(path, old)
++            assert lift_cache.input_key(_args(d), data, hle, icall) == key, path
++
++        # An environment switch the lifter reads.
++        os.environ["RECOMP_LOCAL_REGS"] = "0"
++        try:
++            assert lift_cache.input_key(_args(d), data, hle, icall) != key
++        finally:
++            del os.environ["RECOMP_LOCAL_REGS"]
++
++        # Outputs: edited, removed, or a stray file beside them.
++        _write(os.path.join(gen, "recomp_0000.c"), "edited")
++        assert not lift_cache.unchanged(key, gen, out)
++        _write(os.path.join(gen, "recomp_0000.c"), "void sub_00012000(void) {}")
++        assert lift_cache.unchanged(key, gen, out)
++        _write(os.path.join(gen, "recomp_0001.c"), "stray")
++        assert not lift_cache.unchanged(key, gen, out)
++        os.remove(os.path.join(gen, "recomp_0001.c"))
++        os.remove(os.path.join(out, "summary.json"))
++        assert not lift_cache.unchanged(key, gen, out)
++        _write(os.path.join(out, "summary.json"), "{}")
++        assert lift_cache.unchanged(key, gen, out)
++
++        # A runtime header that is not the toolkit's (a refresh that failed):
++        # never skipped, and never recorded.
++        hdr = os.path.join(gen, RUNTIME_HEADERS[0])
++        with open(hdr, encoding="utf-8") as f:
++            good = f.read()
++        _write(hdr, good + "/* stale */\n")
++        assert not lift_cache.unchanged(key, gen, out)
++        lift_cache.record(key, gen, out)
++        _write(hdr, good)
++        assert lift_cache.unchanged(key, gen, out), "the old record stands"
++
++        # A record that is not one is ignored.
++        _write(lift_cache.stamp_path(out), "[]")
++        assert not lift_cache.unchanged(key, gen, out)
++        _write(lift_cache.stamp_path(out), "not json")
++        assert not lift_cache.unchanged(key, gen, out)
++        lift_cache.record(key, gen, out)
++        assert lift_cache.unchanged(key, gen, out)
++
++        # A lift that starts forgets the old record.
++        lift_cache.forget(out)
++        assert not lift_cache.unchanged(key, gen, out)
++
++
++if __name__ == "__main__":
++    test_lift_cache()
++    print("ok")
