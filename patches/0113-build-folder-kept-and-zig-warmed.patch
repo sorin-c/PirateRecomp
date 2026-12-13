@@ -1,5 +1,5 @@
 diff --git a/docs/technical/self-build-release.md b/docs/technical/self-build-release.md
-index ad5caf1..0704cc3 100644
+index ad5caf1..6218af9 100644
 --- a/docs/technical/self-build-release.md
 +++ b/docs/technical/self-build-release.md
 @@ -60,6 +60,8 @@ game/            the extracted image, or a mirror of links to the folder
@@ -11,7 +11,7 @@ index ad5caf1..0704cc3 100644
  source.json      what was chosen (an image's size and time, to skip re-extraction)
  build.json       what it was built from: release version, XBE SHA-1
  build.log        everything the tools printed: the file to attach to a bug report
-@@ -68,6 +70,23 @@ build.lock       held during a build; a dead build's is taken over
+@@ -68,6 +70,29 @@ build.lock       held during a build; a dead build's is taken over
  
  About 450 MB besides the game files for TimeSplitters 2.
  
@@ -24,7 +24,13 @@ index ad5caf1..0704cc3 100644
 +files on Windows takes over a minute of Defender scanning). A release without
 +a usable list builds afresh. zig keys the C and C++ runtimes it builds on the
 +identity of its library files, not only their content, so it is pointed at
-+`zig-lib/`, a copy kept by content that changes only where the release did. The lift records its inputs and outputs
++`zig-lib/`, a copy kept by content that changes only where the release did.
++The engine's files are hashed on every build, so a hand edit is seen; the
++toolchain's are taken from the list. A changed toolchain, engine CMake
++package or recipe CMakeLists.txt starts the build folder afresh, since CMake
++keeps its compiler checks and cached options. Two build folders built from
++one release folder at once can undo each other's dates: give each its own
++release. The lift records its inputs and outputs
 +(`tools/recomp/lift_cache.py`) and is skipped when neither changed;
 +`RECOMP_LIFT_CACHE=0` lifts anyway. While the lift runs, a tiny C, C++ and
 +resource build fills an empty zig cache (`tmp/warm.log`), work a first build
@@ -36,10 +42,10 @@ index ad5caf1..0704cc3 100644
  
  In the Freedesktop SDK on SteamOS (with the `llvm22` and `rust-stable`
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index b8edfae..1e7131e 100644
+index b8edfae..811ff61 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
-@@ -1074,7 +1074,21 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
+@@ -1074,7 +1074,28 @@ fn sync_tree(from: &Path, to: &Path) -> Result<(), Failure> {
          if src.is_dir() {
              sync_tree(&src, &dst)?;
          } else if fs::read(&dst).ok() != fs::read(&src).ok() {
@@ -50,10 +56,17 @@ index b8edfae..1e7131e 100644
 +            // Copied and dated beside it, then moved in, so a copy cut short
 +            // never stands there with the new content and an old date.
 +            let name = dst.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-+            // A name no recipe file has: this program's, with its process id.
-+            let tmp = to.join(format!(".{name}.xboxrecomp-build-{}.tmp", std::process::id()));
-+            fs::copy(&src, &tmp)
-+                .and_then(|_| touch_now(&tmp))
++            // A name no recipe file has (this program's, its process id and a
++            // count), made new, so nothing there is overwritten.
++            let Some((tmp, mut out)) = (0u32..100)
++                .map(|n| to.join(format!(".{name}.xboxrecomp-build-{}-{n}.tmp", std::process::id())))
++                .find_map(|t| fs::OpenOptions::new().write(true).create_new(true).open(&t)
++                    .ok().map(|f| (t, f)))
++            else {
++                return fail(format!("cannot write a copy of {} in {}", src.display(), to.display()));
++            };
++            File::open(&src).and_then(|mut f| io::copy(&mut f, &mut out)).map(drop)
++                .and_then(|_| { drop(out); touch_now(&tmp) })
 +                .and_then(|_| fs::rename(&tmp, &dst))
 +                .or_else(|e| {
 +                    let _ = fs::remove_file(&tmp);
@@ -62,41 +75,38 @@ index b8edfae..1e7131e 100644
          }
      }
      Ok(())
-@@ -1256,7 +1270,559 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
+@@ -1256,7 +1277,582 @@ fn lift(release: &Release, image: &Image, user: &Path, log: &Path) -> Result<(),
      Ok(())
  }
  
 -fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure> {
-+/// Which toolchain a build folder was made with: its compiler, CMake and
-+/// Ninja (by the release's SHA-256s, or without a list by size), and the
-+/// wrappers CMake is given as the compilers (toolchain/bin, which hold the
-+/// target), by content. Not their dates, which every unpacking renews.
-+fn toolchain_id(tc: &Path, list: Option<&ReleaseFileList>) -> String {
++/// What a build folder's CMake configuration was made from, beyond the
++/// release folder's path: the whole toolchain (by the release's list, every
++/// file's SHA-256: zig, its runtime sources, CMake, Ninja, the wrappers that
++/// carry the target), the engine's CMake package files, and the recipe's
++/// CMakeLists.txt. Any change there starts the build folder afresh: CMake
++/// keeps its compiler checks and cached options across a re-run, and the
++/// link does not depend on zig's runtime sources. Those change rarely; the
++/// engine's sources and libraries, which change in most releases, are left
++/// to Ninja. Without a list the build folder is never kept, so then this
++/// only needs to be stable.
++fn toolchain_id(r: &Path, list: Option<&ReleaseFileList>) -> String {
 +    use sha2::{Digest, Sha256};
-+    // By the release's list, their SHA-256s; else their sizes.
-+    let mut id = ["zig/zig", "cmake/bin/cmake", "ninja/bin/ninja"].iter()
-+        .map(|t| {
-+            let listed = list.and_then(|l| l.files.get(&format!("toolchain/{}", exe_name(t))));
-+            let what = match listed {
-+                Some((_, sha)) => sha.clone(),
-+                None => fs::metadata(tool(tc, t)).map(|m| m.len().to_string())
-+                    .unwrap_or_else(|_| "-".into()),
-+            };
-+            format!("{t}={what}")
-+        })
-+        .collect::<Vec<_>>().join(" ");
 +    let mut h = Sha256::new();
-+    let mut names: Vec<PathBuf> = fs::read_dir(tc.join("bin")).into_iter().flatten().flatten()
-+        .map(|e| e.path()).filter(|p| p.is_file()).collect();
-+    names.sort();
-+    for p in names {
-+        h.update(p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
-+        h.update([0u8]);
-+        h.update(fs::read(&p).unwrap_or_default());
-+        h.update([0u8]);
++    if let Some(l) = list {
++        for (rel, (_, sha)) in &l.files {
++            if rel.starts_with("toolchain/") || (rel.starts_with("engine/") && rel.ends_with(".cmake")) {
++                h.update(rel.as_bytes());
++                h.update([0u8]);
++                h.update(sha.as_bytes());
++                h.update([0u8]);
++            }
++        }
++    } else {
++        h.update(b"no list");
 +    }
-+    id.push_str(&format!(" bin={:x}", h.finalize()));
-+    id
++    h.update(fs::read(r.join("recipe").join("CMakeLists.txt")).unwrap_or_default());
++    format!("config={:x}", h.finalize())
 +}
 +
 +/// The release's own list of its toolchain and engine files (files.json,
@@ -167,6 +177,21 @@ index b8edfae..1e7131e 100644
 +    if !list.files.keys().all(|k| plain_name(k)) {
 +        return None;
 +    }
++    // No folder on the way a link (or junction) that could lead outside.
++    let mut seen = HashSet::new();
++    for rel in list.files.keys() {
++        let mut dir = r.to_path_buf();
++        let parts: Vec<&str> = rel.split('/').collect();
++        for c in &parts[..parts.len() - 1] {
++            dir.push(c);
++            if seen.insert(dir.clone()) {
++                let ok = fs::symlink_metadata(&dir).is_ok_and(|m| m.is_dir() && !m.file_type().is_symlink());
++                if !ok {
++                    return None;
++                }
++            }
++        }
++    }
 +    for (rel, (size, _)) in &list.files {
 +        let ok = fs::symlink_metadata(listed_path(r, rel))
 +            .is_ok_and(|m| m.is_file() && m.len() == *size);
@@ -211,6 +236,12 @@ index b8edfae..1e7131e 100644
 +    let root = r.display().to_string();
 +    let known = old.root == root;
 +    let mut fresh = !known;
++    // When the build folder last built anything: a file dated now must come
++    // out later than that, or Ninja would not see it (a clock set back, a
++    // file system that keeps dates to two seconds).
++    let last_build = ["build/.ninja_log", "build/xboxrecomp-release.txt"].iter()
++        .filter_map(|f| fs::metadata(user.join(f)).ok()).map(|m| mtime_ns(&m)).max()
++        .unwrap_or(0);
 +    let mut new = ReleaseFiles { root, files: Default::default() };
 +    for (rel, (_, sha)) in &list.files {
 +        if !DATED_TREES.iter().any(|t| rel.starts_with(t)) {
@@ -244,10 +275,15 @@ index b8edfae..1e7131e 100644
 +            // New or changed: dated now, unless this is the first look
 +            // (the build folder goes then anyway).
 +            _ if known => {
-+                if touch_now(&p).is_err() {
-+                    fresh = true;
++                let dated = touch_now(&p).ok()
++                    .and_then(|_| fs::metadata(&p).ok()).map(|m| mtime_ns(&m));
++                match dated {
++                    Some(d) if d > last_build => d,
++                    other => {
++                        fresh = true;
++                        other.unwrap_or(now)
++                    }
 +                }
-+                fs::metadata(&p).map(|m| mtime_ns(&m)).unwrap_or(now)
 +            }
 +            _ => now,
 +        };
@@ -623,7 +659,7 @@ index b8edfae..1e7131e 100644
      let r = &release.dir;
      let tc = r.join("toolchain");
      let bdir = user.join("build");
-@@ -1275,16 +1841,35 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
+@@ -1275,16 +1871,35 @@ fn build(release: &Release, user: &Path, log: &Path) -> Result<PathBuf, Failure>
          // (a folder CMake may not be able to read).
          c.current_dir(user)
              .env("ZIG_GLOBAL_CACHE_DIR", &zig_cache).env("ZIG_LOCAL_CACHE_DIR", &zig_cache);
@@ -662,7 +698,7 @@ index b8edfae..1e7131e 100644
      if fs::read_to_string(&marker).ok().as_deref() != Some(want.as_str()) {
          remove_owned(&bdir)?;
      }
-@@ -1580,8 +2165,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
+@@ -1580,8 +2195,38 @@ fn cmd_build(release: &Release, source: Option<PathBuf>, fresh: bool) -> Result<
          Ok(())
      })?;
      let image = checked.into_inner().expect("prepare_checked checks the copy");
@@ -676,7 +712,7 @@ index b8edfae..1e7131e 100644
 +        let _ = writeln!(f, "\nrelease files checked ({:.1} s): {note}",
 +                         started.elapsed().as_secs_f64());
 +    }
-+    let tc_id = toolchain_id(&release.dir.join("toolchain"), list.as_ref());
++    let tc_id = toolchain_id(&release.dir, list.as_ref());
 +    let jobs = WarmJobs::default();
 +    let warm = warm_toolchain(release, &user, list, jobs.clone());
 +    // A failed lift is reported at once, the warming's zig ended.
@@ -703,7 +739,7 @@ index b8edfae..1e7131e 100644
      let exe = install(release, &user, &built, &image.sha1)?;
      emit(json!({"event": "done", "exe": exe, "game_dir": user.join("game")}));
      Ok(())
-@@ -2220,6 +2835,110 @@ mod tests {
+@@ -2220,6 +2865,110 @@ mod tests {
          let _ = fs::remove_dir_all(&d);
      }
  
@@ -815,7 +851,7 @@ index b8edfae..1e7131e 100644
      fn the_recipe_sync_leaves_unchanged_files_alone() {
          let d = scratch("sync");
 diff --git a/tools/release/make_release.py b/tools/release/make_release.py
-index 2d4db5a..7b18487 100644
+index 2d4db5a..f94081e 100644
 --- a/tools/release/make_release.py
 +++ b/tools/release/make_release.py
 @@ -47,6 +47,7 @@ has. On a Mac it needs Xcode, Cargo and a Vulkan SDK (VULKAN_SDK, or
@@ -826,7 +862,7 @@ index 2d4db5a..7b18487 100644
  import json
  import os
  import plistlib
-@@ -586,6 +587,20 @@ def main():
+@@ -586,6 +587,26 @@ def main():
          release["release_name"] = recipe["release_name"]
          release["platform"] = PLATFORM
      (rel / "release.json").write_text(json.dumps(release, indent=2) + "\n")
@@ -837,12 +873,18 @@ index 2d4db5a..7b18487 100644
 +    # by content (tools/builder, settle_release_dates and mirror_zig_lib).
 +    # Listed here because hashing them on the player's machine means opening
 +    # 24,000 freshly unpacked files, which Windows Defender scans: a minute.
++    # Plain files reached through plain folders only (the builder refuses a
++    # list with a link on the way).
 +    listed = {}
 +    for tree in ("toolchain", "engine"):
-+        for f in sorted((rel / tree).rglob("*")):
-+            if f.is_file() and not f.is_symlink():
-+                listed[f.relative_to(rel).as_posix()] = [
-+                    f.stat().st_size, hashlib.sha256(f.read_bytes()).hexdigest()]
++        for dirpath, dirnames, filenames in os.walk(rel / tree):
++            dirnames[:] = [d for d in dirnames if not (Path(dirpath) / d).is_symlink()]
++            for name in filenames:
++                f = Path(dirpath) / name
++                if f.is_file() and not f.is_symlink():
++                    listed[f.relative_to(rel).as_posix()] = [
++                        f.stat().st_size, hashlib.sha256(f.read_bytes()).hexdigest()]
++    listed = dict(sorted(listed.items()))
 +    (rel / "files.json").write_text(json.dumps({"format": 1, "files": listed}) + "\n")
      shutil.copy2(ROOT / "LICENSE", rel / "LICENSE")
      notice = NOTICE.format(
