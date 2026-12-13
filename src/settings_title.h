@@ -40,6 +40,12 @@ static const struct {
       "# 0, the default, shows it. Applies at once from the F2\n"
       "# menu (Game > Hide compass).\n"
       "#                                       [RECOMP_PIRATES_HIDE_COMPASS]\n" },
+    { "sea_label_scale", "100",
+      "# The size of the names over towns and ships while sailing, in percent:\n"
+      "# 50 to 200 in steps of 10 (other numbers are taken to the nearest);\n"
+      "# 100, the default, is the console's size. Applies at once from the F2\n"
+      "# menu (Game > Sailing labels).\n"
+      "#                                    [RECOMP_PIRATES_SEA_LABEL_SCALE]\n" },
     { "game_fps", "30",
       "# Experimental: the game's frame rate, in every scene, at the game's own\n"
       "# speed: 30 or console (the default) runs each scene at the console's\n"
