@@ -83,6 +83,9 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
     foreach ($k in $vars.Keys) { $set[$k] = $vars[$k].Replace("<T>", $t) }
     $scriptArgs = @($scriptArgs | ForEach-Object { $_.Replace("<T>", $t) })
     foreach ($k in $set.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $set[$k]) }
+    # Windows PowerShell 5.1 turns a child's stderr into error records:
+    # with "Stop" the first refusal would end this script.
+    $ErrorActionPreference = "Continue"
     try {
       $o = & $pwsh -NoProfile -NonInteractive -File (Join-Path $repo $script) @scriptArgs 2>&1 | Out-String
       @{ code = $LASTEXITCODE; out = $o }
