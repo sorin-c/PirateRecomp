@@ -52,6 +52,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # The game's hook list against recomp_manual.c, as the player's build
+      # checks it (CMakeLists.txt): a missing handler fails here, before the
+      # release is made, not on a player's PC.
+      - name: Check guest hooks
+        run: python -B tools/check_guest_hooks.py config/hooks/5454008F.json src/recomp_manual.c
+
       # Only the toolkit submodules the release builds: not xemu and its
       # firmware trees, which fail on Windows with "Filename too long".
       - name: Fetch the toolkit and its submodules
