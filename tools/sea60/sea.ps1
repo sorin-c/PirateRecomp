@@ -12,6 +12,8 @@
 #   -Interp 2  frame interpolation: holds a 30 fps sea at exactly 30.0
 #              (without it the recomp's 30 fps sea runs about 31.3)
 #   -Pin, -Poke, -NoShips, -Flip  the harness switches of the same names
+#   -Save dir  the save's UDATA at the end of the run, into dir (a new or
+#              empty folder; not the fixture, nor in the test game)
 #
 # Where things are (environment, else the defaults):
 #   PIRATES_TEST_EXE   the build (build\Release\pirates_recomp.exe)
@@ -25,44 +27,67 @@ param([string]$Tag = "sea", [string]$Script = "accept", [switch]$Sea60, [int]$Ra
       [string]$Keys = "", [int]$SailFirst = 0, [string]$Save = "", [switch]$Sound,
       [Parameter(ValueFromRemainingArguments = $true)][string[]]$Env)
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
+. (Join-Path $root "tools\test\safe-paths.ps1")
 $d = Join-Path $root "tools\test\drive.ps1"
 if (-not $env:PIRATES_TEST_EXE) { $env:PIRATES_TEST_EXE = Join-Path $root "build\Release\pirates_recomp.exe" }
-$g = $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { [IO.Path]::GetFullPath((Join-Path $root "..\testgame")) })
+$g = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $root "..\testgame" })
 $out = $(if ($env:PIRATES_TEST_OUT) { $env:PIRATES_TEST_OUT } else { [IO.Path]::GetFullPath((Join-Path $root "..\testrun")) })
 if (-not $env:SEA60_FIXTURE) { throw "set SEA60_FIXTURE to the UDATA folder of a save at sea" }
-# Check the fixture before anything is cleared: it must be a folder with a
-# save in it, and not the test game's UDATA (or inside it, or holding it),
-# which the clean-up below would delete before the copy.
-$fix = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($env:SEA60_FIXTURE).TrimEnd('\', '/')
-$ud = [IO.Path]::GetFullPath((Join-Path $g "UDATA")).TrimEnd('\', '/')
+# Every path is checked before anything is deleted (tools/test/safe-paths.ps1):
+# the fixture must be a folder with a save in it, and no folder this script
+# clears (the run's log folder, the staging copy, the test game's UDATA, TDATA
+# and CACHE) may be, hold or sit inside it, nor inside the -Save folder.
+Assert-TestTag $Tag
+$fix = Get-TestFullPath $env:SEA60_FIXTURE
+$ud = Join-Path $g "UDATA"
+$data = "UDATA", "TDATA", "CACHE" | ForEach-Object { Join-Path $g $_ }
+$stage = "$ud.new"
 if (-not (Test-Path -LiteralPath $fix -PathType Container)) { throw "SEA60_FIXTURE is not a folder: $fix" }
-# A junction or symlink could make the two the same folder under other names:
-# refuse one on either path, or on any folder up to the drive root.
-function Get-Reparse($path) {
-  for ($q = $path; $q; $q = Split-Path -Parent $q) {
-    $i = Get-Item -LiteralPath $q -Force -ErrorAction SilentlyContinue
-    if ($i -and ($i.Attributes -band [IO.FileAttributes]::ReparsePoint)) { return $q }
-  }
-}
-foreach ($q in $fix, $ud) { $r = Get-Reparse $q; if ($r) { throw "$r is a junction or symlink: give SEA60_FIXTURE and the test game as real folders" } }
+# A junction or symlink could make two of them the same folder under other
+# names: refuse one on either path, or on any folder up to the drive root.
+foreach ($q in $fix, $ud) { $r = Get-TestReparse $q; if ($r) { throw "$r is a junction or symlink: give SEA60_FIXTURE and the test game as real folders" } }
 if (-not (Get-ChildItem -LiteralPath $fix -Recurse -File | Select-Object -First 1)) { throw "SEA60_FIXTURE holds no files: $fix" }
-$sep = [IO.Path]::DirectorySeparatorChar
-if ($fix -ieq $ud -or $fix.StartsWith("$ud$sep", [StringComparison]::OrdinalIgnoreCase) -or
-    $ud.StartsWith("$fix$sep", [StringComparison]::OrdinalIgnoreCase)) {
-  throw "SEA60_FIXTURE ($fix) overlaps the test game's UDATA ($ud): copy the save somewhere else first"
+$runs = Get-TestFullPath $(if ($env:SEA60_RUNS) { $env:SEA60_RUNS } else { Join-Path $env:TEMP "sea60" })
+$log = Join-Path $runs $Tag
+Assert-TestInside $log $runs
+Assert-TestGame $g
+$keep = @($fix)
+if ($Save) {
+  # A new or empty folder, filled at the end from a copy made beside it.
+  $Save = Get-TestFullPath $Save
+  Assert-TestNoOverlap -Delete @($Save) -Keep (@($fix, $g, $stage, $log) + $data)
+  if (Test-Path -LiteralPath $Save) {
+    if (-not (Test-Path -LiteralPath $Save -PathType Container) -or (Get-ChildItem -LiteralPath $Save -Force | Select-Object -First 1)) {
+      throw "-Save must name a new or empty folder: $Save"
+    }
+  }
+  $keep += $Save
 }
-$runs = $(if ($env:SEA60_RUNS) { $env:SEA60_RUNS } else { Join-Path $env:TEMP "sea60" })
+Assert-TestNoOverlap -Delete (@($log, $stage) + $data) -Keep $keep
+Assert-TestNoOverlap -Delete @($log) -Keep @($g)
 
 # drive.ps1 sets the run's variables in this PowerShell: clear the last run's
-Get-ChildItem Env: | Where-Object { $_.Name -like "RECOMP_*" } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
-$log = Join-Path $runs $Tag; Remove-Item -Recurse -Force $log -ErrorAction SilentlyContinue
+Get-ChildItem Env: | Where-Object { $_.Name -like "RECOMP_*" } | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
+Remove-Item -LiteralPath $log -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $log | Out-Null
 # The copy is made beside the old UDATA first, and replaces it only once whole.
-$stage = "$ud.new"; Remove-Item -Recurse -Force -LiteralPath $stage -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 Copy-Item -Recurse -LiteralPath $fix $stage -ErrorAction Stop
-foreach ($x in "UDATA", "TDATA", "CACHE") { Remove-Item -Recurse -Force (Join-Path $g $x) -ErrorAction SilentlyContinue }
+foreach ($x in $data) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
 if (Test-Path -LiteralPath $ud) { throw "could not clear the old save: $ud (is the game still running?)" }
 Move-Item -LiteralPath $stage $ud -ErrorAction Stop
+
+# The save's UDATA, as it is now, into -Save: copied beside it, then moved in.
+function Save-Udata {
+  if (-not $Save) { return }
+  $tmp = "$Save.partial-$PID"
+  Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
+  Copy-Item -Recurse -LiteralPath $ud $tmp -ErrorAction Stop
+  if (Test-Path -LiteralPath $Save) { Remove-Item -LiteralPath $Save -Force -ErrorAction Stop }   # empty, checked above
+  Move-Item -LiteralPath $tmp $Save -ErrorAction Stop
+}
+# PIRATES_TEST_DRY_RUN: stop here, before the game (tools/test/safe-paths.tests.ps1).
+if ($env:PIRATES_TEST_DRY_RUN) { Save-Udata; "dry run $Tag"; return }
 
 $a = @("start", "-Tag", $Tag, "-KeepData", "RECOMP_FRAME_INTERP=$Interp", "RECOMP_PIRATES_SEA60_TEST=$log")
 if ($Sea60)   { $Rate = 60 }
@@ -121,7 +146,7 @@ switch ($Script) {
   "idle" { foreach ($k in 1..6) { & $d wait 15 | Out-Null; & $d screen "s$k" | Out-Null } }
 }
 & $d stop | Out-Null
-if ($Save) { Remove-Item -Recurse -Force $Save -ErrorAction SilentlyContinue; Copy-Item -Recurse (Join-Path $g "UDATA") $Save }
+Save-Udata
 Copy-Item (Join-Path $out "runs\$Tag.*") $log -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $out "runs\$($Tag)_*") $log -ErrorAction SilentlyContinue
 "done $Tag"

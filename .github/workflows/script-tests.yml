@@ -1,0 +1,28 @@
+name: Test script checks
+
+# The test scripts' path checks (tools/test/safe-paths.ps1), without the game:
+# each script is run dry against throwaway folders. Windows runs every case;
+# Linux runs the helper's own cases.
+on:
+  pull_request:
+    paths:
+      - "tools/**"
+      - ".github/workflows/script-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  paths:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Path checks
+        shell: pwsh
+        run: ./tools/test/safe-paths.tests.ps1 -Work "${{ runner.temp }}/safe-paths"

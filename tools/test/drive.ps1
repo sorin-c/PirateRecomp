@@ -19,6 +19,7 @@
 param([string]$Cmd, [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest)
 $sp = $(if ($env:PIRATES_TEST_OUT) { $env:PIRATES_TEST_OUT } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\..\testrun")) })
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
+. (Join-Path $PSScriptRoot "safe-paths.ps1")
 $state = Join-Path $sp "drive_state.txt"
 $runs = Join-Path $sp "runs"; New-Item -ItemType Directory -Force $runs | Out-Null
 
@@ -47,6 +48,11 @@ switch ($Cmd) {
         default { if ($Rest[$i]) { $k, $v = $Rest[$i] -split '=', 2; $extra[$k] = $v } }   # an empty @Env splat passes $null
       }
     }
+    # The tag names files in the work folder; the game folder's data is only
+    # cleared in a marked test copy (safe-paths.ps1). Checked before anything.
+    Assert-TestTag $tag
+    $game = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $PSScriptRoot "..\..\..\testgame" })
+    if (-not $keep) { Assert-TestGame $game }
     $s = Get-State; $old = Get-Game $s; if ($old) { $old | Stop-Process -Force -ErrorAction SilentlyContinue; $old.WaitForExit(5000) | Out-Null }
     # One save folder for every run: the runtime keeps the emulated console's
     # identity (console.ini, its MAC address) there, and XAPI signs the game's
@@ -54,8 +60,10 @@ switch ($Cmd) {
     # run, and the game then calls the last run's settings "damaged".
     $saves = if ($saveDir) { $saveDir } else { Join-Path $sp "saves" }; New-Item -ItemType Directory -Force $saves | Out-Null
     $env:RECOMP_SAVE_DIR = $saves
-    $env:RECOMP_GAME_DIR = $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\..\testgame")) })
-    if (-not $keep) { foreach ($d in "UDATA", "TDATA", "CACHE") { Remove-Item -Recurse -Force (Join-Path $env:RECOMP_GAME_DIR $d) -ErrorAction SilentlyContinue } }
+    $env:RECOMP_GAME_DIR = $game
+    if (-not $keep) { foreach ($d in "UDATA", "TDATA", "CACHE") { Remove-Item -LiteralPath (Join-Path $game $d) -Recurse -Force -ErrorAction SilentlyContinue } }
+    # PIRATES_TEST_DRY_RUN: stop here, before the game (safe-paths.tests.ps1).
+    if ($env:PIRATES_TEST_DRY_RUN) { "dry run $tag"; return }
     if ($sound) { Remove-Item Env:RECOMP_MUTE -ErrorAction SilentlyContinue } else { $env:RECOMP_MUTE = "1" }
     # Never in front, never the focus; headless also off the desktop and deaf
     # to the real keyboard and pads (a player's pad in another slot included).

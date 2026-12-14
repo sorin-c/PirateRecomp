@@ -19,12 +19,24 @@
 param([string]$Tag = "btl", [string]$Rate = "30", [int]$Secs = 60,
       [Parameter(ValueFromRemainingArguments = $true)][string[]]$Env)
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
+. (Join-Path $root "tools\test\safe-paths.ps1")
 $d = Join-Path $root "tools\test\drive.ps1"
-$runs = $(if ($env:BATTLE60_RUNS) { $env:BATTLE60_RUNS } else { Join-Path $env:TEMP "battle60" })
+# Checked before anything is deleted (tools/test/safe-paths.ps1): the log
+# folder is one plain name inside the runs folder and not in the test game,
+# which must be a marked test copy (drive.ps1 clears its UDATA, TDATA, CACHE).
+Assert-TestTag $Tag
+$g = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $root "..\testgame" })
+$runs = Get-TestFullPath $(if ($env:BATTLE60_RUNS) { $env:BATTLE60_RUNS } else { Join-Path $env:TEMP "battle60" })
+$o = Join-Path $runs $Tag
+Assert-TestInside $o $runs
+Assert-TestGame $g
+Assert-TestNoOverlap -Delete @($o) -Keep @($g)
 # drive.ps1 sets the run's variables in this PowerShell: clear the last run's
-Get-ChildItem Env: | Where-Object { $_.Name -like "RECOMP_*" } | ForEach-Object { Remove-Item "Env:$($_.Name)" }
-$o = Join-Path $runs $Tag; Remove-Item -Recurse -Force $o -ErrorAction SilentlyContinue
+Get-ChildItem Env: | Where-Object { $_.Name -like "RECOMP_*" } | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
+Remove-Item -LiteralPath $o -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $o | Out-Null
+# PIRATES_TEST_DRY_RUN: stop here, before the game (tools/test/safe-paths.tests.ps1).
+if ($env:PIRATES_TEST_DRY_RUN) { "dry run $Tag"; return }
 $all = @("RECOMP_PIRATES_BTL_TEST=$o", "RECOMP_PIRATES_BATTLE_FPS=$Rate") + $Env
 & $d start -Tag $Tag @all | Out-Null
 & $d wait 37 | Out-Null

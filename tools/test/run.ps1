@@ -3,6 +3,12 @@
 # Headless unless -Visible: see drive.ps1. PIRATES_TEST_EXE picks another build.
 param([int]$Seconds = 60, [string]$Tag = "run", [switch]$Sound, [hashtable]$Env = @{}, [int[]]$ShotAt = @(), [switch]$KeepData, [string]$SaveDir = "", [switch]$Visible)
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
+. (Join-Path $PSScriptRoot "safe-paths.ps1")
+# Checked before anything: the tag names files in the work folder, and the
+# game folder's data is only cleared in a marked test copy (safe-paths.ps1).
+Assert-TestTag $Tag
+$game = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $PSScriptRoot "..\..\..\testgame" })
+if (-not $KeepData) { Assert-TestGame $game }
 $sp = $(if ($env:PIRATES_TEST_OUT) { $env:PIRATES_TEST_OUT } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\..\testrun")) })
 $runs = Join-Path $sp "runs"; New-Item -ItemType Directory -Force $runs | Out-Null
 # One save folder for every run: it holds the emulated console's identity
@@ -11,10 +17,12 @@ $saves = if ($SaveDir) { $SaveDir } else { Join-Path $sp "saves" }; New-Item -It
 $env:RECOMP_SAVE_DIR = $saves
 # The game's E:/T:/Z: data (UDATA, TDATA, CACHE) lives in the game folder, so
 # runs use a hard-linked copy whose data folders start empty unless -KeepData.
-$env:RECOMP_GAME_DIR = $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\..\testgame")) })
+$env:RECOMP_GAME_DIR = $game
 if (-not $KeepData) {
-    foreach ($d in "UDATA","TDATA","CACHE") { Remove-Item -Recurse -Force (Join-Path $env:RECOMP_GAME_DIR $d) -ErrorAction SilentlyContinue }
+    foreach ($d in "UDATA","TDATA","CACHE") { Remove-Item -LiteralPath (Join-Path $game $d) -Recurse -Force -ErrorAction SilentlyContinue }
 }
+# PIRATES_TEST_DRY_RUN: stop here, before the game (safe-paths.tests.ps1).
+if ($env:PIRATES_TEST_DRY_RUN) { "dry run $Tag"; return }
 if (-not $Sound) { $env:RECOMP_MUTE = "1" } else { Remove-Item Env:RECOMP_MUTE -ErrorAction SilentlyContinue }
 # Movies skipped, as the scripts' timings expect (the game's default is to
 # play them); -Env @{RECOMP_PIRATES_SKIP_INTRO='0'} plays them.

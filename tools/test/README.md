@@ -10,7 +10,16 @@ folder, so a run never touches `game\UDATA` or your real saves.
   `PIRATES_TEST_GAME`): a copy of `game\` (hard links are fine) without
   `UDATA`, `TDATA` or `CACHE`. Those three are cleared before each run
   unless `-KeepData` is given, because the runtime maps the Xbox's E:, T:
-  and Z: drives into the game folder.
+  and Z: drives into the game folder. The scripts only clear them in a folder
+  marked as a test copy: make an empty `.pirates-test-game` file in it once,
+  by hand (`New-Item ..\testgame\.pirates-test-game`). No script makes the
+  marker, so a variable pointing at your real game folder by mistake stops
+  the run instead of deleting your saves.
+- **Path checks.** `safe-paths.ps1` is dot-sourced by `drive.ps1`, `run.ps1`,
+  `sea60\sea.ps1` and `battle60\battle.ps1`. Before deleting anything they
+  check that a `-Tag` is one plain folder name and that no folder they clear
+  is, holds or sits inside one they must keep (a fixture, a `-Save` folder).
+  `safe-paths.tests.ps1` tests them without the game (CI runs it).
 - **Headless.** Runs never appear on the desk or take input from it:
   `drive.ps1` and `run.ps1` set `RECOMP_HEADLESS=1` (window off every
   monitor, off the taskbar, never active; no real keyboard, pad or mouse read

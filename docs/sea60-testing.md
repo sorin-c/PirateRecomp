@@ -13,7 +13,9 @@ second of real time. Everything below runs headless (`tools/test/drive.ps1`).
 
 ## What you need
 
-- A build, and a copy of the game folder (as `tools/test`, `PIRATES_TEST_GAME`).
+- A build, and a copy of the game folder (as `tools/test`, `PIRATES_TEST_GAME`),
+  marked as a test copy with an empty `.pirates-test-game` file
+  (tools/test/README.md).
 - A save made at sea: its `UDATA` folder, in `SEA60_FIXTURE`. The first save in
   the game's list is the one loaded.
 - `SEA60_RUNS`: where the runs' folders go (else `%TEMP%\sea60`).
