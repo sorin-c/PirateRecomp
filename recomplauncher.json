@@ -30,6 +30,7 @@
     "{data}/5454008F/game/UDATA",
     "{data}/5454008F/game/TDATA",
     "{data}/5454008F/pirates.ini",
+    "{data}/saves/console.ini",
     "{data}/user/input_bindings.json"
   ],
   "config": [
