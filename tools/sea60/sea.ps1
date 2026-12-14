@@ -8,7 +8,9 @@
 #           [-Sound] [VAR=value ...]
 #
 #   -Rate N    sail with sea_fps = N (0: unlocked); -Sea60 is -Rate 60; with
-#              neither the run is the 30 fps baseline
+#              neither the run is the 30 fps baseline. Set in the run's own
+#              settings file (<runs>\<tag>\pirates.ini, RECOMP_DISPLAY_CONFIG),
+#              made from the build's; -Flip's changes go there too
 #   -Interp 2  frame interpolation: holds a 30 fps sea at exactly 30.0
 #              (without it the recomp's 30 fps sea runs about 31.3)
 #   -Pin, -Poke, -NoShips, -Flip  the harness switches of the same names
@@ -65,6 +67,18 @@ if ($Save) {
 }
 Assert-TestNoOverlap -Delete (@($log, $stage) + $data) -Keep $keep
 Assert-TestNoOverlap -Delete @($log) -Keep @($g)
+# The run's rate comes from a settings file of its own (below), which -Flip
+# rewrites: an extra that sets the file or a rate would override it.
+foreach ($e in $Env) {
+  if ($e -and ($e -split '=', 2)[0] -in "RECOMP_DISPLAY_CONFIG", "RECOMP_PIRATES_SEA_FPS", "RECOMP_PIRATES_SEA_60", "RECOMP_PIRATES_GAME_FPS") {
+    throw "$(($e -split '=', 2)[0]) cannot be given here: the run's rate is -Rate (and -Flip), in the run's own settings file"
+  }
+}
+if ($Sea60) { $Rate = 60 }
+# The build's own settings file, which the run must leave as it is.
+$buildIni = Join-Path (Split-Path -Parent $env:PIRATES_TEST_EXE) "pirates.ini"
+function Get-IniHash { if (Test-Path -LiteralPath $buildIni) { (Get-FileHash -LiteralPath $buildIni -Algorithm SHA256).Hash } else { "none" } }
+$buildIniHash = Get-IniHash
 
 # drive.ps1 sets the run's variables in this PowerShell: clear the last run's
 Get-ChildItem Env: | Where-Object { $_.Name -like "RECOMP_*" } | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
@@ -76,6 +90,21 @@ Copy-Item -Recurse -LiteralPath $fix $stage -ErrorAction Stop
 foreach ($x in $data) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
 if (Test-Path -LiteralPath $ud) { throw "could not clear the old save: $ud (is the game still running?)" }
 Move-Item -LiteralPath $stage $ud -ErrorAction Stop
+
+# The run's own settings file, in its log folder: the build's (its display
+# settings) with the sea's rate set to -Rate, given to the game as
+# RECOMP_DISPLAY_CONFIG. -Flip's changes are written there (sea60_test.c), so
+# the build's own pirates.ini is never changed by a run.
+$ini = Join-Path $log "pirates.ini"
+$lines = @()
+if (Test-Path -LiteralPath $buildIni) {
+  $lines = @(Get-Content -LiteralPath $buildIni | Where-Object { $_ -notmatch '^\s*(sea_fps|sea_60)\s*=' })
+}
+# game_fps present: the start-up upgrade of a file from before it stays off.
+if (-not ($lines | Where-Object { $_ -match '^\s*game_fps\s*=' })) { $lines += "game_fps = 30" }
+$lines += "sea_fps = $Rate", "sea_60 = 0"
+[IO.File]::WriteAllText($ini, (($lines -join "`r`n") + "`r`n"))
+if (-not (Select-String -LiteralPath $ini -Pattern "^sea_fps = $Rate$" -Quiet)) { throw "could not make the run's settings file $ini" }
 
 # The save's UDATA, as it is now, into -Save: copied beside it, then moved in.
 function Save-Udata {
@@ -89,13 +118,12 @@ function Save-Udata {
 # PIRATES_TEST_DRY_RUN: stop here, before the game (tools/test/safe-paths.tests.ps1).
 if ($env:PIRATES_TEST_DRY_RUN) { Save-Udata; "dry run $Tag"; return }
 
-$a = @("start", "-Tag", $Tag, "-KeepData", "RECOMP_FRAME_INTERP=$Interp", "RECOMP_PIRATES_SEA60_TEST=$log")
-if ($Sea60)   { $Rate = 60 }
-$a += "RECOMP_PIRATES_SEA_FPS=$Rate"; $a += "RECOMP_PIRATES_SEA_60=0"
+$a = @("start", "-Tag", $Tag, "-KeepData", "RECOMP_FRAME_INTERP=$Interp", "RECOMP_PIRATES_SEA60_TEST=$log",
+       "RECOMP_DISPLAY_CONFIG=$ini")
 if ($Pin)     { $a += "RECOMP_PIRATES_SEA60_PIN=$Pin" }
 if ($Poke)    { $a += "RECOMP_PIRATES_SEA60_POKE=$Poke" }
 if ($NoShips) { $a += "RECOMP_PIRATES_SEA60_NOSHIPS=1" }
-if ($Flip)    { $a += "RECOMP_PIRATES_SEA60_FLIP=$Flip"; $a = $a | Where-Object { $_ -notlike "RECOMP_PIRATES_SEA_*=*" } }
+if ($Flip)    { $a += "RECOMP_PIRATES_SEA60_FLIP=$Flip" }
 if ($Sound)   { New-Item -ItemType Directory -Force "$log\audio" | Out-Null; $a += "RECOMP_AUDIO_CAPTURE=$log\audio" }
 $a += $Env
 & $d @a | Out-Null
@@ -149,4 +177,5 @@ switch ($Script) {
 Save-Udata
 Copy-Item (Join-Path $out "runs\$Tag.*") $log -ErrorAction SilentlyContinue
 Copy-Item (Join-Path $out "runs\$($Tag)_*") $log -ErrorAction SilentlyContinue
+if ((Get-IniHash) -ne $buildIniHash) { throw "the build's own $buildIni changed during the run" }
 "done $Tag"

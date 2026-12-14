@@ -131,6 +131,24 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
   Check $ok "sea: a good marked run clears only the test game's data and exports the save"
   if (-not $ok) { "      output: $($r.out.Trim())" }
 
+  # sea.ps1: the run's own settings file (R6). The build's pirates.ini
+  # (beside PIRATES_TEST_EXE) gives the display settings and is not changed.
+  foreach ($e in "RECOMP_PIRATES_SEA_FPS=90", "RECOMP_DISPLAY_CONFIG=<T>\x.ini", "RECOMP_PIRATES_SEA_60=1", "RECOMP_PIRATES_GAME_FPS=60") {
+    Refused "sea: extra $e" $sea @("-Tag", "t1", $e)
+  }
+  $t = New-Tree
+  Set-Content "$t\pirates.ini" "resolution = 720`r`nsea_fps = 90`r`n  sea_60 = 1`r`n"
+  $h = (Get-FileHash "$t\pirates.ini").Hash
+  $r = Invoke-Dry $t $sea @("-Tag", "rate", "-Rate", "60", "-Flip", "30000=120") @{}
+  $run = if (Test-Path "$t\runs\rate\pirates.ini") { Get-Content "$t\runs\rate\pirates.ini" } else { @() }
+  Check ($r.code -eq 0 -and ($run -contains "resolution = 720") -and ($run -contains "sea_fps = 60") -and
+         ($run -contains "sea_60 = 0") -and ($run -contains "game_fps = 30") -and -not ($run -match "sea_fps = 90") -and
+         -not ($run -match "sea_60 = 1") -and (Get-FileHash "$t\pirates.ini").Hash -eq $h) "sea: the run gets its own settings file at -Rate, the build's is unchanged"
+  $t = New-Tree
+  $r = Invoke-Dry $t $sea @("-Tag", "nobuildini") @{}
+  $run = if (Test-Path "$t\runs\nobuildini\pirates.ini") { Get-Content "$t\runs\nobuildini\pirates.ini" } else { @() }
+  Check ($r.code -eq 0 -and ($run -contains "sea_fps = 30") -and -not (Test-Path "$t\pirates.ini")) "sea: with no build settings file the run's has the baseline rate, and none is made beside the build"
+
   # battle.ps1
   foreach ($tag in "..", "..\x", "a/b") { Refused "battle: tag '$tag'" $btl @("-Tag", $tag) }
   Refused "battle: unmarked test game" $btl @("-Tag", "b1") -Unmarked

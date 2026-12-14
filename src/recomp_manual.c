@@ -2203,7 +2203,7 @@ static int32_t sea60_scale(int slot, int32_t step)
 
 /* The test harness for sailing faster (src/sea60_test.c, tools/sea60):
  * nothing unless RECOMP_PIRATES_SEA60_TEST names a folder. */
-void sea60_test_frame(int active, int tick, int dt, int acc3);
+void sea60_test_frame(int active, int tick, int dt, int acc3, int dt_us, int rate);
 void btl_test_frame(int tick, int dt_us);   /* the battle spike, RECOMP_PIRATES_BTL_TEST */
 
 /* The flip gate's pacing for the sea (toolkit patch 0044): hz Swaps a second
@@ -4860,7 +4860,8 @@ void sub_001A958A(void)
         if (ra == 0x0009190Fu) {         /* sub_00091170, the sea; 0xA43FA is the town sneak */
             sea60_begin_frame();
             sea60_test_frame(g_sea60.active, g_sea60.tick, g_sea60.dt,
-                             (int)((int64_t)g_sea60.acc_us * 100 / SEA60_TICK_US));
+                             (int)((int64_t)g_sea60.acc_us * 100 / SEA60_TICK_US),
+                             g_sea60.dt_us, g_sea60.rate);
         }
     }
     {   /* RECOMP_PIRATES_TICK_SITES=1: name each new caller once (which
