@@ -1429,3 +1429,14 @@ Each one, with the reason it exists:
   readers copy them out (`d3d8_CopyEnabledLights`, `d3d8_ForEachLight`). The
   smoke tests' device stubs gain the first.
   `RECOMP_D3D8_LIGHT_INDICES=256` brings the old limit back (8 to 65536).
+
+- **0116-builder-saves-fail-safe** (`tools/builder/src/main.rs`). A rebuild
+  could delete saves when it could not read the old game folder or a folder
+  left by an interrupted build. The builder now checks every save folder
+  before moving the first one and reports the path if a check fails. A retry
+  recovers saves from `game.partial` and `game.old`, keeping a second copy
+  beside the first as `.rescued`. If the disc ships its own save folder,
+  it is kept as `.disc` or the next free name (`.disc-2`, `.disc-3`, ...).
+  A save linked to an external folder moves as a link. Recovery stops if
+  a game, backup or staging folder is itself a link, or if a save link
+  depends on files inside one of those folders.
