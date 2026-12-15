@@ -1,0 +1,509 @@
+diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
+--- a/src/config/recomp_config.c
++++ b/src/config/recomp_config.c
+@@ -13,6 +13,7 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#include <errno.h>
+ 
+ #if defined(_WIN32)
+ #include <direct.h>
+@@ -192,23 +193,17 @@ static int has_bytes(const char *p)
+  * (ReplaceFile writes over that empty file), so no other save can use it.
+  * If Windows moved the old file aside and could not move the new one in,
+  * the backup goes back in place; if even that cannot be done, it stays,
+- * and its name is printed. A file that is not there yet is moved into
+- * place, never over one that appeared since. tmp is still there, under its
+- * own name, whenever this returns 0. */
+-static int replace_with_tmp(const char *tmp, const char *path)
++ * and its name is printed. A create-only save requires a free destination.
++ * tmp is still there, under its own name, whenever this returns 0. */
++static int replace_with_tmp(const char *tmp, const char *path, int create_only)
+ {
+ #if defined(_WIN32)
+     char bak[MAX_PATH * 2];
+     FILE *b;
+     DWORD e;
+ 
+-    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+-        if (MoveFileExA(tmp, path, MOVEFILE_WRITE_THROUGH))
+-            return 1;
+-        e = GetLastError();
+-        if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS)
+-            return 0;
+-    }
++    if (create_only || GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
++        return MoveFileExA(tmp, path, MOVEFILE_WRITE_THROUGH) != 0;
+     if (!(b = open_sibling_tmp(path, bak, sizeof bak)))
+         return 0;
+     fclose(b);
+@@ -231,6 +226,23 @@ static int replace_with_tmp(const char *tmp, const char *path)
+     DeleteFileA(bak);
+     return 0;
+ #else
++    if (create_only) {
++        struct stat st;
++
++        if (link(tmp, path) == 0) {
++            if (unlink(tmp) != 0)
++                fprintf(stderr, "[CONFIG] could not remove temporary file %s\n", tmp);
++            return 1;
++        }
++        if (errno != EPERM && errno != EOPNOTSUPP && errno != ENOTSUP &&
++            errno != ENOSYS && errno != EMLINK)
++            return 0;
++        /* Where hard links are unavailable, check the directory entry (even
++         * a dangling symlink counts). Accept the small race between this
++         * check and rename for a single-user settings file. */
++        if (lstat(path, &st) == 0 || errno != ENOENT)
++            return 0;
++    }
+     return rename(tmp, path) == 0;
+ #endif
+ }
+@@ -258,6 +270,7 @@ static int replace_with_tmp(const char *tmp, const char *path)
+ #define MAX_ENTRIES 64
+ #define MAX_KEY     64
+ #define MAX_VALUE   512
++#define PARSE_LINE_SIZE (MAX_VALUE + MAX_KEY + 8)
+ 
+ /* The NV2A's vertex constant registers, c[0..191]: NV2A_VS_MAX_CONSTANTS in
+  * src/kernel/nv2a_vsh.h, which this library cannot include -- it depends
+@@ -341,22 +354,49 @@ static void store(const char *key, const char *value)
+     g_entry_count++;
+ }
+ 
++static void parse_line(char *line)
++{
++    char *p = trim(line), *eq;
++
++    if (!*p || *p == '#' || *p == ';')
++        return;
++    eq = strchr(p, '=');
++    if (!eq)
++        return;                          /* not a setting; say nothing */
++    *eq = '\0';
++    store(trim(p), trim(eq + 1));
++}
++
+ static void parse(FILE *f)
+ {
+-    char line[MAX_VALUE + MAX_KEY + 8];
++    char line[PARSE_LINE_SIZE];
+ 
+-    while (fgets(line, sizeof line, f)) {
+-        char *p = trim(line), *eq;
++    while (fgets(line, sizeof line, f))
++        parse_line(line);
++}
+ 
+-        if (!*p || *p == '#' || *p == ';')
+-            continue;
+-        eq = strchr(p, '=');
+-        if (!eq)
+-            continue;                    /* not a setting; say nothing */
+-        *eq = '\0';
+-        store(trim(p), trim(eq + 1));
++static int read_whole(const char *path, char **text, size_t *len);
++
++#if defined(RECOMP_TITLE_SETTINGS_HEADER)
++/* Parse the validated bytes in the same chunks as fgets on a binary stream. */
++static void parse_text(const char *text, size_t len)
++{
++    char line[PARSE_LINE_SIZE];
++
++    while (len) {
++        size_t n = len < sizeof line - 1 ? len : sizeof line - 1;
++        const char *eol = memchr(text, '\n', n);
++
++        if (eol)
++            n = (size_t)(eol - text) + 1;
++        memcpy(line, text, n);
++        line[n] = '\0';
++        parse_line(line);
++        text += n;
++        len -= n;
+     }
+ }
++#endif
+ 
+ /* ----------------------------------------------------------------- paths */
+ 
+@@ -565,14 +605,20 @@ static int beside_exe_file(char *out, size_t n)
+ #endif
+ }
+ 
+-static int readable(const char *path)
++/* No file at path at all: the only case in which a first-run file of
++ * defaults is written there. One that is there but cannot be opened now
++ * (held by another program, denied) is left alone. */
++static int missing(const char *path)
+ {
+-    FILE *f = fopen(path, "rb");
++    FILE *f;
+ 
+-    if (!f)
++    errno = 0;
++    f = fopen(path, "rb");
++    if (f) {
++        fclose(f);
+         return 0;
+-    fclose(f);
+-    return 1;
++    }
++    return errno == ENOENT;
+ }
+ 
+ /* ------------------------------------------------------------ settings */
+@@ -918,20 +964,22 @@ int recomp_settings_title_value(const char *path, const char *key, char *out, si
+     int i = title_index(key);
+     Entry saved[MAX_ENTRIES];
+     int saved_count = g_entry_count;
+-    const char *v = NULL;
+-    FILE *f;
++    const char *v;
++    char *text;
++    size_t len;
++    int got;
+ 
+     if (i < 0 || !out || !n)
+         return 0;
+     snprintf(out, n, "%s", recomp_title_settings[i].def);
+-    f = path ? fopen(path, "rb") : NULL;
+-    if (!f)
+-        return 1;
++    got = path ? read_whole(path, &text, &len) : 0;
++    if (got <= 0)
++        return got == 0;                  /* no file: the default; else not known */
+     /* The lookup path's table, borrowed and put back (recomp_settings_read). */
+     memcpy(saved, g_entries, sizeof saved);
+     g_entry_count = 0;
+-    parse(f);
+-    fclose(f);
++    parse_text(text, len);
++    free(text);
+     v = from_table(key);
+     if (v)
+         snprintf(out, n, "%s", v);
+@@ -967,15 +1015,24 @@ int recomp_settings_title_set(const char *key, const char *value)
+ #endif
+ }
+ 
+-int recomp_settings_write(const char *path, const RecompSettings *s)
++static int settings_write(const char *path, const RecompSettings *s, int create_only)
+ {
+     RecompSettings d;
+     char hor_plus[48], reg[48], res[16], hdr_peak[16], tmp[1040] = "";
++    char *text = NULL;
++    size_t len = 0;
+     FILE *f;
+-    int ok;
++    int ok, got;
+ 
+     if (!path)
+         return 0;
++    /* Only a missing file means there is nothing to keep. */
++    got = create_only ? 0 : read_whole(path, &text, &len);
++    if (got < 0) {
++        fprintf(stderr, "[CONFIG] could not read %s before saving\n", path);
++        return 0;
++    }
++    create_only = got == 0;
+     if (!s) {
+         recomp_settings_defaults(&d);
+         s = &d;
+@@ -993,15 +1050,10 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+     {
+         Entry saved[MAX_ENTRIES];
+         int saved_count = g_entry_count, i;
+-        FILE *old;
+ 
+         memcpy(saved, g_entries, sizeof saved);
+         g_entry_count = 0;
+-        old = fopen(path, "rb");
+-        if (old) {
+-            parse(old);
+-            fclose(old);
+-        }
++        parse_text(text, len);
+         for (i = 0; i < RECOMP_TITLE_SETTINGS_COUNT; i++) {
+             const char *v = NULL;
+             int k;
+@@ -1019,13 +1071,16 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+         g_entry_count = saved_count;
+     }
+ #endif
++    free(text);
+ 
+     /* Written beside the file and moved over it only once every byte got
+      * there: a full disk or a crash leaves the old file whole. */
+     make_parents(path);
+     f = open_sibling_tmp(path, tmp, sizeof tmp);
+-    if (!f)
++    if (!f) {
++        fprintf(stderr, "[CONFIG] could not open a temporary file for %s\n", path);
+         return 0;
++    }
+ 
+     /* An override is written as a line, auto as the same line commented
+      * out. Not as the word alone: a build from before "auto" would read it
+@@ -1227,9 +1282,11 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+ 
+     ok = fflush(f) == 0 && !ferror(f);
+     ok = fclose(f) == 0 && ok;
+-    ok = ok && replace_with_tmp(tmp, path);
++    ok = ok && replace_with_tmp(tmp, path, create_only);
+     if (!ok) {
+         remove(tmp);
++        fprintf(stderr, "[CONFIG] could not %s %s\n",
++                create_only ? "create" : "save", path);
+         return 0;
+     }
+ #if defined(RECOMP_TITLE_SETTINGS_HEADER)
+@@ -1238,6 +1295,11 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+     return 1;
+ }
+ 
++int recomp_settings_write(const char *path, const RecompSettings *s)
++{
++    return settings_write(path, s, 0);
++}
++
+ void recomp_settings_set_widescreen(RecompSettings *s, int on)
+ {
+     if (!s)
+@@ -1301,8 +1363,8 @@ static void load(void)
+     }
+ 
+     if (beside_exe_file(path, sizeof path)) {
+-        if (!readable(path))
+-            recomp_settings_write(path, NULL);
++        if (missing(path))
++            settings_write(path, NULL, 1);
+         f = fopen(path, "rb");
+         if (f) {
+             parse(f);
+@@ -1315,8 +1377,8 @@ static void load(void)
+ 
+     if (user_dir(dir, sizeof dir)) {
+         title_file(path, sizeof path, dir);
+-        if (!readable(path))
+-            recomp_settings_write(path, NULL);
++        if (missing(path))
++            settings_write(path, NULL, 1);
+         f = fopen(path, "rb");
+         if (f) {
+             parse(f);
+@@ -1383,6 +1445,47 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+     return from_file(key);
+ }
+ 
++/* The whole of the settings file at `path`, read into *text (NUL ended,
++ * *len bytes; the caller frees it). 1 when read, 0 when there is no file
++ * (nothing to keep), -1 when there is one that could not be read whole: an
++ * open that failed for another reason (a file held by another program,
++ * denied), a failed seek or size, no memory, a short read, or embedded NULs.
++ * A write must not go ahead on -1. */
++static int read_whole(const char *path, char **text, size_t *len)
++{
++    FILE *f;
++    long size;
++    char *buf;
++    size_t got;
++
++    *text = NULL;
++    *len = 0;
++    errno = 0;
++    f = fopen(path, "rb");
++    if (!f)
++        return errno == ENOENT ? 0 : -1;
++    if (fseek(f, 0, SEEK_END) != 0 || (size = ftell(f)) < 0 || fseek(f, 0, SEEK_SET) != 0) {
++        fclose(f);
++        return -1;
++    }
++    if (!(buf = (char *)malloc((size_t)size + 1))) {
++        fclose(f);
++        return -1;
++    }
++    got = size > 0 ? fread(buf, 1, (size_t)size, f) : 0;
++    /* Check for growth since sizing and for NULs the parser cannot read. */
++    if (got != (size_t)size || fgetc(f) != EOF || ferror(f) || memchr(buf, '\0', got)) {
++        fclose(f);
++        free(buf);
++        return -1;
++    }
++    fclose(f);
++    buf[got] = '\0';
++    *text = buf;
++    *len = got;
++    return 1;
++}
++
+ /* One setting changed while the title runs (the in-game settings menu):
+  * the value every later lookup returns, and the same line in the settings
+  * file rewritten in place, so the comments and every other line stay as
+@@ -1391,7 +1494,7 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+ /* The whole settings file replaced by `data`, or left as it was: written to
+  * a sibling first, and moved over the file only once every byte reached it
+  * (a full disk, say, leaves the old file whole). Returns 1 when replaced. */
+-static int write_replace(const char *path, const char *data, size_t n)
++static int write_replace(const char *path, const char *data, size_t n, int create_only)
+ {
+     char tmp[sizeof g_path + 40];
+     FILE *f;
+@@ -1402,21 +1505,33 @@ static int write_replace(const char *path, const char *data, size_t n)
+     ok = fwrite(data, 1, n, f) == n;
+     ok = fflush(f) == 0 && ok;
+     ok = fclose(f) == 0 && ok;
+-    ok = ok && replace_with_tmp(tmp, path);
++    ok = ok && replace_with_tmp(tmp, path, create_only);
+     if (!ok)
+         remove(tmp);
+     return ok;
+ }
+ 
++/* Whether the line at p (n bytes) sets `key`: the key after any blanks,
++ * then blanks and '='. */
++static int line_sets(const char *p, size_t n, const char *key, size_t klen)
++{
++    const char *q = p, *r;
++
++    while (q < p + n && isspace((unsigned char)*q))
++        q++;
++    if ((size_t)(p + n - q) < klen || strncmp(q, key, klen) != 0)
++        return 0;
++    for (r = q + klen; r < p + n && isspace((unsigned char)*r); r++)
++        ;
++    return r < p + n && *r == '=';
++}
++
+ int recomp_config_set(const char *key, const char *value)
+ {
+-    FILE *f;
+-    int ok;
++    int ok, got;
+     char *text = NULL, *out = NULL;
+-    long size = 0;
+-    size_t klen, cap, o = 0;
+-    const char *p;
+-    int found = 0;
++    size_t size = 0, klen, cap, o = 0;
++    const char *p, *last = NULL;
+ 
+     if (!key || !*key || !value)
+         return 0;
+@@ -1425,54 +1540,63 @@ int recomp_config_set(const char *key, const char *value)
+     store(key, value);
+     if (!g_have_path)
+         return 0;
+-    f = fopen(g_path, "rb");
+-    if (f) {
+-        fseek(f, 0, SEEK_END);
+-        size = ftell(f);
+-        fseek(f, 0, SEEK_SET);
+-        if (size > 0 && (text = (char *)malloc((size_t)size + 1)) != NULL) {
+-            size = (long)fread(text, 1, (size_t)size, f);
+-            text[size] = '\0';
+-        } else {
+-            size = 0;
+-        }
+-        fclose(f);
++    /* The file as it is now, whole, or no save at all: a file that is there
++     * but could not be read is never replaced by the part that was (which
++     * could be this one line). A missing file is made. */
++    got = read_whole(g_path, &text, &size);
++    if (got < 0) {
++        fprintf(stderr, "[CONFIG] could not read %s to save %s = %s; the file is left as it "
++                        "was (the setting holds for this run)\n", g_path, key, value);
++        return 0;
+     }
+     klen = strlen(key);
+-    cap = (size_t)size + klen + strlen(value) + 16;
++    /* Refuse a line if its contents span parser chunks. A chunk that
++     * contains only the newline (LF or CRLF) is harmless. The last line
++     * that sets the key is the one parse keeps. */
++    for (p = text ? text : ""; *p; ) {
++        const char *eol = strchr(p, '\n');
++        size_t len = eol ? (size_t)(eol - p) : strlen(p);
++        size_t n = len + (eol != NULL);
++
++        if (eol && len && p[len - 1] == '\r')
++            len--;
++
++        if (len >= PARSE_LINE_SIZE) {
++            fprintf(stderr, "[CONFIG] could not save to %s: a line exceeds the parser's "
++                            "limit of %d bytes before its line ending "
++                            "(the setting holds for this run)\n", g_path, PARSE_LINE_SIZE - 1);
++            free(text);
++            return 0;
++        }
++        if (line_sets(p, n, key, klen))
++            last = p;
++        p += n;
++    }
++    cap = size + klen + strlen(value) + 16;
+     if (!(out = (char *)malloc(cap))) {
+         free(text);
+         return 0;
+     }
+     for (p = text ? text : ""; *p; ) {
+-        const char *eol = strchr(p, '\n'), *q = p;
++        const char *eol = strchr(p, '\n');
+         size_t n = eol ? (size_t)(eol - p) + 1 : strlen(p);
+ 
+-        while (q < p + n && (*q == ' ' || *q == '\t'))
+-            q++;
+-        if (!found && strncmp(q, key, klen) == 0) {
+-            const char *r = q + klen;
+-            while (*r == ' ' || *r == '\t')
+-                r++;
+-            if (*r == '=') {
+-                int crlf = n >= 2 && p[n - 2] == '\r';
+-                o += (size_t)sprintf(out + o, "%s = %s%s", key, value,
+-                                     eol ? (crlf ? "\r\n" : "\n") : "");
+-                found = 1;
+-                p += n;
+-                continue;
+-            }
++        if (p == last) {
++            int crlf = n >= 2 && p[n - 2] == '\r';
++            o += (size_t)sprintf(out + o, "%s = %s%s", key, value,
++                                 eol ? (crlf ? "\r\n" : "\n") : "");
++        } else {
++            memcpy(out + o, p, n);
++            o += n;
+         }
+-        memcpy(out + o, p, n);
+-        o += n;
+         p += n;
+     }
+-    if (!found)
++    if (!last)
+         o += (size_t)sprintf(out + o, "%s%s = %s\n",
+                              o && out[o - 1] != '\n' ? "\n" : "", key, value);
+     free(text);
+     make_parents(g_path);
+-    ok = write_replace(g_path, out, o);
++    ok = write_replace(g_path, out, o, got == 0);
+     free(out);
+     if (!ok)
+         fprintf(stderr, "[CONFIG] could not save %s = %s to %s\n", key, value, g_path);
+diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
+--- a/src/config/recomp_config.h
++++ b/src/config/recomp_config.h
+@@ -395,9 +395,11 @@ int  recomp_settings_write(const char *path, const RecompSettings *s);
+ 
+ /* The title's own lines (RECOMP_TITLE_SETTINGS_HEADER), for a launcher that
+  * offers some of them. _value: what `key` holds in the file at path (2), else
+- * its default (1); 0 for a key the title does not have. _set: the value
+- * recomp_settings_write gives `key` (otherwise it keeps the file's), until a
+- * write succeeds; 0 for a key the title does not have. */
++ * its default (1), including when the file is missing. Returns 0 for an
++ * unknown key, an invalid output buffer, or a settings file that could not
++ * be opened or read as NUL-free text. _set: the value recomp_settings_write
++ * gives `key` (otherwise it keeps the file's), until a write succeeds; 0 for
++ * a key the title does not have. */
+ int  recomp_settings_title_value(const char *path, const char *key, char *out, size_t n);
+ int  recomp_settings_title_set(const char *key, const char *value);
+ /* Forgets every _set not yet written, so a retry stages afresh. */

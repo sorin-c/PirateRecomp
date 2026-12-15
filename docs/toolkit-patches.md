@@ -1429,3 +1429,50 @@ Each one, with the reason it exists:
   readers copy them out (`d3d8_CopyEnabledLights`, `d3d8_ForEachLight`). The
   smoke tests' device stubs gain the first.
   `RECOMP_D3D8_LIGHT_INDICES=256` brings the old limit back (8 to 65536).
+- **0116-builder-saves-fail-safe** (`tools/builder/src/main.rs`). A rebuild
+  could delete saves when it could not read the old game folder or a folder
+  left by an interrupted build. The builder now checks each set of save
+  folders and plans their destination names before moving the first one.
+  If an inspection fails, it reports the path. A retry
+  recovers saves from `game.partial` and `game.old`, keeping a second copy
+  beside the first as `.rescued` and checking for name collisions even on
+  case-insensitive volumes. If the disc ships its own save folder,
+  it is kept as `.disc` or the next numbered name free in both folders.
+  A direct link to an external save directory moves as a link, including
+  a relative link that resolves the same way from all three game folders.
+  Windows links can use 8.3 short names or different letter case.
+  Recovery stops if it cannot list the contents at any depth, finds a link
+  inside a save directory, or encounters a save link to a file or through
+  an indirect path. It also refuses targets that overlap `game`, `game.old`,
+  `game.partial` or the disposable `build`, `tmp` and `zig-lib` folders.
+  The three game folders must be separate directories. If the builder cannot
+  read the pending source record, it leaves the interrupted publish in place.
+  A linked save folder must not point into a bind mount of the game folder.
+- **0117-settings-save-never-shrinks** (`src/config/recomp_config.c`,
+  `src/config/recomp_config.h`). A save of the settings file could leave
+  less of it than was there. The F2 menu's
+  save (`recomp_config_set`) read the file before rewriting it, and took a
+  read that failed (an open refused while another program held the file, a
+  failed seek or size, no memory, a short read) as an empty or shorter file,
+  so the careful replace that followed wrote back only the edited line, or
+  the part read. The launcher's save (`recomp_settings_write`) reads the
+  file a second time for the game's own rows (`game_fps`, `sea_fps`...) and
+  wrote them back at their defaults when that read failed; and at start-up
+  a file that existed but could not be opened was taken for a missing one
+  and replaced by the first-run defaults. Now only a file that is not there
+  at all is treated as empty (and made); any other failure to read it whole
+  is no save, the file is left byte for byte, and F2 says the setting could
+  not be saved (it still holds for the run). A save based on a missing file
+  checks that the path is still free. On POSIX it tries a hard link first
+  and falls back to rename after checking the destination when hard links
+  are unavailable. Both writers and the launcher's title row lookup reject
+  embedded NUL bytes, including in UTF-16 settings files, and detect files
+  that grow between sizing and reading. F2 refuses a line whose contents
+  would span parser chunks, but accepts a trailing LF or CRLF that the
+  parser reads as a separate blank chunk. F2 uses the parser's whitespace
+  rules around the key and rewrites the last line that sets a key, so an
+  edit to a key written twice by hand holds after a restart. A title row
+  the launcher cannot read returns 0. A missing settings file still gives
+  the default.
+  `tests/config_write` checks every failure leaves the file as it was
+  (CI: "Settings file tests").
