@@ -1,0 +1,50 @@
+name: Settings file tests
+
+# tests/config_write: the toolkit's settings code (with this repository's
+# patches) built with file calls that fail on demand. No game, no window.
+on:
+  pull_request:
+    paths:
+      - "patches/**"
+      - "xboxrecomp"
+      - ".gitmodules"
+      - "tests/config_write/**"
+      - "src/settings_title.h"
+      - ".github/workflows/config-tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  config-write:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2022, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    # Patch 0035 needs CRLF in both the patch and the toolkit source.
+    # Apply this to both checkouts, including checkout's temporary HOME.
+    env:
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: "true"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the toolkit and apply this project's patches
+        run: |
+          git submodule update --init --depth 50 xboxrecomp
+          for p in patches/*.patch; do git -C xboxrecomp apply "$PWD/$p"; done
+      - name: Build and run
+        run: |
+          scratch=$(mktemp -d "$RUNNER_TEMP/config_write.XXXXXX")
+          gcc -Wall -Wextra -I xboxrecomp/src/config \
+            -DRECOMP_TITLE_SETTINGS_HEADER="\"../../../src/settings_title.h\"" \
+            tests/config_write/test_config_write.c -o "$scratch/test_config_write"
+          printf 'keep my file\n' > "$scratch/test_config_write.ini"
+          "$scratch/test_config_write" "$scratch"
+          printf 'keep my file\n' | cmp - "$scratch/test_config_write.ini"
