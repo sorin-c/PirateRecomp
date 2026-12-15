@@ -280,6 +280,7 @@ defaults. Every line names the environment variable that overrides it, so a
 | `skip_intro` | `0` | `0` plays every movie, as the disc does (A or START skips each one; Z or Enter on the keyboard); `intro` skips only the logos and title movie, `1` every movie. A file that already has a value keeps it. |
 | `skip_legal` | `1` | `1` skips the legal screen at boot (the copyright lines, the ESRB notice, the Bink and Miles logos), `0` shows it as the disc does. |
 | `sea_map_snap` | `0` | `1` keeps the console's sea map (BLACK at sea): it moves in whole map cells, a jump about twice a second when sailing fast. `0` scrolls it smoothly with the ship, by part of a pixel each frame if needed. |
+| `sea_label_snap` | `0` | `1` keeps the console's places for the town and ship names while sailing: whole pixels of its 720x480 screen, so they move in small jumps. `0` moves them smoothly with the ship or town. |
 | `mute` | `0` | No sound. |
 | `minigames` | `0` | Shows the developers' MINIGAMES (*DEBUG!*) menu entry. |
 | `debug_pause` | `0` | `1` lets L3 + R3 (both sticks pressed in together) pause the whole game, sound included, until pressed again; the game then carries on from the same moment, with no catch-up. F2 Debug tab "Pause with L3 + R3", applies at once. |

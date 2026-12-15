@@ -498,6 +498,18 @@
    "note": "sea map: an icon's place (sub_000E5470: towns, dots, the X), moved the same way during the map's call"
   },
   {
+   "address": "0x000DE5DD",
+   "note": "sea labels: a town's or ship's label placed on the screen (sub_000DE560 from 0x7F1A0), the part of a pixel it drops"
+  },
+  {
+   "address": "0x000DFD8B",
+   "note": "sea labels: a piece's place (sub_000DFA70, a sprite kept from an earlier frame), moved by it"
+  },
+  {
+   "address": "0x0007F25E",
+   "note": "sea labels: the label is drawn (sub_0007F0F0)"
+  },
+  {
    "address": "0x0005E3D0",
    "note": "sea_fps: the world map's view before the stick's step (sub_0005D8C0)"
   },
