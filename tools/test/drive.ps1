@@ -115,6 +115,7 @@ switch ($Cmd) {
     $env:RECOMP_WINDOW_BACKGROUND = "1"
     if ($visible) { Remove-Item Env:RECOMP_HEADLESS -ErrorAction SilentlyContinue } else { $env:RECOMP_HEADLESS = "1" }
     $env:RECOMP_SHOT_REQUEST = $req
+    $env:RECOMP_PIRATES_TEST_PROBE = "0"
     foreach ($k in $extra.Keys) { Set-Item "Env:$k" $extra[$k] }
     $audio = $null
     if ($CaptureAudio) {
