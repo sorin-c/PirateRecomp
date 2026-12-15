@@ -1,0 +1,35 @@
+name: Disc-free tests
+
+on:
+  pull_request:
+    paths:
+      - "patches/**"
+      - "tools/**"
+      - ".github/workflows/tests.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  builder-windows:
+    runs-on: windows-2022
+    steps: &builder-steps
+      # Patch 0035 needs a CRLF checkout of the toolkit and patch files.
+      - run: git config --global core.autocrlf true
+      - uses: actions/checkout@v4
+      - run: git submodule update --init --depth 50 xboxrecomp
+      - name: Apply toolkit patches in order
+        run: |
+          for patch in patches/*.patch; do
+            git -C xboxrecomp apply "../$patch"
+          done
+      - run: cargo test --manifest-path xboxrecomp/tools/builder/Cargo.toml
+
+  builder-linux:
+    runs-on: ubuntu-latest
+    steps: *builder-steps

@@ -1429,6 +1429,25 @@ Each one, with the reason it exists:
   readers copy them out (`d3d8_CopyEnabledLights`, `d3d8_ForEachLight`). The
   smoke tests' device stubs gain the first.
   `RECOMP_D3D8_LIGHT_INDICES=256` brings the old limit back (8 to 65536).
+- **0116-builder-saves-fail-safe** (`tools/builder/src/main.rs`). A rebuild
+  could delete saves when it could not read the old game folder or a folder
+  left by an interrupted build. The builder now checks each set of save
+  folders and plans their destination names before moving the first one.
+  If an inspection fails, it reports the path. A retry
+  recovers saves from `game.partial` and `game.old`, keeping a second copy
+  beside the first as `.rescued` and checking for name collisions even on
+  case-insensitive volumes. If the disc ships its own save folder,
+  it is kept as `.disc` or the next numbered name free in both folders.
+  A direct link to an external save directory moves as a link, including
+  a relative link that resolves the same way from all three game folders.
+  Windows links can use 8.3 short names or different letter case.
+  Recovery stops if it cannot list the contents at any depth, finds a link
+  inside a save directory, or encounters a save link to a file or through
+  an indirect path. It also refuses targets that overlap `game`, `game.old`,
+  `game.partial` or the disposable `build`, `tmp` and `zig-lib` folders.
+  The three game folders must be separate directories. If the builder cannot
+  read the pending source record, it leaves the interrupted publish in place.
+  A linked save folder must not point into a bind mount of the game folder.
 - **0117-settings-save-never-shrinks** (`src/config/recomp_config.c`,
   `src/config/recomp_config.h`). A save of the settings file could leave
   less of it than was there. The F2 menu's
