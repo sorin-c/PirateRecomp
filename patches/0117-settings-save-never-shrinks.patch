@@ -9,7 +9,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  
  #if defined(_WIN32)
  #include <direct.h>
-@@ -192,23 +193,18 @@ static int has_bytes(const char *p)
+@@ -192,23 +193,17 @@ static int has_bytes(const char *p)
   * (ReplaceFile writes over that empty file), so no other save can use it.
   * If Windows moved the old file aside and could not move the new one in,
   * the backup goes back in place; if even that cannot be done, it stays,
@@ -17,9 +17,8 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
 - * place, never over one that appeared since. tmp is still there, under its
 - * own name, whenever this returns 0. */
 -static int replace_with_tmp(const char *tmp, const char *path)
-+ * and its name is printed. A create-only save publishes the temp file
-+ * without replacing the destination. tmp is still there, under its own
-+ * name, whenever this returns 0. */
++ * and its name is printed. A create-only save requires a free destination.
++ * tmp is still there, under its own name, whenever this returns 0. */
 +static int replace_with_tmp(const char *tmp, const char *path, int create_only)
  {
  #if defined(_WIN32)
@@ -39,21 +38,48 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
      if (!(b = open_sibling_tmp(path, bak, sizeof bak)))
          return 0;
      fclose(b);
-@@ -231,6 +227,13 @@ static int replace_with_tmp(const char *tmp, const char *path)
+@@ -231,6 +226,23 @@ static int replace_with_tmp(const char *tmp, const char *path)
      DeleteFileA(bak);
      return 0;
  #else
 +    if (create_only) {
-+        if (link(tmp, path) != 0)
++        struct stat st;
++
++        if (link(tmp, path) == 0) {
++            if (unlink(tmp) != 0)
++                fprintf(stderr, "[CONFIG] could not remove temporary file %s\n", tmp);
++            return 1;
++        }
++        if (errno != EPERM && errno != EOPNOTSUPP && errno != ENOTSUP &&
++            errno != ENOSYS && errno != EMLINK)
 +            return 0;
-+        if (unlink(tmp) != 0)
-+            fprintf(stderr, "[CONFIG] could not remove temporary file %s\n", tmp);
-+        return 1;
++        /* Where hard links are unavailable, check the directory entry (even
++         * a dangling symlink counts). Accept the small race between this
++         * check and rename for a single-user settings file. */
++        if (lstat(path, &st) == 0 || errno != ENOENT)
++            return 0;
 +    }
      return rename(tmp, path) == 0;
  #endif
  }
-@@ -565,14 +568,20 @@ static int beside_exe_file(char *out, size_t n)
+@@ -258,6 +270,7 @@ static int replace_with_tmp(const char *tmp, const char *path)
+ #define MAX_ENTRIES 64
+ #define MAX_KEY     64
+ #define MAX_VALUE   512
++#define PARSE_LINE_SIZE (MAX_VALUE + MAX_KEY + 8)
+ 
+ /* The NV2A's vertex constant registers, c[0..191]: NV2A_VS_MAX_CONSTANTS in
+  * src/kernel/nv2a_vsh.h, which this library cannot include -- it depends
+@@ -343,7 +356,7 @@ static void store(const char *key, const char *value)
+ 
+ static void parse(FILE *f)
+ {
+-    char line[MAX_VALUE + MAX_KEY + 8];
++    char line[PARSE_LINE_SIZE];
+ 
+     while (fgets(line, sizeof line, f)) {
+         char *p = trim(line), *eq;
+@@ -565,14 +578,20 @@ static int beside_exe_file(char *out, size_t n)
  #endif
  }
  
@@ -79,7 +105,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  }
  
  /* ------------------------------------------------------------ settings */
-@@ -924,13 +933,22 @@ int recomp_settings_title_value(const char *path, const char *key, char *out, si
+@@ -924,13 +943,22 @@ int recomp_settings_title_value(const char *path, const char *key, char *out, si
      if (i < 0 || !out || !n)
          return 0;
      snprintf(out, n, "%s", recomp_title_settings[i].def);
@@ -103,7 +129,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
      fclose(f);
      v = from_table(key);
      if (v)
-@@ -967,7 +985,7 @@ int recomp_settings_title_set(const char *key, const char *value)
+@@ -967,7 +995,7 @@ int recomp_settings_title_set(const char *key, const char *value)
  #endif
  }
  
@@ -112,7 +138,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  {
      RecompSettings d;
      char hor_plus[48], reg[48], res[16], hdr_peak[16], tmp[1040] = "";
-@@ -997,10 +1015,30 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -997,10 +1025,30 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
  
          memcpy(saved, g_entries, sizeof saved);
          g_entry_count = 0;
@@ -144,7 +170,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
          }
          for (i = 0; i < RECOMP_TITLE_SETTINGS_COUNT; i++) {
              const char *v = NULL;
-@@ -1227,9 +1265,11 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -1227,9 +1275,11 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
  
      ok = fflush(f) == 0 && !ferror(f);
      ok = fclose(f) == 0 && ok;
@@ -157,7 +183,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
          return 0;
      }
  #if defined(RECOMP_TITLE_SETTINGS_HEADER)
-@@ -1238,6 +1278,11 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -1238,6 +1288,11 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
      return 1;
  }
  
@@ -169,7 +195,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  void recomp_settings_set_widescreen(RecompSettings *s, int on)
  {
      if (!s)
-@@ -1301,8 +1346,8 @@ static void load(void)
+@@ -1301,8 +1356,8 @@ static void load(void)
      }
  
      if (beside_exe_file(path, sizeof path)) {
@@ -180,7 +206,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
          f = fopen(path, "rb");
          if (f) {
              parse(f);
-@@ -1315,8 +1360,8 @@ static void load(void)
+@@ -1315,8 +1370,8 @@ static void load(void)
  
      if (user_dir(dir, sizeof dir)) {
          title_file(path, sizeof path, dir);
@@ -191,7 +217,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
          f = fopen(path, "rb");
          if (f) {
              parse(f);
-@@ -1383,6 +1428,47 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+@@ -1383,6 +1438,47 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
      return from_file(key);
  }
  
@@ -239,7 +265,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  /* One setting changed while the title runs (the in-game settings menu):
   * the value every later lookup returns, and the same line in the settings
   * file rewritten in place, so the comments and every other line stay as
-@@ -1391,7 +1477,7 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+@@ -1391,7 +1487,7 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
  /* The whole settings file replaced by `data`, or left as it was: written to
   * a sibling first, and moved over the file only once every byte reached it
   * (a full disk, say, leaves the old file whole). Returns 1 when replaced. */
@@ -248,7 +274,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  {
      char tmp[sizeof g_path + 40];
      FILE *f;
-@@ -1402,21 +1488,33 @@ static int write_replace(const char *path, const char *data, size_t n)
+@@ -1402,21 +1498,33 @@ static int write_replace(const char *path, const char *data, size_t n)
      ok = fwrite(data, 1, n, f) == n;
      ok = fflush(f) == 0 && ok;
      ok = fclose(f) == 0 && ok;
@@ -289,7 +315,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  
      if (!key || !*key || !value)
          return 0;
-@@ -1425,54 +1523,51 @@ int recomp_config_set(const char *key, const char *value)
+@@ -1425,54 +1533,58 @@ int recomp_config_set(const char *key, const char *value)
      store(key, value);
      if (!g_have_path)
          return 0;
@@ -316,12 +342,19 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
      }
      klen = strlen(key);
 -    cap = (size_t)size + klen + strlen(value) + 16;
-+    /* The last line that sets the key is the one the file is read by
-+     * (parse keeps the last of two), so that is the one rewritten. */
++    /* Only edit files whose physical lines match the parser's chunks.
++     * The last line that sets the key is the one parse keeps. */
 +    for (p = text ? text : ""; *p; ) {
 +        const char *eol = strchr(p, '\n');
 +        size_t n = eol ? (size_t)(eol - p) + 1 : strlen(p);
 +
++        if (n >= PARSE_LINE_SIZE) {
++            fprintf(stderr, "[CONFIG] could not save to %s: a line exceeds the parser's "
++                            "limit of %d bytes including any line ending "
++                            "(the setting holds for this run)\n", g_path, PARSE_LINE_SIZE - 1);
++            free(text);
++            return 0;
++        }
 +        if (line_sets(p, n, key, klen))
 +            last = p;
 +        p += n;
@@ -373,3 +406,21 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
      free(out);
      if (!ok)
          fprintf(stderr, "[CONFIG] could not save %s = %s to %s\n", key, value, g_path);
+diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
+--- a/src/config/recomp_config.h
++++ b/src/config/recomp_config.h
+@@ -395,9 +395,11 @@ int  recomp_settings_write(const char *path, const RecompSettings *s);
+ 
+ /* The title's own lines (RECOMP_TITLE_SETTINGS_HEADER), for a launcher that
+  * offers some of them. _value: what `key` holds in the file at path (2), else
+- * its default (1); 0 for a key the title does not have. _set: the value
+- * recomp_settings_write gives `key` (otherwise it keeps the file's), until a
+- * write succeeds; 0 for a key the title does not have. */
++ * its default (1). Returns 0 for an unknown key, an invalid output buffer,
++ * or a settings file that could not be opened (other than a missing file)
++ * or read. _set: the value recomp_settings_write gives `key` (otherwise
++ * it keeps the file's), until a write succeeds; 0 for a key the title
++ * does not have. */
+ int  recomp_settings_title_value(const char *path, const char *key, char *out, size_t n);
+ int  recomp_settings_title_set(const char *key, const char *value);
+ /* Forgets every _set not yet written, so a retry stages afresh. */

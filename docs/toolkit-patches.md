@@ -1429,8 +1429,9 @@ Each one, with the reason it exists:
   readers copy them out (`d3d8_CopyEnabledLights`, `d3d8_ForEachLight`). The
   smoke tests' device stubs gain the first.
   `RECOMP_D3D8_LIGHT_INDICES=256` brings the old limit back (8 to 65536).
-- **0117-settings-save-never-shrinks** (`src/config/recomp_config.c`). A save
-  of the settings file could leave less of it than was there. The F2 menu's
+- **0117-settings-save-never-shrinks** (`src/config/recomp_config.c`,
+  `src/config/recomp_config.h`). A save of the settings file could leave
+  less of it than was there. The F2 menu's
   save (`recomp_config_set`) read the file before rewriting it, and took a
   read that failed (an open refused while another program held the file, a
   failed seek or size, no memory, a short read) as an empty or shorter file,
@@ -1443,11 +1444,14 @@ Each one, with the reason it exists:
   at all is treated as empty (and made); any other failure to read it whole
   is no save, the file is left byte for byte, and F2 says the setting could
   not be saved (it still holds for the run). A save based on a missing file
-  creates it only if the path is still free. F2 also refuses files containing
-  a NUL byte, including UTF-16 settings files, or that grow between sizing
-  and reading. It uses the parser's whitespace rules around the key and
-  rewrites the last line that sets a key, so an edit to a key written twice
-  by hand holds after a restart. A title row the launcher
-  cannot read is reported as unknown (0) rather than as the default.
+  checks that the path is still free. On POSIX it tries a hard link first
+  and falls back to rename after checking the destination when hard links
+  are unavailable. F2 also refuses files containing a NUL byte, including
+  UTF-16 settings files, files that grow between sizing and reading, and
+  files with a line the parser would split. It uses the parser's whitespace
+  rules around the key and rewrites the last line that sets a key, so an
+  edit to a key written twice by hand holds after a restart. A title row
+  the launcher cannot read returns 0. A missing settings file still gives
+  the default.
   `tests/config_write` checks every failure leaves the file as it was
   (CI: "Settings file tests").

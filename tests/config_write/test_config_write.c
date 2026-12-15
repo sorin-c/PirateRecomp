@@ -38,7 +38,7 @@
  * (fopen with "r") from when it was armed, so the second read of a save can
  * fail while the first succeeds. */
 enum { F_NONE, F_OPEN, F_SEEK_END, F_SEEK_SET, F_TELL, F_ALLOC, F_SHORT, F_PARSE,
-       F_GROW, F_APPEAR };
+       F_GROW, F_APPEAR, F_LINK_UNSUPPORTED, F_LINK_DENIED };
 static int t_fail = F_NONE, t_nth = 1, t_opens, t_lines;
 static FILE *t_file;            /* the stream the armed failure is for */
 static int t_file_error;        /* t_file reports an error (F_PARSE) */
@@ -138,6 +138,18 @@ static void *t_malloc(size_t n)
     return malloc(n);
 }
 
+#if !defined(_WIN32)
+static int t_link(const char *from, const char *to)
+{
+    if (t_fail == F_LINK_UNSUPPORTED || t_fail == F_LINK_DENIED) {
+        errno = t_fail == F_LINK_UNSUPPORTED ? EPERM : EACCES;
+        return -1;
+    }
+    return link(from, to);
+}
+#define link t_link
+#endif
+
 #define fopen  t_fopen
 #define fseek  t_fseek
 #define ftell  t_ftell
@@ -156,6 +168,7 @@ static void *t_malloc(size_t n)
 #undef ferror
 #undef malloc
 #undef fclose
+#undef link
 
 /* ---- the checks ---------------------------------------------------------- */
 static int failures, checks;
@@ -287,6 +300,61 @@ static void f2_changed_file(void)
     check(recomp_config_set("game_fps", "120") == 0, "F2 create: save refused when the file appears");
     arm(F_NONE, 1);
     check(file_equals(k_appeared, sizeof k_appeared - 1), "F2 create: new file kept");
+}
+
+#if !defined(_WIN32)
+static void create_without_hard_links(void)
+{
+    static const char data[] = "game_fps = 90\n";
+
+    remove(g_ini);
+    arm(F_LINK_DENIED, 1);
+    check(write_replace(g_ini, data, sizeof data - 1, 1) == 0 && !get(),
+          "create-only: link permission error does not fall back to rename");
+    arm(F_LINK_UNSUPPORTED, 1);
+    check(write_replace(g_ini, data, sizeof data - 1, 1) == 1 &&
+          file_equals(data, sizeof data - 1),
+          "create-only: rename creates the file when hard links are unsupported");
+
+    put(k_appeared);
+    check(write_replace(g_ini, data, sizeof data - 1, 1) == 0 &&
+          file_equals(k_appeared, sizeof k_appeared - 1),
+          "create-only: fallback preserves an existing destination byte for byte");
+    arm(F_NONE, 1);
+}
+#endif
+
+static void f2_long_line(void)
+{
+    static const char first[] = "game_fps = 60\r\n";
+    static const char duplicate[] = "game_fps = 90\r\n";
+    char text[sizeof first - 1 + 583 + sizeof duplicate];
+    char *comment = text + sizeof first - 1;
+
+    memcpy(text, first, sizeof first - 1);
+    memset(comment, 'x', 583);
+    comment[0] = '#';
+    memcpy(comment + 583, duplicate, sizeof duplicate);
+    put(text);
+    fresh();
+    check(recomp_config_int(NULL, "game_fps", 0) == 90,
+          "long line: parser reads the duplicate from the second chunk");
+    check(recomp_config_set("game_fps", "120") == 0,
+          "long line: F2 refuses the ambiguous edit");
+    check(file_equals(text, sizeof text - 1), "long line: all bytes kept");
+    fresh();
+    check(recomp_config_int(NULL, "game_fps", 0) == 90,
+          "long line: restart still sees the original effective value");
+
+    /* The parser can consume a 583-byte line including its CRLF. */
+    memcpy(comment + 581, "\r\n", sizeof "\r\n");
+    put(text);
+    fresh();
+    check(recomp_config_set("game_fps", "120") == 1,
+          "long line: F2 saves when the line fits in one parser chunk");
+    fresh();
+    check(recomp_config_int(NULL, "game_fps", 0) == 120,
+          "long line: the edit to the readable file holds after a restart");
 }
 
 static void f2_good(void)
@@ -451,7 +519,11 @@ int main(int argc, char **argv)
     f2_failures();
     f2_binary();
     f2_good();
+    f2_long_line();
     f2_changed_file();
+#if !defined(_WIN32)
+    create_without_hard_links();
+#endif
     launcher_second_read();
     if (remove(g_ini) || chdir("..") || rmdir(dir)) {
         fprintf(stderr, "cleaning %s/%s: %s\n", argv[1], dir, strerror(errno));
