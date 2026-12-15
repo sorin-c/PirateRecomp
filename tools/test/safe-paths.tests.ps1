@@ -1,8 +1,8 @@
 # Tests for tools/test/safe-paths.ps1 and the scripts that use it. No game,
 # no build: each case makes a throwaway tree of sentinel files, runs a script
-# with PIRATES_TEST_DRY_RUN=1 (it stops before starting the game), and checks
-# that a refused run deleted nothing and a good run cleared only what it
-# should. Exit code 1 if any case fails.
+# in dry-run mode or with a harmless executable, and checks that a refused
+# run deleted nothing and a good run cleared only what it should.
+# Exit code 1 if any case fails.
 #
 #   pwsh -NoProfile -File tools/test/safe-paths.tests.ps1 [-Work <folder>]
 #
@@ -97,13 +97,19 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
     }
   }
   function Invoke-Entry($entry, [string[]]$argv) {
-    if ((Split-Path $entry -Leaf) -eq 'drive.ps1') { & $entry @argv; return }
+    $leaf = Split-Path $entry -Leaf
+    if ($leaf -eq 'drive.ps1') { & $entry @argv; return }
     # Array splatting supplies positional arguments to PowerShell scripts.
     $named = @{}
     for ($i = 0; $i -lt $argv.Count; $i++) {
       if ($argv[$i].StartsWith('-')) {
         $key = $argv[$i].Substring(1)
-        $named[$key] = $argv[++$i]
+        if ($key -eq 'Sound') { $named[$key] = $true } else { $named[$key] = $argv[++$i] }
+      }
+      elseif ($leaf -eq 'run.ps1') {
+        if (-not $named.ContainsKey('Env')) { $named['Env'] = @{} }
+        $k, $v = $argv[$i] -split '=', 2
+        $named['Env'][$k] = $v
       }
       else { $named['Env'] = @($named['Env'] | Where-Object { $_ }) + $argv[$i] }
     }
@@ -111,15 +117,22 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
   }
   # Call the entry point in a child scope, so errors keep their full paths and
   # the export tests can model a persistent session and hook the copy cmdlet.
-  function Invoke-Dry($t, $script, [string[]]$scriptArgs, $vars = @{}, [scriptblock]$InProcess) {
+  function Invoke-Dry($t, $script, [string[]]$scriptArgs, $vars = @{}, [scriptblock]$InProcess, [switch]$LaunchStub) {
     $old = @{}
     $set = @{ PIRATES_TEST_DRY_RUN = "1"; PIRATES_TEST_GAME = "$t\testgame"; PIRATES_TEST_OUT = "$t\out";
               PIRATES_TEST_EXE = "$t\no-such.exe"; SEA60_RUNS = "$t\runs"; BATTLE60_RUNS = "$t\runs"; SEA60_FIXTURE = "$t\fixture";
               TEMP = $t; TMP = $t }
     foreach ($k in $vars.Keys) { $set[$k] = $vars[$k].Replace("<T>", $t) }
+    if ($LaunchStub) {
+      $set.PIRATES_TEST_DRY_RUN = $null
+      $set.PIRATES_TEST_EXE = "$t\stub.exe"
+    }
     $scriptArgs = @($scriptArgs | ForEach-Object { $_.Replace("<T>", $t) })
     foreach ($k in $set.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $set[$k]) }
-    foreach ($v in (Get-ChildItem Env: | Where-Object { $_.Name -like 'RECOMP_*' })) { $old[$v.Name] = $v.Value }
+    foreach ($v in (Get-ChildItem Env: | Where-Object { $_.Name -like 'RECOMP_*' })) {
+      if (-not $old.ContainsKey($v.Name)) { $old[$v.Name] = $v.Value }
+      if (-not $set.ContainsKey($v.Name)) { [Environment]::SetEnvironmentVariable($v.Name, $null) }
+    }
     $ErrorActionPreference = 'Continue'
     try {
       $entry = Join-Path $repo $script
@@ -151,6 +164,44 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
 
   $sea = "tools\sea60\sea.ps1"; $btl = "tools\battle60\battle.ps1"; $drv = "tools\test\drive.ps1"; $run = "tools\test\run.ps1"
 
+  foreach ($prefix in '\\?\', '\\.\') {
+    Refused "sea: fixture via $prefix" $sea @('-Tag', 'baseline') 'unsupported Windows path namespace' "$prefix<T>\runs\baseline" @{
+      SEA60_FIXTURE = "$prefix<T>\runs\baseline"
+    } -Prepare {
+      param($t) New-Item -ItemType Directory "$t\runs\baseline" | Out-Null
+      Set-Content "$t\runs\baseline\save.dat" 'keep fixture and log tree'
+    }
+  }
+  # Exercise ancestor expansion on volumes with short names enabled, including
+  # runners whose TEMP already has a short component.
+  $t = New-Tree
+  $longParent = Join-Path $t 'Long Alias Fixture'
+  New-Item -ItemType Directory "$longParent\baseline" | Out-Null
+  Set-Content "$longParent\baseline\save.dat" 'short path fixture'
+  $tempBefore = $env:TEMP; $tmpBefore = $env:TMP
+  try {
+    $env:TEMP = $base; $env:TMP = $base
+    Add-Type -Name ShortTestPath -Namespace Test -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern uint GetShortPathName(string path, System.Text.StringBuilder result, uint size);
+'@
+    $short = New-Object Text.StringBuilder 32768
+    $length = [Test.ShortTestPath]::GetShortPathName($longParent, $short, $short.Capacity)
+    $shortParent = $short.ToString()
+    if ($length -and $shortParent -ine $longParent) {
+      Check ((Get-TestFullPath "$shortParent\missing\child") -ieq "$longParent\missing\child") 'short name expands above nonexistent output ancestors'
+      $before = Get-Tree $t
+      $r = Invoke-Dry $t $sea @('-Tag', 'baseline') @{
+        SEA60_FIXTURE = "$shortParent\baseline"; SEA60_RUNS = $longParent
+      }
+      Check-Result ((Expected-Error $r 'refusing to delete' "$longParent\baseline") -and
+        (Same-Tree $before (Get-Tree $t))) 'sea: short-name fixture and log overlap is refused' $r
+    } else { 'skip  short alias: volume supplied no distinct 8.3 spelling' }
+    $tilde = Join-Path $base 'literal~name'
+    New-Item -ItemType Directory $tilde | Out-Null
+    Check ((Get-TestFullPath "$tilde\new") -ieq "$tilde\new") 'existing tilde component resolves above a new path'
+  } finally { $env:TEMP = $tempBefore; $env:TMP = $tmpBefore }
+
   Refused "sea: fixture in its log folder" $sea @("-Tag", "baseline") 'refusing to delete' '<T>\runs\baseline\save' @{ SEA60_FIXTURE = "<T>\runs\baseline\save" } -Prepare {
     param($t) New-Item -ItemType Directory -Force "$t\runs\baseline\save" | Out-Null; Set-Content "$t\runs\baseline\save\s.dat" "export"
   }
@@ -176,6 +227,9 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
       }
     }
     Refused "$name unmarked game" $driver @("-Tag", "good") 'is not marked as a test copy' '<T>\testgame' -Unmarked
+    Refused "$name log is an ordinary file" $driver @('-Tag', 'baseline.txt') 'expected a directory' '<T>\runs\baseline.txt' -Prepare {
+      param($t) Set-Content "$t\runs\baseline.txt" 'keep my notes'
+    }
     Refused "$name junction in the log folder parent" $driver @("-Tag", "save") 'is a junction or symlink' '<T>\alias' @{
       $runsVar = '<T>\alias'; SEA60_FIXTURE = '<T>\runs\save'
     } -Prepare {
@@ -197,6 +251,13 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
     $name = Split-Path $driver -Leaf
     $argsForRun = @("-Tag", "good")
     if ($driver -eq $drv) { $argsForRun = @("start") + $argsForRun }
+    Refused "$name wildcard output" $driver $argsForRun 'wildcard characters' '<T>\out[1]' @{
+      PIRATES_TEST_OUT = '<T>\out[1]'; SEA60_FIXTURE = '<T>\out1'
+    } -Prepare {
+      param($t)
+      New-Item -ItemType Directory "$t\out[1]", "$t\out1" | Out-Null
+      Set-Content "$t\out1\shot_good.req" 'keep this fixture file'
+    }
     Refused "$name output in the fixture" $driver $argsForRun 'refusing to write to' '<T>\fixture' @{ PIRATES_TEST_OUT = '<T>\fixture' } -Prepare {
       param($t) Set-Content "$t\fixture\drive_state.txt" "keep state"; Set-Content "$t\fixture\shot_good.req" "keep request"
       Set-Content "$t\fixture\live_good.txt" "keep input"
@@ -206,6 +267,37 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
   Refused "sea: output is the empty export folder" $sea @("-Tag", "good", "-Save", "<T>\out") 'refusing to write to' '<T>\out'
   Refused "sea: driver argument cannot redirect the console identity" $sea @("-Tag", "good", "RECOMP_SAVE_DIR=<T>\fixture") 'invalid test override' 'RECOMP_SAVE_DIR'
   Refused "sea: driver argument cannot redirect later commands to the fixture" $sea @("-Tag", "good", "PIRATES_TEST_OUT=<T>\fixture") 'invalid test override' 'PIRATES_TEST_OUT'
+
+  foreach ($entry in @(@($sea, 'RECOMP_PIRATES_SEA60_TEST'), @($btl, 'RECOMP_PIRATES_BTL_TEST'),
+                       @($drv, 'RECOMP_AUDIO_CAPTURE'), @($run, 'RECOMP_PIRATES_LAND_LOG'))) {
+    $driver, $setting = $entry
+    $argv = @('-Tag', 'good', "$setting=<T>\fixture")
+    if ($driver -eq $drv) { $argv = @('start') + $argv }
+    Refused "$driver output override" $driver $argv 'invalid test override' "$setting=<T>\fixture"
+  }
+  Refused 'drive inherited battle output' $drv @('start', '-Tag', 'good') 'invalid test override' 'RECOMP_PIRATES_BTL_TEST=<T>\fixture' @{
+    RECOMP_PIRATES_BTL_TEST = '<T>\fixture'
+  }
+  Refused 'run inherited camera log' $run @('-Tag', 'good') 'invalid test override' 'RECOMP_PIRATES_CAM_LOG=<T>\fixture\camera.log' @{
+    RECOMP_PIRATES_CAM_LOG = '<T>\fixture\camera.log'
+  }
+
+  $t = New-Tree
+  New-Item -ItemType Directory "$t\runs\good" | Out-Null
+  Set-Content "$t\runs\good\old.log" 'old log'
+  Set-Content "$t\notes.txt" 'keep my notes'
+  $before = Get-Tree $t
+  $r = Invoke-Dry $t $sea @('-Tag', 'good', '-Save', '<T>\notes.txt\export')
+  Check-Result ((Expected-Error $r 'expected a directory' "$t\notes.txt") -and
+    (Same-Tree $before (Get-Tree $t))) 'sea: export beneath a file preserves old log, game data and fixture' $r
+  $expected = $before.Clone()
+  Drop-Tree $expected '\runs\good\old.log'
+  foreach ($x in 'UDATA', 'TDATA', 'CACHE') { Drop-Tree $expected "\testgame\$x" }
+  Add-FixtureTree $expected '\testgame\UDATA'
+  Add-FixtureTree $expected '\exported'
+  $r = Invoke-Dry $t $sea @('-Tag', 'good', '-Save', '<T>\exported')
+  Check-Result ($r.code -eq 0 -and $r.out -match 'dry run good' -and
+    (Same-Tree $expected (Get-Tree $t))) 'sea: same-tree retry exports to a valid folder' $r
 
   # An old PID-based export stage could already be a fixture or unrelated data.
   $t = New-Tree
@@ -253,6 +345,152 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
   $expected['\out\runs'] = 'directory'; $expected['\out\saves'] = 'directory'
   $r = Invoke-Dry $t $drv @("start", "-Tag", "good", "-KeepData")
   Check-Result ($r.code -eq 0 -and $r.out -match "dry run good" -and (Same-Tree $expected (Get-Tree $t))) "drive: -KeepData preserves all three data folders without a marker" $r
+
+  foreach ($cmd in 'press', 'shot', 'screen', 'capture', 'stop') {
+    $t = New-Tree
+    Set-Content "$t\fixture\live.txt" 'keep input'; Set-Content "$t\fixture\shot.req" 'keep request'
+    Set-Content "$t\out\drive_state.txt" @('pid=2147483647', 'started=1', 'tag=good', 't0=1',
+      "live=$t\fixture\live.txt", "req=$t\fixture\shot.req")
+    $before = Get-Tree $t
+    $argv = @($cmd)
+    if ($cmd -eq 'press') { $argv += 'a' }
+    $r = Invoke-Dry $t $drv $argv
+    Check-Result ($r.code -eq 0 -and $r.out -match 'no live session|not running' -and
+      (Same-Tree $before (Get-Tree $t))) "drive: stale $cmd preserves protected files and state" $r
+  }
+  foreach ($cmd in 'shot', 'screen', 'capture') {
+    Refused "drive: $cmd with a path as a screenshot name" $drv @($cmd, 'name\..\..\..\fixture\keep') 'must be one plain file name' 'name\..\..\..\fixture\keep' -Prepare {
+      param($t) Set-Content "$t\out\drive_state.txt" 'tag=good'
+    }
+  }
+  Refused 'drive: unsafe tag in its state' $drv @('press', 'a') 'must be one plain folder name' '<T>\out\drive_state.txt' -Prepare {
+    param($t) Set-Content "$t\out\drive_state.txt" 'tag=..\fixture'
+  }
+  Refused 'drive: hard-linked input file' $drv @('start', '-Tag', 'good') 'expected a plain output file' '<T>\out\live_good.txt' -Prepare {
+    param($t)
+    New-Item -ItemType HardLink -Path "$t\out\live_good.txt" -Target "$t\fixture\5454008F\save.dat" | Out-Null
+  }
+
+  foreach ($driver in $drv, $run) {
+    $lockedTree = New-Tree
+    New-Item -ItemType Directory "$lockedTree\out\runs", "$lockedTree\out\saves" | Out-Null
+    Copy-Item -LiteralPath (Join-Path ([Environment]::SystemDirectory) 'where.exe') -Destination "$lockedTree\stub.exe"
+    $req = "$lockedTree\out\shot_good.req"
+    Set-Content -LiteralPath $req "$lockedTree\fixture\keep.bmp"
+    $before = Get-Tree $lockedTree
+    $argv = @('-Tag', 'good')
+    if ($driver -eq $drv) { $argv = @('start') + $argv }
+    $lock = [IO.File]::Open($req, 'Open', 'Read', 'Read')
+    try {
+      $r = Invoke-Dry $lockedTree $driver $argv -LaunchStub -InProcess {
+        param($entry, $argv)
+        function Start-Process { throw 'unexpected launch with a stale request' }
+        Invoke-Entry $entry $argv
+      }
+    } finally { $lock.Dispose() }
+    Check-Result ($r.code -ne 0 -and $r.out.Contains($req) -and
+      (Same-Tree $before (Get-Tree $lockedTree))) "$driver refuses launch with a locked stale request before game cleanup" $r
+  }
+
+  # Use our own process identity only to exercise the live-session path. The
+  # request hook stops before publication, so no process handles the request.
+  $current = Get-Process -Id $PID
+  Set-Content "$t\out\drive_state.txt" @("pid=$PID", "started=$($current.StartTime.ToUniversalTime().Ticks)",
+    "exe=$($current.Path)", 'tag=good', "t0=$([DateTime]::Now.Ticks)",
+    "live=$t\fixture\live.txt", "req=$t\fixture\shot.req")
+  $expected = Get-Tree $t
+  $expected['\out\live_good.txt'] = 'file:' + [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes("a`n"))
+  $r = Invoke-Dry $t $drv @('press', 'a')
+  Check-Result ($r.code -eq 0 -and $r.out -match 'pressed: a' -and
+    (Same-Tree $expected (Get-Tree $t))) 'drive: live press derives input from the output root and tag' $r
+  foreach ($cmd in 'shot', 'screen', 'capture') {
+    $r = Invoke-Dry $t $drv @($cmd, 'picture') -InProcess {
+      param($entry, $argv)
+      function Move-Item {
+        param([string]$LiteralPath, [string]$Destination, [switch]$Force, $ErrorAction)
+        if ($LiteralPath -ceq "$t\out\shot_good.req.tmp" -and $Destination -ceq "$t\out\shot_good.req" -and
+            [IO.File]::ReadAllText($LiteralPath).EndsWith("$t\out\runs\good_picture.bmp`n")) {
+          throw "checked request at $Destination"
+        }
+        throw "unexpected request at $Destination"
+      }
+      Invoke-Entry $entry $argv
+    }
+    $after = Get-Tree $t
+    $after.Remove('\out\shot_good.req.tmp')
+    Check-Result ((Expected-Error $r 'checked request' "$t\out\shot_good.req") -and
+      (Same-Tree $expected $after)) "drive: live $cmd derives request and picture paths" $r
+    Remove-Item -LiteralPath "$t\out\shot_good.req.tmp" -ErrorAction SilentlyContinue
+  }
+
+  # Run through the real process boundary with a private copy of where.exe.
+  # Skip the scripted gameplay delays, and reap the stub before returning so
+  # the outer scripts deterministically see that the session has ended.
+  foreach ($driver in $sea, $btl, $drv, $run) {
+    $t = New-Tree
+    New-Item -ItemType Directory "$t\runs\good", "$t\out\runs" | Out-Null
+    foreach ($file in 'runs\good\old.log', 'out\runs\good.log', 'out\runs\good.stdout',
+                      'out\shot_good.req', 'out\live_good.txt') {
+      Set-Content "$t\$file" "old $file"
+    }
+    Set-Content "$t\out\drive_state.txt" @('tag=old', 'pid=2147483647', 'started=1')
+    Copy-Item -LiteralPath (Join-Path ([Environment]::SystemDirectory) 'where.exe') -Destination "$t\stub.exe"
+    $expected = Get-Tree $t
+    foreach ($x in 'UDATA', 'TDATA', 'CACHE') { Drop-Tree $expected "\testgame\$x" }
+    $expected.Remove('\out\shot_good.req')
+    $expected['\out\saves'] = 'directory'
+    if ($driver -in $sea, $btl) { $expected.Remove('\runs\good\old.log') }
+    $argv = @('-Tag', 'good')
+    $vars = @{}
+    if ($driver -eq $sea) {
+      $argv += @('-Script', 'smoke', '-Sound', '-Save', '<T>\exported')
+      $vars.RECOMP_PIRATES_SEA60_TEST = '<T>\fixture'
+      Add-FixtureTree $expected '\testgame\UDATA'
+      Add-FixtureTree $expected '\exported'
+      $expected['\runs\good\audio'] = 'directory'
+    }
+    if ($driver -eq $btl) { $argv += @('-Secs', '0'); $vars.RECOMP_PIRATES_BTL_TEST = '<T>\fixture' }
+    if ($driver -eq $drv) { $argv = @('start') + $argv }
+    if ($driver -eq $run) { $argv += @('-Seconds', '1'); $vars.RECOMP_INPUT_LIVE = '<T>\fixture\keep.txt' }
+    $launch = @{ count = 0; settings = $false }
+    $r = Invoke-Dry $t $driver $argv $vars -LaunchStub -InProcess {
+      param($entry, $argv)
+      function Start-Sleep {}
+      function Start-Process {
+        param($FilePath, $WorkingDirectory, $RedirectStandardError, $RedirectStandardOutput, [switch]$PassThru, $ErrorAction)
+        if ($FilePath -ine "$t\stub.exe") { throw "unexpected executable: $FilePath" }
+        $launch.count++
+        $seaLog = if ($driver -eq $sea) { "$t\runs\good" }
+        $audio = if ($driver -eq $sea) { "$t\runs\good\audio" }
+        $battleLog = if ($driver -eq $btl) { "$t\runs\good" }
+        $inputFile = if ($driver -ne $run) { "$t\out\live_good.txt" }
+        $launch.settings = $env:RECOMP_PIRATES_SEA60_TEST -eq $seaLog -and
+          $env:RECOMP_PIRATES_BTL_TEST -eq $battleLog -and $env:RECOMP_AUDIO_CAPTURE -eq $audio -and
+          $env:RECOMP_INPUT_LIVE -eq $inputFile -and $env:RECOMP_SHOT_REQUEST -eq "$t\out\shot_good.req" -and
+          $env:RECOMP_GAME_DIR -eq "$t\testgame" -and $env:RECOMP_SAVE_DIR -eq "$t\out\saves"
+        $p = Microsoft.PowerShell.Management\Start-Process -WindowStyle Hidden @PSBoundParameters
+        if (-not $p.WaitForExit(5000)) { $p.Kill(); throw "stub did not exit: $FilePath" }
+        $p
+      }
+      Invoke-Entry $entry $argv
+    }
+    $after = Get-Tree $t
+    $replaced = @('\out\runs\good.log', '\out\runs\good.stdout')
+    if ($driver -ne $run) { $replaced += @('\out\live_good.txt', '\out\drive_state.txt') }
+    $allReplaced = $true
+    foreach ($f in $replaced) {
+      $allReplaced = $allReplaced -and $after[$f] -like 'file:*' -and $after[$f] -ne $expected[$f]
+      $expected[$f] = $after[$f]
+    }
+    if ($driver -eq $sea) {
+      $allReplaced = $allReplaced -and $after['\runs\good\marks.txt'] -like 'file:*'
+      $expected['\runs\good\marks.txt'] = $after['\runs\good\marks.txt']
+      foreach ($name in 'good.log', 'good.stdout') { $expected["\runs\good\$name"] = $after["\out\runs\$name"] }
+    }
+    Check-Result ($r.code -eq 0 -and $r.out -match '^(done good|started pid |exited code=)' -and
+      $launch.count -eq 1 -and $launch.settings -and $allReplaced -and
+      (Same-Tree $expected $after)) "$driver launch stub uses checked paths and changes only its expected files" $r
+  }
 
   # A locked TDATA file stops installation. The completed stage survives the retry.
   $t = New-Tree

@@ -29,7 +29,7 @@ param([string]$Tag = "sea", [string]$Script = "accept", [switch]$Sea60, [int]$Ra
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 . (Join-Path $root "tools\test\safe-paths.ps1")
 $d = Join-Path $root "tools\test\drive.ps1"
-if (-not $env:PIRATES_TEST_EXE) { $env:PIRATES_TEST_EXE = Join-Path $root "build\Release\pirates_recomp.exe" }
+$null = Get-TestExecutable $root
 $g = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $root "..\testgame" })
 $out = Get-TestOutput $root
 if (-not $env:SEA60_FIXTURE) { throw "set SEA60_FIXTURE to the UDATA folder of a save at sea" }
@@ -38,7 +38,7 @@ if (-not $env:SEA60_FIXTURE) { throw "set SEA60_FIXTURE to the UDATA folder of a
 # clears (the run's log folder, the staging copy, the test game's UDATA, TDATA
 # and CACHE) may be, hold or sit inside it, nor inside the -Save folder.
 Assert-TestTag $Tag
-Assert-TestOverrides @($Env | Where-Object { $_ } | ForEach-Object { ($_ -split '=', 2)[0] })
+Assert-TestOverrides $Env
 $fix = Get-TestFullPath $env:SEA60_FIXTURE
 $ud = Join-Path $g "UDATA"
 $data = "UDATA", "TDATA", "CACHE" | ForEach-Object { Join-Path $g $_ }
@@ -63,7 +63,10 @@ if ($Save) {
   }
 }
 $stage = Get-TestStagePath $ud (@($fix, $log, $out, $Save) + $data)
-if ($Save) { $tmp = Get-TestStagePath $Save @($fix, $log, $out, $g, $stage, $Save) }
+if ($Save) {
+  $tmp = Get-TestStagePath $Save @($fix, $log, $out, $g, $stage, $Save)
+  Assert-TestDirectoryPath $tmp
+}
 Copy-TestStage $fix $stage
 
 # drive.ps1 sets the run's variables in this PowerShell: clear the last run's
@@ -84,16 +87,15 @@ function Save-Udata {
 # PIRATES_TEST_DRY_RUN: stop here, before the game (tools/test/safe-paths.tests.ps1).
 if ($env:PIRATES_TEST_DRY_RUN) { Save-Udata; "dry run $Tag"; return }
 
-$a = @("start", "-Tag", $Tag, "-KeepData", "RECOMP_FRAME_INTERP=$Interp", "RECOMP_PIRATES_SEA60_TEST=$log")
+$a = @("start", "-Tag", $Tag, "-KeepData", "RECOMP_FRAME_INTERP=$Interp")
 if ($Sea60)   { $Rate = 60 }
 $a += "RECOMP_PIRATES_SEA_FPS=$Rate"; $a += "RECOMP_PIRATES_SEA_60=0"
 if ($Pin)     { $a += "RECOMP_PIRATES_SEA60_PIN=$Pin" }
 if ($Poke)    { $a += "RECOMP_PIRATES_SEA60_POKE=$Poke" }
 if ($NoShips) { $a += "RECOMP_PIRATES_SEA60_NOSHIPS=1" }
 if ($Flip)    { $a += "RECOMP_PIRATES_SEA60_FLIP=$Flip"; $a = $a | Where-Object { $_ -notlike "RECOMP_PIRATES_SEA_*=*" } }
-if ($Sound)   { New-Item -ItemType Directory -Force "$log\audio" | Out-Null; $a += "RECOMP_AUDIO_CAPTURE=$log\audio" }
 $a += $Env
-& $d @a | Out-Null
+& $d -HarnessLog $log -Harness sea -CaptureAudio:$Sound @a | Out-Null
 
 # Main menu -> LOAD GAME -> the first save -> at sea (about 100 s)
 & $d wait 37 | Out-Null; & $d press start | Out-Null; & $d wait 20 | Out-Null
@@ -116,12 +118,14 @@ switch ($Script) {
     }
   }
   "burst" {    # 3 x 32 in-game frames ~125 ms apart (bob.py)
-    $st = @{}; Get-Content (Join-Path $out "drive_state.txt") | ForEach-Object { $k, $v = $_ -split '=', 2; $st[$k] = $v }
+    $req = Join-Path $out "shot_$Tag.req"
     foreach ($k in 1..3) {
       & $d wait 12 | Out-Null
       foreach ($i in 1..32) {
         $bmp = "$log\b$k-$('{0:D2}' -f $i).bmp"
-        [IO.File]::WriteAllText("$($st.req).tmp", "$bmp`n"); Move-Item -Force "$($st.req).tmp" $st.req
+        Assert-TestOutputFile "$req.tmp"
+        Assert-TestOutputFile $req
+        [IO.File]::WriteAllText("$req.tmp", "$bmp`n"); Move-Item -Force -LiteralPath "$req.tmp" -Destination $req -ErrorAction Stop
         $sw = [Diagnostics.Stopwatch]::StartNew()
         while (-not (Test-Path $bmp) -and $sw.ElapsedMilliseconds -lt 3000) { Start-Sleep -Milliseconds 5 }
         "$k $i $([DateTime]::Now.ToString('HH:mm:ss.fff'))" | Add-Content "$log\burst.txt"
@@ -142,6 +146,7 @@ switch ($Script) {
 }
 & $d stop | Out-Null
 Save-Udata
-Copy-Item (Join-Path $out "runs\$Tag.*") $log -ErrorAction SilentlyContinue
-Copy-Item (Join-Path $out "runs\$($Tag)_*") $log -ErrorAction SilentlyContinue
+Get-ChildItem -LiteralPath (Join-Path $out "runs") -File | Where-Object {
+  $_.Name -like "$Tag.*" -or $_.Name -like "${Tag}_*"
+} | ForEach-Object { Copy-Item -LiteralPath $_.FullName -Destination $log -ErrorAction SilentlyContinue }
 "done $Tag"
