@@ -1448,3 +1448,4 @@ Each one, with the reason it exists:
   `game.partial` or the disposable `build`, `tmp` and `zig-lib` folders.
   The three game folders must be separate directories. If the builder cannot
   read the pending source record, it leaves the interrupted publish in place.
+  A linked save folder must not point into a bind mount of the game folder.

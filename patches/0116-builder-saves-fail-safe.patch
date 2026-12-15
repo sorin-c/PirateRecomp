@@ -11,7 +11,7 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
      }
      .or_else(|e| fail(format!("cannot remove {}: {e}", path.display())))
  }
-@@ -708,6 +709,218 @@ fn is_save_dir(name: &str) -> bool {
+@@ -708,6 +709,219 @@ fn is_save_dir(name: &str) -> bool {
      ["UDATA", "TDATA"].iter().any(|s| upper == *s || upper.starts_with(&format!("{s}.")))
  }
  
@@ -127,7 +127,8 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
 +            // A short name or different case may identify the same directory.
 +            // Inspect the actual route for links before comparing resolved paths.
 +            let mut direct = !absolute.components().any(|c| c == std::path::Component::ParentDir);
-+            for ancestor in absolute.ancestors() {
++            let route: PathBuf = absolute.components().collect();
++            for ancestor in route.ancestors() {
 +                if fs::symlink_metadata(ancestor).map_err(|e| inspect(ancestor, e))?
 +                    .file_type().is_symlink()
 +                {
@@ -230,7 +231,7 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
  /// The game's save folders, from the game folder being replaced into the new
  /// one. E: is the game folder, so a title that saves there (TimeSplitters 2,
  /// in UDATA) keeps its saves in it: a rebuild -- a release update, another
-@@ -715,49 +928,71 @@ fn is_save_dir(name: &str) -> bool {
+@@ -715,49 +929,71 @@ fn is_save_dir(name: &str) -> bool {
  /// the new folder have its own (a disc that ships one), it is kept beside
  /// them as <name>.disc.
  fn carry_saves(old: &Path, new: &Path) -> Result<(), Failure> {
@@ -322,18 +323,18 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
 +    if let Some(meta) = inspected(old, link_metadata(old))? {
 +        if meta.file_type().is_symlink() {
 +            return fail(format!("cannot inspect saves through the link {}", old.display()));
-+        }
-+        if meta.is_dir() {
-+            rescue_saves(old, game).or_else(|e| fail(format!(
-+                "cannot finish rescuing saves from {}: {}", old.display(), e.message)))?;
          }
 -        fs::rename(entry.path(), &dest)
 -            .or_else(|e| fail(format!("cannot rescue the saves in {}: {e}", entry.path().display())))?;
++        if meta.is_dir() {
++            rescue_saves(old, game).or_else(|e| fail(format!(
++                "cannot finish rescuing saves from {}: {}", old.display(), e.message)))?;
++        }
 +        remove_owned(old)?;
      }
      Ok(())
  }
-@@ -805,12 +1040,16 @@ fn commit_source(user: &Path, record: &SourceRecord) -> Result<(), Failure> {
+@@ -805,12 +1041,16 @@ fn commit_source(user: &Path, record: &SourceRecord) -> Result<(), Failure> {
  /// removed (the next record is written only once game.partial is whole),
  /// and is dropped if the old game folder is still there.
  fn settle_source(user: &Path) -> Result<(), Failure> {
@@ -353,7 +354,7 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
              publish_game(user, &next, "game folder")?;
          } else {
              fs::remove_file(&next_path)
-@@ -819,13 +1058,12 @@ fn settle_source(user: &Path) -> Result<(), Failure> {
+@@ -819,13 +1059,12 @@ fn settle_source(user: &Path) -> Result<(), Failure> {
      }
      // The old folder a stopped publish set aside: back in place if there is
      // no game folder, else no longer needed.
@@ -370,7 +371,7 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
          }
      }
      Ok(())
-@@ -836,11 +1074,12 @@ fn settle_source(user: &Path) -> Result<(), Failure> {
+@@ -836,11 +1075,12 @@ fn settle_source(user: &Path) -> Result<(), Failure> {
  /// absent (never half deleted), and removed once the new one and its
  /// record are in.
  fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Failure> {
@@ -385,7 +386,7 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
          fs::rename(&game, &old)
              .or_else(|e| fail(format!("cannot move the old game folder aside: {e}")))?;
      }
-@@ -849,9 +1088,7 @@ fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Fa
+@@ -849,9 +1089,7 @@ fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Fa
          return fail(format!("cannot move the {what} into place: {e}"));
      }
      commit_source(user, record)?;
@@ -396,7 +397,7 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
  }
  
  /// `fresh`: unpack a disc image again even if one of the same name, size
-@@ -1464,7 +1701,7 @@ fn release_file_list(r: &Path) -> Option<ReleaseFileList> {
+@@ -1464,7 +1702,7 @@ fn release_file_list(r: &Path) -> Option<ReleaseFileList> {
  fn settle_release_dates(r: &Path, user: &Path)
      -> Result<(Option<ReleaseFileList>, ReleaseFiles, &'static str), Failure>
  {
@@ -405,7 +406,7 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
      let path = user.join("release-files.json");
      let Some(list) = release_file_list(r) else {
          let _ = fs::remove_file(&path);
-@@ -1918,7 +2155,7 @@ fn build(release: &Release, user: &Path, log: &Path, tc_id: &str, zig_lib: Optio
+@@ -1918,7 +2156,7 @@ fn build(release: &Release, user: &Path, log: &Path, tc_id: &str, zig_lib: Optio
  {
      let r = &release.dir;
      let tc = r.join("toolchain");
@@ -414,7 +415,7 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
      let cmake = tool(&tc, "cmake/bin/cmake");
      let zig_cache = user.join("zig-cache");
      // On a Mac the toolchain's own xcrun comes first (fetch_toolchain.py):
-@@ -2899,6 +3136,659 @@ mod tests {
+@@ -2899,6 +3137,697 @@ mod tests {
          assert_eq!(lift_err_at("  hle: XMVPlaybackStart: not found in this XBE"), None);
      }
  
@@ -848,6 +849,44 @@ diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
 +        assert!(err.message.contains(&redirect.display().to_string()), "{}", err.message);
 +        check_saves(&game, &saves, "");
 +        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn an_external_save_reached_through_a_redirect_with_a_trailing_component_is_refused() {
++        for suffix in ["", "."] {
++            let (root, src, user) = save_fixture("indirect-save-trailing");
++            let game = user.join("game");
++            let saves = seed_saves(&game, "player");
++            let outside = root.join("outside");
++            let redirect = game.join("redirect");
++            let link = game.join("UDATA");
++            fs::rename(&link, &outside).unwrap();
++            symlink_dir(&outside, &redirect).unwrap();
++            let mut target = redirect.as_os_str().to_owned();
++            target.push(std::path::MAIN_SEPARATOR_STR);
++            target.push(suffix);
++            let target = PathBuf::from(target);
++            symlink_dir(&target, &link).unwrap();
++            assert_eq!(plain(fs::read_link(&link).unwrap()).as_os_str(), target.as_os_str());
++            let resolves = fs::canonicalize(&link);
++            let err = prepare_game(&src, &user, true, &any).unwrap_err();
++            match resolves {
++                Ok(_) => {
++                    let message = format!("cannot keep {} linked to ", link.display());
++                    assert!(err.message.starts_with(&message), "{}", err.message);
++                    check_saves(&game, &saves, "");
++                }
++                // Windows can store a junction target ending in \. but may not resolve it.
++                Err(e) if cfg!(windows) && suffix == "." => {
++                    assert_eq!(err.message, format!("cannot inspect {}: {e}", link.display()));
++                    check_saves(&game, &saves[..1], "");
++                }
++                Err(e) => panic!("cannot resolve {}: {e}", target.display()),
++            }
++            assert_eq!(plain(fs::read_link(&link).unwrap()).as_os_str(), target.as_os_str());
++            assert_eq!(fs::read_to_string(outside.join("save.dat")).unwrap(), saves[1].1);
++            fs::remove_dir_all(root).unwrap();
++        }
 +    }
 +
 +    #[test]
