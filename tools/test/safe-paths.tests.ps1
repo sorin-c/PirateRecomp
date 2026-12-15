@@ -342,6 +342,11 @@ public static extern uint GetShortPathName(string path, System.Text.StringBuilde
   Check ($r.code -eq 0 -and ($runIni -contains "resolution = 720") -and ($runIni -contains "sea_fps = 60") -and
          ($runIni -contains "sea_60 = 0") -and ($runIni -contains "game_fps = 30") -and -not ($runIni -match "sea_fps = 90") -and
          -not ($runIni -match "sea_60 = 1") -and (Get-FileHash "$t\pirates.ini").Hash -eq $h) "sea: the run gets its own settings file at -Rate, the build's is unchanged"
+  # No PIRATES_TEST_EXE: the default build, whether or not it is built here.
+  $t = New-Tree
+  $r = Invoke-Dry $t $sea @('-Tag', 'default') @{ PIRATES_TEST_EXE = '' }
+  Check-Result ($r.code -eq 0 -and $r.out -match 'dry run default' -and
+    (Test-Path -LiteralPath "$t\runs\default\pirates.ini")) 'sea: runs with the default build when PIRATES_TEST_EXE is not set' $r
   $t = New-Tree
   $r = Invoke-Dry $t $sea @("-Tag", "nobuildini") @{}
   $runIni = if (Test-Path "$t\runs\nobuildini\pirates.ini") { Get-Content "$t\runs\nobuildini\pirates.ini" } else { @() }
@@ -652,6 +657,7 @@ finally { [IO.File]::Delete($replacement); [IO.File]::Delete($backup) }
         $p
       }
       Invoke-Entry $entry $argv
+      $launch.leftConfig = $env:RECOMP_DISPLAY_CONFIG
     }
     $after = Get-Tree $t
     $replaced = @('\out\runs\good.log', '\out\runs\good.stdout')
@@ -667,7 +673,7 @@ finally { [IO.File]::Delete($replacement); [IO.File]::Delete($backup) }
       foreach ($name in 'good.log', 'good.stdout') { $expected["\runs\good\$name"] = $after["\out\runs\$name"] }
     }
     Check-Result ($r.code -eq 0 -and $r.out -match '^(done good|started pid |exited code=)' -and
-      $launch.count -eq 1 -and $launch.settings -and $allReplaced -and
+      $launch.count -eq 1 -and $launch.settings -and -not $launch.leftConfig -and $allReplaced -and
       (Same-Tree $expected $after)) "$driver launch stub uses checked paths and changes only its expected files" $r
   }
 

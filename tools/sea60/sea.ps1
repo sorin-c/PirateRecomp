@@ -31,7 +31,7 @@ param([string]$Tag = "sea", [string]$Script = "accept", [switch]$Sea60, [int]$Ra
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 . (Join-Path $root "tools\test\safe-paths.ps1")
 $d = Join-Path $root "tools\test\drive.ps1"
-$null = Get-TestExecutable $root
+$exe = Get-TestExecutable $root
 $g = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $root "..\testgame" })
 $out = Get-TestOutput $root
 if (-not $env:SEA60_FIXTURE) { throw "set SEA60_FIXTURE to the UDATA folder of a save at sea" }
@@ -77,7 +77,6 @@ foreach ($name in $extraNames) {
 if ($Sea60) { $Rate = 60 }
 # Keep the build out of all cleanup and output paths. Assert-TestLayout above
 # already checks for junctions in the run path and its contents.
-$exe = Get-TestFullPath $env:PIRATES_TEST_EXE
 $buildIni = Join-Path (Split-Path -Parent $exe) "pirates.ini"
 Assert-TestRealPath $exe
 Assert-TestRealPath $buildIni
@@ -141,7 +140,10 @@ if ($Poke)    { $a += "RECOMP_PIRATES_SEA60_POKE=$Poke" }
 if ($NoShips) { $a += "RECOMP_PIRATES_SEA60_NOSHIPS=1" }
 if ($Flip)    { $a += "RECOMP_PIRATES_SEA60_FLIP=$Flip" }
 $a += $Env
-& $d -HarnessLog $log -Harness sea -CaptureAudio:$Sound @a | Out-Null
+# The game has its own copy of the variables: leave none of them behind that
+# would give a later run in this shell this run's settings file.
+try { & $d -HarnessLog $log -Harness sea -CaptureAudio:$Sound @a | Out-Null }
+finally { Remove-Item -LiteralPath Env:RECOMP_DISPLAY_CONFIG -ErrorAction SilentlyContinue }
 
 # Main menu -> LOAD GAME -> the first save -> at sea (about 100 s)
 & $d wait 37 | Out-Null; & $d press start | Out-Null; & $d wait 20 | Out-Null
