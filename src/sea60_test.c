@@ -7,7 +7,11 @@
  * sub_001A958A in recomp_manual.c):
  *
  *   frames.txt  one line a sea frame: host ms, 0, 0x4D67D8, the dwords in
- *               WATCH below, then "| active tick dt acc3" (sea_60's state).
+ *               WATCH below, then "| active tick dt acc3 dt_us rate": sea_60's
+ *               state, the frame's length in microseconds as the sea logic
+ *               took it (capped at 100 ms, 33.3 ms after a gap), and the
+ *               rate the frame ran at (sea_fps as read that frame; -1
+ *               unlocked, 30 the console).
  *               A line starting with # marks a pin, a poke or a flip.
  *   snaps.bin   every second: 16-byte header (magic, host ms, frames,
  *               dword count) and the ship table 0x4564B0..0x49C0B0.
@@ -42,7 +46,7 @@
 #endif
 
 extern ptrdiff_t g_xbox_mem_offset;
-const char *recomp_config_lookup(const char *env_name, const char *key);
+const char *recomp_config_path(void);
 int recomp_config_set(const char *key, const char *value);
 
 #define MEM32(a) (*(volatile uint32_t *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset))
@@ -84,7 +88,7 @@ static int parse_list(const char *p, const char *fmt, int fields, uint32_t (*out
     return n;
 }
 
-void sea60_test_frame(int active, int tick, int dt, int acc3)
+void sea60_test_frame(int active, int tick, int dt, int acc3, int dt_us, int rate)
 {
     static int on = -1, npoke, nhold, nflip, flip_next, noships;
     static int pin, px, py, pms, ph = -1, pv = -1;
@@ -148,8 +152,16 @@ void sea60_test_frame(int active, int tick, int dt, int acc3)
     if (flip_next < nflip && now - t0 >= flip[flip_next][0]) {
         char v[16];
         snprintf(v, sizeof v, "%u", flip[flip_next][1]);
-        recomp_config_set("sea_fps", v);
         if (ff) fprintf(ff, "# flip sea_fps=%s\n", v);
+        /* The setter updates memory before saving. Later frames' rate column
+         * shows the effective rate even if the save fails. */
+        if (!recomp_config_set("sea_fps", v)) {
+            const char *path = recomp_config_path();
+            fprintf(stderr, "[SEA60] flip to sea_fps = %s could not be saved to %s. See the rate column in frames.txt.\n",
+                    v, path ? path : "(no settings path)");
+        } else
+            fprintf(stderr, "[SEA60] flip: sea_fps = %s\n", v);
+        fflush(stderr);
         flip_next++;
     }
 
@@ -161,7 +173,7 @@ void sea60_test_frame(int active, int tick, int dt, int acc3)
             fprintf(ff, " %d", (int32_t)MEM32(a));
         for (i = 0; i < sizeof EXTRA / sizeof EXTRA[0]; i++)
             fprintf(ff, " %d", (int32_t)MEM32(EXTRA[i]));
-        fprintf(ff, " | %d %d %d %d\n", active, tick, dt, acc3);
+        fprintf(ff, " | %d %d %d %d %d %d\n", active, tick, dt, acc3, dt_us, rate);
     }
     if (now - last_snap >= 1000u) {
         uint32_t hdr[4] = { 0x53454138u, now, frames, (SHIPS_HI - SHIPS_LO) / 4u };

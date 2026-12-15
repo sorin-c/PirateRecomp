@@ -82,8 +82,10 @@ switch ($Cmd) {
     }
     Assert-TestLayout $game $sp $saves $tag $HarnessLog
     # Sea and battle supply their own checked log folders outside the overrides.
-    if ($HarnessLog -and (Get-ChildItem -LiteralPath $HarnessLog -Force -ErrorAction Stop | Select-Object -First 1)) {
-      throw "test harness log folder must be empty: $HarnessLog"
+    # Sea has already put the run's own settings file there.
+    if ($HarnessLog -and (Get-ChildItem -LiteralPath $HarnessLog -Force -ErrorAction Stop |
+        Where-Object { $_.Name -ne 'pirates.ini' } | Select-Object -First 1)) {
+      throw "test harness log folder must hold no earlier output: $HarnessLog"
     }
     New-Item -ItemType Directory -Force $runs, $saves -ErrorAction Stop | Out-Null
     $req = Join-Path $sp "shot_$tag.req"
