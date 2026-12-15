@@ -197,6 +197,9 @@ $TestLogPaths = @('RECOMP_PIRATES_TAV_TEST', 'RECOMP_PIRATES_CAM_LOG', 'RECOMP_P
                   'RECOMP_PIRATES_SNEAK_LOG', 'RECOMP_PIRATES_DUEL_DUMP', 'RECOMP_PIRATES_TEST_PROBE',
                   'RECOMP_AUDIO_CAPTURE')
 
+# 0 turns the probe off. For the others it would be a file named 0.
+function Test-ProbeOff($name, $value) { $name -eq 'RECOMP_PIRATES_TEST_PROBE' -and $value -eq '0' }
+
 function Assert-TestOverrides([string[]]$Assignments) {
   foreach ($assignment in $Assignments) {
     if (-not $assignment) { continue }
@@ -206,7 +209,7 @@ function Assert-TestOverrides([string[]]$Assignments) {
         $name -in 'RECOMP_GAME_DIR', 'RECOMP_SAVE_DIR', 'RECOMP_SHOT_REQUEST', 'RECOMP_INPUT_LIVE') {
       throw "invalid test override '$assignment'; use the test script options for managed paths"
     }
-    if ($name -in $TestLogPaths -and $value -and $value -ne '0') {
+    if ($name -in $TestLogPaths -and $value -and -not (Test-ProbeOff $name $value)) {
       # The game resolves a relative path from its own folder, not this one.
       # One without its drive (\x) would be on this shell's drive, not the build's.
       if ($value -notmatch '^([A-Za-z]:[\\/]|[\\/]{2})') { throw "invalid test override '$assignment'; give a full path" }
@@ -227,7 +230,7 @@ function Assert-TestOverrides([string[]]$Assignments) {
 function Assert-TestInheritedPaths([string[]]$Given) {
   foreach ($name in $TestOwnedPaths + $TestLogPaths) {
     $value = [Environment]::GetEnvironmentVariable($name)
-    if ($value -and $value -ne '0' -and $name -notin $Given) {
+    if ($value -and $name -notin $Given -and -not (Test-ProbeOff $name $value)) {
       throw "$name=$value is left in this shell: clear it (Remove-Item Env:$name), or give a log path again for this run"
     }
   }

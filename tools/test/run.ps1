@@ -39,8 +39,8 @@ $env:RECOMP_WINDOW_BACKGROUND = "1"
 if ($Visible) { Remove-Item Env:RECOMP_HEADLESS -ErrorAction SilentlyContinue } else { $env:RECOMP_HEADLESS = "1" }
 $env:RECOMP_SHOT_REQUEST = $req
 Remove-Item -LiteralPath Env:RECOMP_INPUT_LIVE -ErrorAction SilentlyContinue
-$env:RECOMP_PIRATES_TEST_PROBE = "0"
 foreach ($k in $Env.Keys) { Set-Item "Env:$k" $Env[$k] }
+if (-not $env:RECOMP_PIRATES_TEST_PROBE) { $env:RECOMP_PIRATES_TEST_PROBE = "0" }
 $log = Join-Path $runs "$Tag.log"
 $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) `
     -RedirectStandardError $log -RedirectStandardOutput (Join-Path $runs "$Tag.stdout") -PassThru -ErrorAction Stop
