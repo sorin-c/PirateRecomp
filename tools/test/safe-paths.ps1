@@ -161,12 +161,6 @@ function Get-TestExecutable([string]$Root) {
   if (-not $env:PIRATES_TEST_DRY_RUN -and -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw "test executable is not a file: $exe"
   }
-  # The same for the build's settings: the probe writes over its folder's files.
-  $ini = Join-Path (Split-Path -Parent $exe) "pirates.ini"
-  if ((Test-Path -LiteralPath $ini -PathType Leaf) -and
-      (Select-String -LiteralPath $ini -Pattern '^\s*test_probe\s*=\s*[^\s#;]' -Quiet)) {
-    throw "test_probe is set in $ini : clear it there, and give RECOMP_PIRATES_TEST_PROBE=<folder> for a run that needs it"
-  }
   $exe
 }
 
@@ -212,9 +206,10 @@ function Assert-TestOverrides([string[]]$Assignments) {
         $name -in 'RECOMP_GAME_DIR', 'RECOMP_SAVE_DIR', 'RECOMP_SHOT_REQUEST', 'RECOMP_INPUT_LIVE') {
       throw "invalid test override '$assignment'; use the test script options for managed paths"
     }
-    if ($name -in $TestLogPaths -and $value) {
+    if ($name -in $TestLogPaths -and $value -and $value -ne '0') {
       # The game resolves a relative path from its own folder, not this one.
-      if (-not [IO.Path]::IsPathRooted($value)) { throw "invalid test override '$assignment'; give a full path" }
+      # One without its drive (\x) would be on this shell's drive, not the build's.
+      if ($value -notmatch '^([A-Za-z]:[\\/]|[\\/]{2})') { throw "invalid test override '$assignment'; give a full path" }
       $keep = @($(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $PSScriptRoot "..\..\..\testgame" }), $env:SEA60_FIXTURE) |
         Where-Object { $_ }
       foreach ($k in $keep) {
@@ -227,10 +222,12 @@ function Assert-TestOverrides([string[]]$Assignments) {
 }
 
 # One left in the shell from an earlier run would write over that run's files.
+# The probe can also be set in a settings file (test_probe), which the
+# environment goes before: drive.ps1 and run.ps1 set it to 0, off, unless given.
 function Assert-TestInheritedPaths([string[]]$Given) {
   foreach ($name in $TestOwnedPaths + $TestLogPaths) {
     $value = [Environment]::GetEnvironmentVariable($name)
-    if ($value -and $name -notin $Given) {
+    if ($value -and $value -ne '0' -and $name -notin $Given) {
       throw "$name=$value is left in this shell: clear it (Remove-Item Env:$name), or give a log path again for this run"
     }
   }

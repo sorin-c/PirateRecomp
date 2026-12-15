@@ -294,7 +294,9 @@ public static extern uint GetShortPathName(string path, System.Text.StringBuilde
       RECOMP_PIRATES_TEST_PROBE = '<T>\baseline'
     } -Prepare { param($t) New-Item -ItemType Directory "$t\baseline" | Out-Null; Set-Content "$t\baseline\pos.txt" 'baseline' }
     Refused "$driver test probe in the test game" $driver ($argv + 'RECOMP_PIRATES_TEST_PROBE=<T>\testgame\UDATA') 'it would write into' '<T>\testgame'
-    Refused "$driver relative log path" $driver ($argv + 'RECOMP_PIRATES_LAND_LOG=land.txt') 'give a full path' 'land.txt'
+    foreach ($path in 'land.txt', '\testgame\land.txt', 'C:land.txt') {
+      Refused "$driver log path $path" $driver ($argv + "RECOMP_PIRATES_LAND_LOG=$path") 'give a full path' $path
+    }
     # A probe or log folder of the run's own is given on the command line.
     $t = New-Tree
     $expected = Get-Tree $t
@@ -303,13 +305,6 @@ public static extern uint GetShortPathName(string path, System.Text.StringBuilde
     $r = Invoke-Dry $t $driver ($argv + 'RECOMP_PIRATES_TEST_PROBE=<T>\probe') @{ RECOMP_PIRATES_TEST_PROBE = '<T>\baseline' }
     Check-Result ($r.code -eq 0 -and $r.out -match 'dry run good' -and
       (Same-Tree $expected (Get-Tree $t))) "$driver accepts a probe folder given for the run" $r
-  }
-  foreach ($driver in $sea, $btl, $drv, $run) {
-    $argv = @('-Tag', 'good')
-    if ($driver -eq $drv) { $argv = @('start') + $argv }
-    Refused "$driver test_probe left in the build's settings" $driver $argv 'test_probe is set in' '<T>\pirates.ini' -Prepare {
-      param($t) Set-Content "$t\pirates.ini" @('# test_probe = x', "test_probe = $t\baseline")
-    }
   }
 
   $t = New-Tree
@@ -497,6 +492,7 @@ public static extern uint GetShortPathName(string path, System.Text.StringBuilde
         $launch.settings = $env:RECOMP_PIRATES_SEA60_TEST -eq $seaLog -and
           $env:RECOMP_PIRATES_BTL_TEST -eq $battleLog -and $env:RECOMP_AUDIO_CAPTURE -eq $audio -and
           $env:RECOMP_INPUT_LIVE -eq $inputFile -and $env:RECOMP_SHOT_REQUEST -eq "$t\out\shot_good.req" -and
+          $env:RECOMP_PIRATES_TEST_PROBE -eq '0' -and
           $env:RECOMP_GAME_DIR -eq "$t\testgame" -and $env:RECOMP_SAVE_DIR -eq "$t\out\saves"
         $p = Microsoft.PowerShell.Management\Start-Process -WindowStyle Hidden @PSBoundParameters
         if (-not $p.WaitForExit(5000)) { $p.Kill(); throw "stub did not exit: $FilePath" }

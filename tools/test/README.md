@@ -27,8 +27,8 @@ folder, so a run never touches `game\UDATA` or your real saves.
   A log or probe path for one run (`RECOMP_PIRATES_LAND_LOG`,
   `RECOMP_PIRATES_TEST_PROBE`, `RECOMP_AUDIO_CAPTURE` and the like) is given
   on the command line, as a full path outside the test game and the fixture.
-  One left in the shell by an earlier run, or `test_probe` in the build's
-  `pirates.ini`, is refused, so it cannot write over that run's files.
+  One left in the shell by an earlier run is refused, and `test_probe` in a
+  settings file is switched off, so neither can write over that run's files.
 - **Sea saves.** Give `-Save` a new or empty directory. Sea copies the fixture
   and the export into fresh sibling folders before moving them into place.
   If installation or publication fails after a copy completes, the error
