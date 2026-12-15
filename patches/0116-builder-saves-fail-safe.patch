@@ -1,5 +1,5 @@
 diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
-index a4ba2af..8236610 100644
+index a4ba2af..2736055 100644
 --- a/tools/builder/src/main.rs
 +++ b/tools/builder/src/main.rs
 @@ -296,7 +296,8 @@ fn remove_owned(path: &Path) -> Result<(), Failure> {
@@ -12,7 +12,7 @@ index a4ba2af..8236610 100644
      }
      .or_else(|e| fail(format!("cannot remove {}: {e}", path.display())))
  }
-@@ -708,6 +709,102 @@ fn is_save_dir(name: &str) -> bool {
+@@ -708,6 +709,133 @@ fn is_save_dir(name: &str) -> bool {
      ["UDATA", "TDATA"].iter().any(|s| upper == *s || upper.starts_with(&format!("{s}.")))
  }
  
@@ -57,10 +57,47 @@ index a4ba2af..8236610 100644
 +        }
 +    }
 +    // A save in one tree may depend on files about to be cleared in another.
-+    // With just the current game, carry_saves checks it before the first move.
-+    if dirs.iter().any(|p| !p.ends_with("game")) {
-+        for dir in dirs {
-+            save_names(&dir)?;
++    for dir in dirs {
++        save_names(&dir)?;
++    }
++    Ok(())
++}
++
++// A direct, absolute link to an external folder survives a rename. Other
++// links can depend on a name that will disappear, even if their bytes are
++// outside the tree. Require plain contents, including in an external save.
++fn check_save_folder(path: &Path, parent: &Path, linked: bool) -> Result<(), Failure> {
++    let inspect = |p: &Path, e: io::Error| Failure {
++        message: format!("cannot inspect {}: {e}", p.display()), code: 1,
++    };
++    if linked {
++        let target = fs::read_link(path).map_err(|e| inspect(path, e))?;
++        let real = fs::canonicalize(path).map_err(|e| inspect(path, e))?;
++        let direct = target == real || (cfg!(windows) && target == plain(real.clone()));
++        let mut safe = direct && fs::metadata(&real).map_err(|e| inspect(path, e))?.is_dir();
++        for name in GAME_ROOTS {
++            let root = parent.with_file_name(name);
++            if inspected(&root, fs::canonicalize(&root))?.is_some_and(|p| real.starts_with(&p) || p.starts_with(&real)) {
++                safe = false;
++            }
++        }
++        if !safe {
++            return fail(format!("cannot keep {} linked to {}: copy the saves into a plain folder at {} before retrying",
++                                path.display(), target.display(), path.display()));
++        }
++    }
++    let mut folders = vec![path.to_owned()];
++    while let Some(folder) = folders.pop() {
++        for entry in fs::read_dir(&folder).map_err(|e| inspect(&folder, e))? {
++            let entry = entry.map_err(|e| inspect(&folder, e))?;
++            let kind = entry.file_type().map_err(|e| inspect(&entry.path(), e))?;
++            if kind.is_symlink() {
++                return fail(format!("cannot keep the link {}: replace it with a copy of its contents before retrying",
++                                    entry.path().display()));
++            }
++            if kind.is_dir() {
++                folders.push(entry.path());
++            }
 +        }
 +    }
 +    Ok(())
@@ -79,17 +116,8 @@ index a4ba2af..8236610 100644
 +            let path = entry.path();
 +            let meta = link_metadata(&path)
 +                .or_else(|e| fail(format!("cannot inspect {}: {e}", path.display())))?;
-+            if meta.file_type().is_symlink() {
-+                let target = fs::canonicalize(&path)
-+                    .or_else(|e| fail(format!("cannot resolve {}: {e}", path.display())))?;
-+                for root in GAME_ROOTS {
-+                    let root = parent.with_file_name(root);
-+                    if inspected(&root, fs::canonicalize(&root))?.is_some_and(|p| target.starts_with(p)) {
-+                        return fail(format!("cannot move {}: its saves are in {}", path.display(), target.display()));
-+                    }
-+                }
-+            }
 +            if meta.is_dir() || meta.file_type().is_symlink() {
++                check_save_folder(&path, parent, meta.file_type().is_symlink())?;
 +                names.push(name);
 +            }
 +        }
@@ -98,12 +126,15 @@ index a4ba2af..8236610 100644
 +    Ok(names)
 +}
 +
-+fn unused_save_name(path: &Path, suffix: &str) -> Result<PathBuf, Failure> {
++fn unused_save_name(path: &Path, suffix: &str, incoming: Option<&Path>) -> Result<PathBuf, Failure> {
 +    let mut name = path.as_os_str().to_owned();
 +    name.push(suffix);
 +    let mut candidate = PathBuf::from(&name);
 +    let mut n = 1;
-+    while present(&candidate)? {
++    while present(&candidate)? || match incoming {
++        Some(old) => present(&old.join(candidate.file_name().unwrap()))?,
++        None => false,
++    } {
 +        n += 1;
 +        let mut numbered = name.clone();
 +        numbered.push(format!("-{n}"));
@@ -115,7 +146,7 @@ index a4ba2af..8236610 100644
  /// The game's save folders, from the game folder being replaced into the new
  /// one. E: is the game folder, so a title that saves there (TimeSplitters 2,
  /// in UDATA) keeps its saves in it: a rebuild -- a release update, another
-@@ -715,49 +812,47 @@ fn is_save_dir(name: &str) -> bool {
+@@ -715,49 +843,48 @@ fn is_save_dir(name: &str) -> bool {
  /// the new folder have its own (a disc that ships one), it is kept beside
  /// them as <name>.disc.
  fn carry_saves(old: &Path, new: &Path) -> Result<(), Failure> {
@@ -126,13 +157,14 @@ index a4ba2af..8236610 100644
 -        if !is_save_dir(&name.to_string_lossy()) || !real_dir {
 -            continue;
 -        }
++    save_names(new)?;
 +    for name in save_names(old)? {
 +        let from = old.join(&name);
          let dest = new.join(&name);
 -        if fs::symlink_metadata(&dest).is_ok() {
 -            let disc = new.join(format!("{}.disc", name.to_string_lossy()));
 +        if present(&dest)? {
-+            let disc = unused_save_name(&dest, ".disc")?;
++            let disc = unused_save_name(&dest, ".disc", Some(old))?;
              fs::rename(&dest, &disc)
                  .or_else(|e| fail(format!("cannot set aside the disc's {}: {e}", dest.display())))?;
          }
@@ -171,8 +203,10 @@ index a4ba2af..8236610 100644
 -            let suffix = if n == 1 { String::new() } else { format!("-{n}") };
 -            dest = game.join(format!("{}.rescued{suffix}", name.to_string_lossy()));
 +        if present(&dest)? {
-+            dest = unused_save_name(&dest, ".rescued")?;
-+        }
++            dest = unused_save_name(&dest, ".rescued", None)?;
+         }
+-        fs::rename(entry.path(), &dest)
+-            .or_else(|e| fail(format!("cannot rescue the saves in {}: {e}", entry.path().display())))?;
 +        fs::rename(&from, &dest)
 +            .or_else(|e| fail(format!("cannot rescue the saves in {}: {e}", from.display())))?;
 +    }
@@ -183,9 +217,7 @@ index a4ba2af..8236610 100644
 +    if let Some(meta) = inspected(old, link_metadata(old))? {
 +        if meta.file_type().is_symlink() {
 +            return fail(format!("cannot inspect saves through the link {}", old.display()));
-         }
--        fs::rename(entry.path(), &dest)
--            .or_else(|e| fail(format!("cannot rescue the saves in {}: {e}", entry.path().display())))?;
++        }
 +        if meta.is_dir() {
 +            rescue_saves(old, game).or_else(|e| fail(format!(
 +                "cannot finish rescuing saves from {}: {}", old.display(), e.message)))?;
@@ -194,15 +226,18 @@ index a4ba2af..8236610 100644
      }
      Ok(())
  }
-@@ -805,12 +900,14 @@ fn commit_source(user: &Path, record: &SourceRecord) -> Result<(), Failure> {
+@@ -805,12 +932,16 @@ fn commit_source(user: &Path, record: &SourceRecord) -> Result<(), Failure> {
  /// removed (the next record is written only once game.partial is whole),
  /// and is dropped if the old game folder is still there.
  fn settle_source(user: &Path) -> Result<(), Failure> {
 +    check_recovery_roots(user)?;
      let next_path = user.join("source.next.json");
      let (partial, game, old) = (user.join("game.partial"), user.join("game"), user.join("game.old"));
-     if let Some(next) = read_json::<SourceRecord>(&next_path) {
+-    if let Some(next) = read_json::<SourceRecord>(&next_path) {
 -        if fs::symlink_metadata(&partial).is_err() {
++    if let Some(bytes) = inspected(&next_path, save_io("read", &next_path, || fs::read(&next_path)))? {
++        let next: SourceRecord = serde_json::from_slice(&bytes)
++            .or_else(|e| fail(format!("cannot read {}: {e}", next_path.display())))?;
 +        let xbe = partial.join("default.xbe");
 +        if !present(&partial)? {
              commit_source(user, &next)?;
@@ -211,7 +246,7 @@ index a4ba2af..8236610 100644
              publish_game(user, &next, "game folder")?;
          } else {
              fs::remove_file(&next_path)
-@@ -819,13 +916,12 @@ fn settle_source(user: &Path) -> Result<(), Failure> {
+@@ -819,13 +950,12 @@ fn settle_source(user: &Path) -> Result<(), Failure> {
      }
      // The old folder a stopped publish set aside: back in place if there is
      // no game folder, else no longer needed.
@@ -228,7 +263,7 @@ index a4ba2af..8236610 100644
          }
      }
      Ok(())
-@@ -836,11 +932,12 @@ fn settle_source(user: &Path) -> Result<(), Failure> {
+@@ -836,11 +966,12 @@ fn settle_source(user: &Path) -> Result<(), Failure> {
  /// absent (never half deleted), and removed once the new one and its
  /// record are in.
  fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Failure> {
@@ -243,7 +278,7 @@ index a4ba2af..8236610 100644
          fs::rename(&game, &old)
              .or_else(|e| fail(format!("cannot move the old game folder aside: {e}")))?;
      }
-@@ -849,9 +946,7 @@ fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Fa
+@@ -849,9 +980,7 @@ fn publish_game(user: &Path, record: &SourceRecord, what: &str) -> Result<(), Fa
          return fail(format!("cannot move the {what} into place: {e}"));
      }
      commit_source(user, record)?;
@@ -254,7 +289,7 @@ index a4ba2af..8236610 100644
  }
  
  /// `fresh`: unpack a disc image again even if one of the same name, size
-@@ -2899,6 +2994,271 @@ mod tests {
+@@ -2899,6 +3028,407 @@ mod tests {
          assert_eq!(lift_err_at("  hle: XMVPlaybackStart: not found in this XBE"), None);
      }
  
@@ -279,6 +314,11 @@ index a4ba2af..8236610 100644
 +
 +    fn inject(op: &'static str, path: &Path) {
 +        SAVE_FAULT.with(|slot| *slot.borrow_mut() = Some((op, path.to_owned(), 0)));
++    }
++
++    fn fault_in_rescue(path: &Path) {
++        // Let check_recovery_roots finish, then fail inside rescue_saves.
++        SAVE_FAULT.with(|slot| *slot.borrow_mut() = Some(("metadata", path.to_owned(), 1)));
 +    }
 +
 +    fn save_fixture(name: &str) -> (PathBuf, PathBuf, PathBuf) {
@@ -322,9 +362,11 @@ index a4ba2af..8236610 100644
 +        let folder = user.join(parent);
 +        let saves = seed_saves(&folder, parent);
 +        let path = if candidate { folder.join("UDATA") } else { folder.clone() };
-+        if op == "entry" {
-+            // The only entries here are two populated save directories.
-+            SAVE_FAULT.with(|slot| *slot.borrow_mut() = Some((op, path.clone(), 1)));
++        if parent == "game" {
++            // Pass the initial scan. For iteration, also let carry see the
++            // first of the two populated directories before the second fails.
++            let skip = if op == "entry" { 3 } else { 1 };
++            SAVE_FAULT.with(|slot| *slot.borrow_mut() = Some((op, path.clone(), skip)));
 +        } else {
 +            inject(op, &path);
 +        }
@@ -398,6 +440,12 @@ index a4ba2af..8236610 100644
 +        check_saves(&game, &current, "");
 +        check_saves(&old, &backup, "");
 +        check_saves(&partial, &stranded, "");
++        fault_in_rescue(&partial.join("UDATA"));
++        let err = prepare_game(&src, &user, false, &any).unwrap_err();
++        assert!(err.message.contains(&partial.join("UDATA").display().to_string()));
++        check_saves(&game, &backup, ".rescued");
++        check_saves(&game, &current, "");
++        check_saves(&partial, &stranded, "");
 +        prepare_game(&src, &user, false, &any).unwrap();
 +        check_saves(&game, &current, "");
 +        check_saves(&game, &backup, ".rescued");
@@ -415,6 +463,13 @@ index a4ba2af..8236610 100644
 +        let record = SourceRecord { path: src.display().to_string(), size: 0, mtime: 0 };
 +        inject("metadata", &old.join("UDATA"));
 +        let err = publish_game(&user, &record, "game folder").unwrap_err();
++        assert!(err.message.contains(&old.join("UDATA").display().to_string()));
++        check_saves(&game, &current, "");
++        check_saves(&old, &backup, "");
++        check_saves(&partial, &incoming, "");
++        fault_in_rescue(&old.join("UDATA"));
++        let err = publish_game(&user, &record, "game folder").unwrap_err();
++        assert!(err.message.contains("cannot finish rescuing saves"));
 +        assert!(err.message.contains(&old.join("UDATA").display().to_string()));
 +        check_saves(&game, &current, "");
 +        check_saves(&old, &backup, "");
@@ -472,6 +527,119 @@ index a4ba2af..8236610 100644
 +    }
 +
 +    #[test]
++    fn nested_save_links_are_refused_before_recovery() {
++        for tree in ["game", "game.partial", "game.old"] {
++            let (root, src, user) = save_fixture("nested-save");
++            let game = user.join("game");
++            let saves = seed_saves(&game, "player");
++            let profiles = user.join(tree).join("profiles");
++            fs::create_dir_all(&profiles).unwrap();
++            fs::write(profiles.join("slot"), b"title save").unwrap();
++            let title = game.join("UDATA").join("4553000A");
++            fs::create_dir(&title).unwrap();
++            let link = title.join("slots");
++            symlink_dir(&profiles, &link).unwrap();
++            let err = prepare_game(&src, &user, true, &any).unwrap_err();
++            assert!(err.message.contains(&link.display().to_string()), "{}", err.message);
++            check_saves(&game, &saves, "");
++            assert_eq!(fs::read(link.join("slot")).unwrap(), b"title save");
++            fs::remove_dir_all(root).unwrap();
++        }
++    }
++
++    #[test]
++    fn an_external_save_reached_through_the_backup_is_refused() {
++        let (root, src, user) = save_fixture("indirect-save");
++        let game = user.join("game");
++        let saves = seed_saves(&game, "player");
++        let outside = root.join("outside");
++        fs::rename(game.join("UDATA"), &outside).unwrap();
++        let redirect = user.join("game.old").join("redirect");
++        fs::create_dir(redirect.parent().unwrap()).unwrap();
++        symlink_dir(&outside, &redirect).unwrap();
++        symlink_dir(&redirect, &game.join("UDATA")).unwrap();
++        let err = prepare_game(&src, &user, true, &any).unwrap_err();
++        assert!(err.message.contains(&redirect.display().to_string()), "{}", err.message);
++        check_saves(&game, &saves, "");
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_link_to_the_other_save_folder_is_refused() {
++        let (root, src, user) = save_fixture("sibling-save");
++        let game = user.join("game");
++        let saves = seed_saves(&game, "player");
++        let link = game.join("UDATA.rescued");
++        let target = if cfg!(unix) { PathBuf::from("TDATA") } else { game.join("TDATA") };
++        symlink_dir(&target, &link).unwrap();
++        let err = prepare_game(&src, &user, true, &any).unwrap_err();
++        assert!(err.message.contains(&link.display().to_string()));
++        check_saves(&game, &saves, "");
++        assert_eq!(fs::read_to_string(link.join("save.dat")).unwrap(), saves[0].1);
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn a_save_named_link_to_a_file_is_refused() {
++        let (root, src, user) = save_fixture("file-save-link");
++        let game = user.join("game");
++        let saves = seed_saves(&game, "player");
++        let link = game.join("UDATA.dat");
++        let file = src.join("default.xbe");
++        // A junction needs no symlink privilege on Windows.
++        symlink_dir(&file, &link).unwrap();
++        let err = prepare_game(&src, &user, true, &any).unwrap_err();
++        assert!(err.message.contains(&link.display().to_string()));
++        check_saves(&game, &saves, "");
++        assert!(fs::symlink_metadata(link).unwrap().file_type().is_symlink());
++        assert_eq!(fs::read(file).unwrap(), b"xbe");
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn successive_rebuilds_reserve_incoming_disc_names() {
++        let (root, src, user) = save_fixture("successive-discs");
++        let game = user.join("game");
++        let saves = seed_saves(&game, "player");
++        for run in 1..=4 {
++            prepare_game(&src, &user, true, &|partial| {
++                fs::create_dir(partial.join("UDATA")).unwrap();
++                fs::write(partial.join("UDATA/disc.dat"), b"disc").unwrap();
++                Ok(())
++            }).unwrap();
++            for n in 1..=run {
++                let name = if n == 1 { "UDATA.disc".into() } else { format!("UDATA.disc-{n}") };
++                assert_eq!(fs::read(game.join(name).join("disc.dat")).unwrap(), b"disc");
++            }
++            check_saves(&game, &saves, "");
++        }
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
++    fn an_unreadable_pending_record_leaves_both_trees_in_place() {
++        let (root, src, user) = save_fixture("pending-read");
++        let (old, partial, game) = (user.join("game.old"), user.join("game.partial"), user.join("game"));
++        let backup = seed_saves(&old, "previous");
++        let incoming = seed_saves(&partial, "incoming");
++        fs::write(partial.join("default.xbe"), b"new").unwrap();
++        let next = user.join("source.next.json");
++        write_json(&next, &SourceRecord { path: src.display().to_string(), size: 1, mtime: 0 }).unwrap();
++        inject("read", &next);
++        let err = settle_source(&user).unwrap_err();
++        assert!(err.message.contains(&next.display().to_string()));
++        assert!(next.is_file() && !game.exists());
++        check_saves(&old, &backup, "");
++        check_saves(&partial, &incoming, "");
++        settle_source(&user).unwrap();
++        assert_eq!(fs::read(game.join("default.xbe")).unwrap(), b"new");
++        assert!(extracted_from(&src, &user));
++        check_saves(&game, &incoming, "");
++        check_saves(&game, &backup, ".rescued");
++        fs::remove_dir_all(root).unwrap();
++    }
++
++    #[test]
 +    fn retry_keeps_both_disc_folders_and_the_player_save() {
 +        let (root, src, user) = save_fixture("disc-collision");
 +        let game = user.join("game");
@@ -514,6 +682,9 @@ index a4ba2af..8236610 100644
 +        assert!(prepare_game(&src, &user, false, &any).is_err());
 +        check_saves(&partial, &saves, "");
 +        check_saves(&outside, &saves[1..], "");
++        fault_in_rescue(&partial.join("UDATA"));
++        assert!(prepare_game(&src, &user, false, &any).is_err());
++        check_saves(&partial, &saves, "");
 +        prepare_game(&src, &user, false, &any).unwrap();
 +        assert!(fs::symlink_metadata(game.join("UDATA")).unwrap().file_type().is_symlink());
 +        assert!(!user.join("game.old").exists());

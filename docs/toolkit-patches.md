@@ -1436,7 +1436,10 @@ Each one, with the reason it exists:
   before moving the first one and reports the path if a check fails. A retry
   recovers saves from `game.partial` and `game.old`, keeping a second copy
   beside the first as `.rescued`. If the disc ships its own save folder,
-  it is kept as `.disc` or the next free name (`.disc-2`, `.disc-3`, ...).
-  A save linked to an external folder moves as a link. Recovery stops if
-  a game, backup or staging folder is itself a link, or if a save link
-  depends on files inside one of those folders.
+  it is kept as `.disc` or the next numbered name free in both folders.
+  A direct, absolute link to an external save directory moves as a link.
+  Recovery stops before moving saves if it finds a link inside a save
+  directory, an indirect or relative save link, a save link to a file, or
+  a link that depends on a game, backup or staging folder. Recovery also
+  refuses links at those three paths. If the builder cannot read
+  the pending source record, it leaves the interrupted publish in place.
