@@ -1432,14 +1432,17 @@ Each one, with the reason it exists:
 
 - **0116-builder-saves-fail-safe** (`tools/builder/src/main.rs`). A rebuild
   could delete saves when it could not read the old game folder or a folder
-  left by an interrupted build. The builder now checks every save folder
-  before moving the first one and reports the path if a check fails. A retry
+  left by an interrupted build. The builder now checks each set of save
+  folders and plans their destination names before moving the first one.
+  If an inspection fails, it reports the path. A retry
   recovers saves from `game.partial` and `game.old`, keeping a second copy
   beside the first as `.rescued`. If the disc ships its own save folder,
   it is kept as `.disc` or the next numbered name free in both folders.
-  A direct, absolute link to an external save directory moves as a link.
-  Recovery stops before moving saves if it finds a link inside a save
-  directory, an indirect or relative save link, a save link to a file, or
-  a link that depends on a game, backup or staging folder. Recovery also
-  refuses links at those three paths. If the builder cannot read
-  the pending source record, it leaves the interrupted publish in place.
+  A direct link to an external save directory moves as a link, including
+  a relative link that resolves the same way from all three game folders.
+  Recovery stops if it cannot list the contents at any depth, finds a link
+  inside a save directory, or encounters a save link to a file or through
+  an indirect path. It also refuses targets that overlap `game`, `game.old`,
+  `game.partial` or the disposable `build` folder. The three game folders
+  must be separate directories. If the builder cannot read the pending
+  source record, it leaves the interrupted publish in place.
