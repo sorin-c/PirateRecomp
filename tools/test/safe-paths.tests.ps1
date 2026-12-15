@@ -449,9 +449,10 @@ finally { [IO.File]::Delete($replacement); [IO.File]::Delete($backup) }
       RECOMP_PIRATES_TEST_PROBE = '<T>\baseline'
     } -Prepare { param($t) New-Item -ItemType Directory "$t\baseline" | Out-Null; Set-Content "$t\baseline\pos.txt" 'baseline' }
     Refused "$driver test probe in the test game" $driver ($argv + 'RECOMP_PIRATES_TEST_PROBE=<T>\testgame\UDATA') 'it would write into' '<T>\testgame'
-    foreach ($path in 'land.txt', '\testgame\land.txt', 'C:land.txt') {
+    foreach ($path in 'land.txt', '\testgame\land.txt', 'C:land.txt', '0') {
       Refused "$driver log path $path" $driver ($argv + "RECOMP_PIRATES_LAND_LOG=$path") 'give a full path' $path
     }
+    Refused "$driver inherited log path 0" $driver $argv 'is left in this shell' 'RECOMP_PIRATES_LAND_LOG=0' @{ RECOMP_PIRATES_LAND_LOG = '0' }
     # A probe or log folder of the run's own is given on the command line.
     $t = New-Tree
     $expected = Get-Tree $t
@@ -635,6 +636,7 @@ finally { [IO.File]::Delete($replacement); [IO.File]::Delete($backup) }
     if ($driver -eq $btl) { $argv += @('-Secs', '0'); $vars.RECOMP_PIRATES_BTL_TEST = '<T>\fixture' }
     if ($driver -eq $drv) { $argv = @('start') + $argv }
     if ($driver -eq $run) { $argv += @('-Seconds', '1'); $vars.RECOMP_INPUT_LIVE = '<T>\fixture\keep.txt' }
+    if ($driver -in $drv, $run) { $argv += 'RECOMP_PIRATES_TEST_PROBE=' }   # given empty, it stays off
     $launch = @{ count = 0; settings = $false }
     $r = Invoke-Dry $t $driver $argv $vars -LaunchStub -InProcess {
       param($entry, $argv)
