@@ -1446,9 +1446,11 @@ Each one, with the reason it exists:
   not be saved (it still holds for the run). A save based on a missing file
   checks that the path is still free. On POSIX it tries a hard link first
   and falls back to rename after checking the destination when hard links
-  are unavailable. F2 also refuses files containing a NUL byte, including
-  UTF-16 settings files, files that grow between sizing and reading, and
-  files with a line the parser would split. It uses the parser's whitespace
+  are unavailable. Both writers and the launcher's title row lookup reject
+  embedded NUL bytes, including in UTF-16 settings files, and detect files
+  that grow between sizing and reading. F2 refuses a line whose contents
+  would span parser chunks, but accepts a trailing LF or CRLF that the
+  parser reads as a separate blank chunk. F2 uses the parser's whitespace
   rules around the key and rewrites the last line that sets a key, so an
   edit to a key written twice by hand holds after a restart. A title row
   the launcher cannot read returns 0. A missing settings file still gives

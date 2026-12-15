@@ -21,6 +21,7 @@
  *   ./test_config_write <scratch folder>
  */
 #include <errno.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,12 +38,12 @@
  * Armed for one kind of failure; `nth` counts the reads of the settings file
  * (fopen with "r") from when it was armed, so the second read of a save can
  * fail while the first succeeds. */
-enum { F_NONE, F_OPEN, F_SEEK_END, F_SEEK_SET, F_TELL, F_ALLOC, F_SHORT, F_PARSE,
-       F_GROW, F_APPEAR, F_LINK_UNSUPPORTED, F_LINK_DENIED };
-static int t_fail = F_NONE, t_nth = 1, t_opens, t_lines;
+enum { F_NONE, F_OPEN, F_SEEK_END, F_SEEK_SET, F_TELL, F_ALLOC, F_SHORT,
+       F_GROW, F_APPEAR, F_LINK_UNSUPPORTED, F_LINK_DENIED, F_LINK_APPEAR, F_TMP };
+static int t_fail = F_NONE, t_nth = 1, t_opens;
 static FILE *t_file;            /* the stream the armed failure is for */
-static int t_file_error;        /* t_file reports an error (F_PARSE) */
 static const char *t_path;
+static char t_diagnostic[256];
 static const char k_appeared[] = "frame_cap = 30\nsea_fps = 120\n";
 
 static void write_bytes(const char *path, const char *mode, const char *data, size_t size)
@@ -63,11 +64,40 @@ static void arm(int what, int nth)
     t_fail = what;
     t_nth = nth;
     t_opens = 0;
-    t_lines = 0;
     t_file = NULL;
-    t_file_error = 0;
     t_path = NULL;
+    t_diagnostic[0] = '\0';
 }
+
+static int t_fprintf(FILE *f, const char *format, ...)
+{
+    va_list args;
+    int r;
+
+    if (t_fail == F_TMP && f == stderr) {
+        va_start(args, format);
+        vsnprintf(t_diagnostic, sizeof t_diagnostic, format, args);
+        va_end(args);
+    }
+    va_start(args, format);
+    r = vfprintf(f, format, args);
+    va_end(args);
+    return r;
+}
+
+#if defined(_WIN32)
+static FILE *t_fdopen(int fd, const char *mode)
+{
+    return t_fail == F_TMP ? NULL : _fdopen(fd, mode);
+}
+#define _fdopen t_fdopen
+#else
+static FILE *t_fdopen(int fd, const char *mode)
+{
+    return t_fail == F_TMP ? NULL : fdopen(fd, mode);
+}
+#define fdopen t_fdopen
+#endif
 
 static FILE *t_fopen(const char *path, const char *mode)
 {
@@ -112,15 +142,6 @@ static size_t t_fread(void *p, size_t sz, size_t n, FILE *f)
         n /= 2;
     return fread(p, sz, n, f);
 }
-static char *t_fgets(char *s, int n, FILE *f)
-{
-    if (t_armed(f, F_PARSE) && ++t_lines > 3) {
-        t_file_error = 1;
-        return NULL;
-    }
-    return fgets(s, n, f);
-}
-static int t_ferror(FILE *f) { return (f && f == t_file && t_file_error) || ferror(f); }
 static int t_fclose(FILE *f)
 {
     if (f && f == t_file)
@@ -139,9 +160,14 @@ static void *t_malloc(size_t n)
 }
 
 #if !defined(_WIN32)
+static int t_link_calls;
+
 static int t_link(const char *from, const char *to)
 {
-    if (t_fail == F_LINK_UNSUPPORTED || t_fail == F_LINK_DENIED) {
+    t_link_calls++;
+    if (t_fail == F_LINK_APPEAR)
+        write_bytes(to, "wb", k_appeared, sizeof k_appeared - 1);
+    if (t_fail == F_LINK_UNSUPPORTED || t_fail == F_LINK_DENIED || t_fail == F_LINK_APPEAR) {
         errno = t_fail == F_LINK_UNSUPPORTED ? EPERM : EACCES;
         return -1;
     }
@@ -154,20 +180,20 @@ static int t_link(const char *from, const char *to)
 #define fseek  t_fseek
 #define ftell  t_ftell
 #define fread  t_fread
-#define fgets  t_fgets
-#define ferror t_ferror
 #define malloc t_malloc
 #define fclose t_fclose
+#define fprintf t_fprintf
 #define RECOMP_TITLE_SETTINGS_FILE "test_config_write.ini"
 #include "recomp_config.c"
 #undef fopen
 #undef fseek
 #undef ftell
 #undef fread
-#undef fgets
-#undef ferror
 #undef malloc
 #undef fclose
+#undef fprintf
+#undef _fdopen
+#undef fdopen
 #undef link
 
 /* ---- the checks ---------------------------------------------------------- */
@@ -272,14 +298,28 @@ static void f2_failures(void)
     }
 }
 
-static void f2_binary(void)
+static void binary_ini(void)
 {
-    static const char bytes[] = "game_fps = 60\n\0keep these bytes";
+    static const char bytes[] = "\xff\xfe" "s\0e\0a\0_\0f\0p\0s\0 \0=\0 \0" "1\0" "2\0" "0\0\n\0";
+    char v[64];
+    RecompSettings s;
 
     put_bytes(bytes, sizeof bytes - 1);
     fresh();
-    check(recomp_config_set("game_fps", "90") == 0, "embedded NUL: save refused");
-    check(file_equals(bytes, sizeof bytes - 1), "embedded NUL: length and all bytes kept");
+    recomp_settings_defaults(&s);
+    store("sea_fps", "144");
+    check(recomp_config_set("game_fps", "90") == 0, "embedded NUL: F2 save refused");
+    check(file_equals(bytes, sizeof bytes - 1), "embedded NUL: F2 keeps all bytes");
+    check(recomp_settings_title_value(g_ini, "sea_fps", v, sizeof v) == 0,
+          "embedded NUL: title lookup reports unreadable text");
+    check(recomp_settings_write(g_ini, &s) == 0, "embedded NUL: launcher save refused");
+    check(file_equals(bytes, sizeof bytes - 1), "embedded NUL: launcher keeps all bytes");
+    check(recomp_config_int(NULL, "sea_fps", 0) == 144, "embedded NUL: runtime override kept");
+
+    put("sea_fps = 120\n");
+    check(recomp_settings_write(g_ini, &s) == 1 &&
+          recomp_settings_title_value(g_ini, "sea_fps", v, sizeof v) == 2 && strcmp(v, "120") == 0,
+          "converted text: launcher saves and preserves the title row");
 }
 
 static void f2_changed_file(void)
@@ -308,18 +348,23 @@ static void create_without_hard_links(void)
     static const char data[] = "game_fps = 90\n";
 
     remove(g_ini);
+    t_link_calls = 0;
     arm(F_LINK_DENIED, 1);
-    check(write_replace(g_ini, data, sizeof data - 1, 1) == 0 && !get(),
+    check(recomp_config_set("game_fps", "90") == 0 && t_link_calls == 1 && !get(),
           "create-only: link permission error does not fall back to rename");
+    remove(g_ini);
+    t_link_calls = 0;
     arm(F_LINK_UNSUPPORTED, 1);
-    check(write_replace(g_ini, data, sizeof data - 1, 1) == 1 &&
+    check(recomp_config_set("game_fps", "90") == 1 && t_link_calls == 1 &&
           file_equals(data, sizeof data - 1),
           "create-only: rename creates the file when hard links are unsupported");
 
-    put(k_appeared);
-    check(write_replace(g_ini, data, sizeof data - 1, 1) == 0 &&
+    remove(g_ini);
+    t_link_calls = 0;
+    arm(F_LINK_APPEAR, 1);
+    check(recomp_config_set("game_fps", "90") == 0 && t_link_calls == 1 &&
           file_equals(k_appeared, sizeof k_appeared - 1),
-          "create-only: fallback preserves an existing destination byte for byte");
+          "create-only: fallback preserves a destination that appears at link time");
     arm(F_NONE, 1);
 }
 #endif
@@ -330,6 +375,7 @@ static void f2_long_line(void)
     static const char duplicate[] = "game_fps = 90\r\n";
     char text[sizeof first - 1 + 583 + sizeof duplicate];
     char *comment = text + sizeof first - 1;
+    char v[64];
 
     memcpy(text, first, sizeof first - 1);
     memset(comment, 'x', 583);
@@ -345,6 +391,11 @@ static void f2_long_line(void)
     fresh();
     check(recomp_config_int(NULL, "game_fps", 0) == 90,
           "long line: restart still sees the original effective value");
+    check(recomp_settings_title_value(g_ini, "game_fps", v, sizeof v) == 2 && strcmp(v, "90") == 0,
+          "long line: title lookup uses the runtime parser's chunk boundaries");
+    check(recomp_settings_write(g_ini, NULL) == 1 &&
+          recomp_settings_title_value(g_ini, "game_fps", v, sizeof v) == 2 && strcmp(v, "90") == 0,
+          "long line: launcher preserves the setting from the second chunk");
 
     /* The parser can consume a 583-byte line including its CRLF. */
     memcpy(comment + 581, "\r\n", sizeof "\r\n");
@@ -355,6 +406,34 @@ static void f2_long_line(void)
     fresh();
     check(recomp_config_int(NULL, "game_fps", 0) == 120,
           "long line: the edit to the readable file holds after a restart");
+}
+
+static void f2_line_boundary(void)
+{
+    static const char tail[] = "\ngame_fps = 90\n";
+    char text[583 + 1 + sizeof tail];
+
+    memset(text, 'x', 583);
+    text[0] = '#';
+    memcpy(text + 583, tail, sizeof tail);
+
+    put_bytes(text, 583);
+    fresh();
+    check(recomp_config_set("game_fps", "60") == 1,
+          "LF boundary: first save appends after an unterminated 583-byte comment");
+    check(recomp_config_set("game_fps", "90") == 1,
+          "LF boundary: second save accepts the appended newline");
+    check(file_equals(text, sizeof text - 2),
+          "LF boundary: both saves keep the comment and the final edit");
+
+    text[583] = '\r';
+    memcpy(text + 584, tail, sizeof tail);
+    put_bytes(text, 583 + 2);
+    fresh();
+    check(recomp_config_set("game_fps", "60") == 1,
+          "CRLF boundary: first save accepts a line ending in its own parser chunk");
+    check(recomp_config_set("game_fps", "90") == 1 && file_equals(text, sizeof text - 1),
+          "CRLF boundary: second save keeps the comment, CRLF and final edit");
 }
 
 static void f2_good(void)
@@ -408,10 +487,20 @@ static const char *k_launcher =
     "sea_fps = 120\n"
     "battle_fps = 90\n";
 
+static void launcher_tmp_failure(void)
+{
+    put(k_launcher);
+    arm(F_TMP, 1);
+    check(recomp_settings_write(g_ini, NULL) == 0, "launcher temp failure: save refused");
+    check(strstr(t_diagnostic, g_ini) != NULL, "launcher temp failure: diagnostic names destination");
+    check(file_equals(k_launcher, strlen(k_launcher)), "launcher temp failure: original bytes kept");
+    arm(F_NONE, 1);
+}
+
 static void launcher_second_read(void)
 {
     static const struct { int what; const char *name; } cases[] = {
-        { F_OPEN, "second open refused" }, { F_PARSE, "second read stops part way" },
+        { F_OPEN, "second open refused" }, { F_SHORT, "second read stops part way" },
     };
     char what[200], v[64];
     RecompSettings s;
@@ -441,7 +530,7 @@ static void launcher_second_read(void)
         check(recomp_config_int(NULL, "sea_fps", 0) == 144, "retry restores runtime override");
     }
 
-    arm(F_PARSE, 1);
+    arm(F_SHORT, 1);
     check(recomp_settings_title_value(g_ini, "battle_fps", v, sizeof v) == 0,
           "a title row read that stops part way is reported, not taken as the default");
     arm(F_OPEN, 1);
@@ -517,14 +606,16 @@ int main(int argc, char **argv)
     recomp_settings_set_title_dir(".");
 
     f2_failures();
-    f2_binary();
+    binary_ini();
     f2_good();
     f2_long_line();
+    f2_line_boundary();
     f2_changed_file();
 #if !defined(_WIN32)
     create_without_hard_links();
 #endif
     launcher_second_read();
+    launcher_tmp_failure();
     if (remove(g_ini) || chdir("..") || rmdir(dir)) {
         fprintf(stderr, "cleaning %s/%s: %s\n", argv[1], dir, strerror(errno));
         return 2;
