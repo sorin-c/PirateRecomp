@@ -10,7 +10,33 @@ folder, so a run never touches `game\UDATA` or your real saves.
   `PIRATES_TEST_GAME`): a copy of `game\` (hard links are fine) without
   `UDATA`, `TDATA` or `CACHE`. Those three are cleared before each run
   unless `-KeepData` is given, because the runtime maps the Xbox's E:, T:
-  and Z: drives into the game folder.
+  and Z: drives into the game folder. The scripts only clear them in a folder
+  marked as a test copy: make an empty `.pirates-test-game` file in it once,
+  by hand (`New-Item ..\testgame\.pirates-test-game`). No script makes the
+  marker, so a variable pointing at your real game folder by mistake stops
+  the run instead of deleting your saves.
+- **Path checks.** `safe-paths.ps1` is dot-sourced by `drive.ps1`, `run.ps1`,
+  `sea60\sea.ps1` and `battle60\battle.ps1`. Before deleting anything they
+  reject tags with trailing dots or reserved Windows names, wildcard and
+  device-namespace paths, junctions and symlinks on checked paths, and
+  overlap between cleanup targets and the fixture, console identity folder
+  (`-SaveDir`) or sea export (`-Save`).
+  Keep the driver output folder separate from the game, fixture and export.
+  Use the script options and `PIRATES_TEST_*` settings for game, save, input
+  and request paths. Sea and battle set their own runtime log folders.
+  A log or probe path for one run (`RECOMP_PIRATES_LAND_LOG`,
+  `RECOMP_PIRATES_TEST_PROBE`, `RECOMP_AUDIO_CAPTURE` and the like) is given
+  on the command line, as a full path outside the test game and the fixture.
+  One left in the shell by an earlier run is refused, and `test_probe` in a
+  settings file is switched off, so neither can write over that run's files.
+- **Sea saves.** Give `-Save` a new or empty directory. Sea copies the fixture
+  and the export into fresh sibling folders before moving them into place.
+  If installation or publication fails after a copy completes, the error
+  names the staged copy. Keep or recover it as needed. A retry uses a fresh
+  stage and leaves earlier copies in place.
+- **Script tests.** `safe-paths.tests.ps1` exercises preflight and cleanup in
+  dry runs, plus launch setup with a harmless Windows executable. When you
+  supply `-Work`, the suite creates and removes its own child folder there.
 - **Headless.** Runs never appear on the desk or take input from it:
   `drive.ps1` and `run.ps1` set `RECOMP_HEADLESS=1` (window off every
   monitor, off the taskbar, never active; no real keyboard, pad or mouse read
@@ -23,6 +49,9 @@ folder, so a run never touches `game\UDATA` or your real saves.
   <file>` asks for the next frame and converts it to PNG, and falls back to
   PrintWindow when the game does not answer (an older build, a suspended
   process). `drive.ps1 capture` also writes a replayable `.d3dcap`, as F11.
+  Screenshot names passed to `drive.ps1` are single filename components
+  using letters, digits, underscores, hyphens and dots. Presses and picture
+  requests require a matching live process.
 - **Another build:** `PIRATES_TEST_EXE` (both scripts), so a test never
   rebuilds or runs the player's own `build\Release`.
 

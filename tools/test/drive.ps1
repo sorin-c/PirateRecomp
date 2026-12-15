@@ -16,26 +16,47 @@
 # -Visible is the old background mode, for watching a run: the window is on
 # the desktop behind the others and never active, but real devices are read
 # again on the ports the script does not own (a pad in slot 2 reaches the game).
-param([string]$Cmd, [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest)
-$sp = $(if ($env:PIRATES_TEST_OUT) { $env:PIRATES_TEST_OUT } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\..\testrun")) })
+[CmdletBinding(PositionalBinding = $false)]
+param([Parameter(Position = 0)][string]$Cmd,
+      [Parameter(Position = 1, ValueFromRemainingArguments = $true)][string[]]$Rest,
+      [string]$HarnessLog, [ValidateSet('sea', 'battle')][string]$Harness, [switch]$CaptureAudio)
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
+. (Join-Path $PSScriptRoot "safe-paths.ps1")
+$sp = Get-TestOutput $root
 $state = Join-Path $sp "drive_state.txt"
-$runs = Join-Path $sp "runs"; New-Item -ItemType Directory -Force $runs | Out-Null
+$runs = Join-Path $sp "runs"
+$game = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $PSScriptRoot "..\..\..\testgame" })
 
-function Get-State { if (Test-Path $state) { $s = @{}; Get-Content $state | % { $k, $v = $_ -split '=', 2; $s[$k] = $v }; $s } else { @{} } }
+function Get-State([switch]$ForStart) {
+  Assert-TestNoOverlap -Delete @($sp) -Keep @($game, $env:SEA60_FIXTURE) -Action 'use output at'
+  Assert-TestOutputFile $state
+  $s = @{}
+  if (Test-Path -LiteralPath $state -PathType Leaf) {
+    foreach ($line in (Get-Content -LiteralPath $state -ErrorAction Stop)) {
+      $k, $v = $line -split '=', 2
+      if (-not $k -or $null -eq $v -or $s.ContainsKey($k)) {
+        if ($ForStart) { return @{} }
+        throw "invalid session state at $state"
+      }
+      $s[$k] = $v
+    }
+    if (-not $ForStart) { Assert-TestTag $s.tag "session tag in $state" }
+  }
+  $s
+}
 # The game this session started, or $null: the state's pid only counts while
 # that process is still the one started (its start time and executable), so
 # a pid Windows has since given to another program is never stopped.
 function Get-Game($s) {
-  if (-not $s.pid) { return $null }
-  $p = Get-Process -Id $s.pid -ErrorAction SilentlyContinue
+  $processId = 0; $started = 0L
+  if (-not [int]::TryParse($s.pid, [ref]$processId) -or -not [long]::TryParse($s.started, [ref]$started)) { return $null }
+  $p = Get-Process -Id $processId -ErrorAction SilentlyContinue
   if (-not $p) { return $null }
   try { $st = $p.StartTime.ToUniversalTime().Ticks; $path = $p.Path } catch { return $null }
-  if (-not $s.started -or [long]$s.started -ne $st) { return $null }
+  if ($started -ne $st) { return $null }
   if (-not $s.exe -or -not $path -or $path -ine $s.exe) { return $null }
   $p
 }
-function Clear-Pid { if (Test-Path $state) { (Get-Content $state | Where-Object { $_ -notlike "pid=*" -and $_ -notlike "started=*" }) | Set-Content $state } }
 
 switch ($Cmd) {
   "start" {
@@ -47,15 +68,42 @@ switch ($Cmd) {
         default { if ($Rest[$i]) { $k, $v = $Rest[$i] -split '=', 2; $extra[$k] = $v } }   # an empty @Env splat passes $null
       }
     }
-    $s = Get-State; $old = Get-Game $s; if ($old) { $old | Stop-Process -Force -ErrorAction SilentlyContinue; $old.WaitForExit(5000) | Out-Null }
+    # The tag names files in the work folder; the game folder's data is only
+    # cleared in a marked test copy (safe-paths.ps1). Checked before anything.
+    Assert-TestTag $tag
+    Assert-TestOverrides @($extra.Keys | ForEach-Object { "$_=$($extra[$_])" })
+    Assert-TestInheritedPaths @($extra.Keys)
+    $exe = Get-TestExecutable $root
+    if (-not $keep) { Assert-TestGame $game }
+    $saves = if ($saveDir) { Get-TestFullPath $saveDir } else { Join-Path $sp "saves" }
+    if ($HarnessLog) { $HarnessLog = Get-TestFullPath $HarnessLog }
+    if ([bool]$Harness -ne [bool]$HarnessLog -or ($CaptureAudio -and $Harness -ne 'sea')) {
+      throw "invalid test harness or log folder: $Harness $HarnessLog"
+    }
+    Assert-TestLayout $game $sp $saves $tag $HarnessLog
+    # Sea and battle supply their own checked log folders outside the overrides.
+    if ($HarnessLog -and (Get-ChildItem -LiteralPath $HarnessLog -Force -ErrorAction Stop | Select-Object -First 1)) {
+      throw "test harness log folder must be empty: $HarnessLog"
+    }
+    New-Item -ItemType Directory -Force $runs, $saves -ErrorAction Stop | Out-Null
+    $req = Join-Path $sp "shot_$tag.req"
+    if (-not $env:PIRATES_TEST_DRY_RUN) {
+      $s = Get-State -ForStart; $old = Get-Game $s
+      if ($old) {
+        $old | Stop-Process -Force -ErrorAction Stop
+        if (-not $old.WaitForExit(5000)) { throw "could not stop pid $($s.pid) for $state" }
+      }
+      Remove-TestOutputFile $req
+    }
     # One save folder for every run: the runtime keeps the emulated console's
     # identity (console.ini, its MAC address) there, and XAPI signs the game's
     # settings and saves per console. A folder per run is a new console per
     # run, and the game then calls the last run's settings "damaged".
-    $saves = if ($saveDir) { $saveDir } else { Join-Path $sp "saves" }; New-Item -ItemType Directory -Force $saves | Out-Null
     $env:RECOMP_SAVE_DIR = $saves
-    $env:RECOMP_GAME_DIR = $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\..\testgame")) })
-    if (-not $keep) { foreach ($d in "UDATA", "TDATA", "CACHE") { Remove-Item -Recurse -Force (Join-Path $env:RECOMP_GAME_DIR $d) -ErrorAction SilentlyContinue } }
+    $env:RECOMP_GAME_DIR = $game
+    if (-not $keep) { foreach ($d in "UDATA", "TDATA", "CACHE") { Remove-TestTree (Join-Path $game $d) } }
+    # PIRATES_TEST_DRY_RUN: stop here, before the game (safe-paths.tests.ps1).
+    if ($env:PIRATES_TEST_DRY_RUN) { "dry run $tag"; return }
     if ($sound) { Remove-Item Env:RECOMP_MUTE -ErrorAction SilentlyContinue } else { $env:RECOMP_MUTE = "1" }
     # Never in front, never the focus; headless also off the desktop and deaf
     # to the real keyboard and pads (a player's pad in another slot included).
@@ -64,48 +112,79 @@ switch ($Cmd) {
     $env:RECOMP_PIRATES_SKIP_INTRO = "1"
     $env:RECOMP_WINDOW_BACKGROUND = "1"
     if ($visible) { Remove-Item Env:RECOMP_HEADLESS -ErrorAction SilentlyContinue } else { $env:RECOMP_HEADLESS = "1" }
-    $req = Join-Path $sp "shot_$tag.req"; Remove-Item $req -ErrorAction SilentlyContinue
     $env:RECOMP_SHOT_REQUEST = $req
     foreach ($k in $extra.Keys) { Set-Item "Env:$k" $extra[$k] }
-    $live = Join-Path $sp "live_$tag.txt"; Set-Content -Path $live -Value $null -Encoding ascii
+    if (-not $env:RECOMP_PIRATES_TEST_PROBE) { $env:RECOMP_PIRATES_TEST_PROBE = "0" }
+    $audio = $null
+    if ($CaptureAudio) {
+      $audio = Join-Path $HarnessLog 'audio'
+      New-Item -ItemType Directory -Force $audio -ErrorAction Stop | Out-Null
+    }
+    $live = Join-Path $sp "live_$tag.txt"; Set-Content -LiteralPath $live -Value $null -Encoding ascii -ErrorAction Stop
     $env:RECOMP_INPUT_LIVE = $live
     $log = Join-Path $runs "$tag.log"
     # PIRATES_TEST_EXE: another build to run (a second build tree, so the
     # player's own build\Release is never rebuilt under them).
-    $exe = if ($env:PIRATES_TEST_EXE) { $env:PIRATES_TEST_EXE } else { Join-Path $root "build\Release\pirates_recomp.exe" }
-    $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) `
-         -RedirectStandardError $log -RedirectStandardOutput (Join-Path $runs "$tag.stdout") -PassThru
+    try {
+      if ($Harness -eq 'sea') { $env:RECOMP_PIRATES_SEA60_TEST = $HarnessLog }
+      if ($Harness -eq 'battle') { $env:RECOMP_PIRATES_BTL_TEST = $HarnessLog }
+      if ($CaptureAudio) { $env:RECOMP_AUDIO_CAPTURE = $audio }
+      $p = Start-Process -FilePath $exe -WorkingDirectory (Split-Path $exe) `
+           -RedirectStandardError $log -RedirectStandardOutput (Join-Path $runs "$tag.stdout") -PassThru -ErrorAction Stop
+    } finally {
+      if ($Harness -eq 'sea') { Remove-Item -LiteralPath Env:RECOMP_PIRATES_SEA60_TEST -ErrorAction SilentlyContinue }
+      if ($Harness -eq 'battle') { Remove-Item -LiteralPath Env:RECOMP_PIRATES_BTL_TEST -ErrorAction SilentlyContinue }
+      if ($CaptureAudio) { Remove-Item -LiteralPath Env:RECOMP_AUDIO_CAPTURE -ErrorAction SilentlyContinue }
+    }
     $started = try { $p.StartTime.ToUniversalTime().Ticks } catch { "" }
     $exePath = try { $p.Path } catch { "" }
-    "pid=$($p.Id)`nstarted=$started`nexe=$exePath`ntag=$tag`nlive=$live`nlog=$log`nreq=$req`nt0=$([DateTime]::Now.Ticks)" | Set-Content $state
+    "pid=$($p.Id)`nstarted=$started`nexe=$exePath`ntag=$tag`nlive=$live`nlog=$log`nreq=$req`nt0=$([DateTime]::Now.Ticks)" | Set-Content -LiteralPath $state -ErrorAction Stop
     "started pid $($p.Id) tag $tag$(if ($visible) { ' (visible)' } else { ' (headless)' })"
   }
   "press" {
     $s = Get-State
-    foreach ($r in $Rest) { [IO.File]::AppendAllText($s.live, "$r`n") }
+    if (-not (Get-Game $s)) { "no live session at $state"; return }
+    $live = Join-Path $sp "live_$($s.tag).txt"
+    Assert-TestOutputFile $live
+    foreach ($r in $Rest) { [IO.File]::AppendAllText($live, "$r`n") }
     "pressed: $($Rest -join ' ')"
   }
   "wait" { Start-Sleep -Milliseconds ([int]([double]$Rest[0] * 1000)) }
   { $_ -in "shot", "capture", "screen" } {
     $s = Get-State
-    $el = [int](([DateTime]::Now.Ticks - [long]$s.t0) / 1e7)
+    if ($Rest) { Assert-TestTag $Rest[0] 'screenshot name' 'file' }
+    if (-not (Get-Game $s)) { "no live session at $state"; return }
+    $t0 = 0L
+    if (-not [long]::TryParse($s.t0, [ref]$t0) -or $t0 -lt 1 -or $t0 -gt [DateTime]::Now.Ticks) {
+      throw "invalid session time at $state"
+    }
+    $el = [long](([DateTime]::Now.Ticks - $t0) / 1e7)
     $name = if ($Rest) { $Rest[0] } else { "t$el" }
     & (Join-Path $PSScriptRoot "shot.ps1") -ProcessId $s.pid -Out (Join-Path $runs "$($s.tag)_$name.png") `
-      -Request $s.req -Capture:($Cmd -eq "capture") -Screen:($Cmd -eq "screen")
+      -Request (Join-Path $sp "shot_$($s.tag).req") -Capture:($Cmd -eq "capture") -Screen:($Cmd -eq "screen")
     "elapsed $el s"
   }
   "log" {
     $s = Get-State
     $pat = if ($Rest.Count -ge 1) { $Rest[0] } else { "" }; $n = if ($Rest.Count -ge 2) { [int]$Rest[1] } else { 20 }
-    $l = Get-Content $s.log
+    if (-not $s.tag) { throw "no session at $state" }
+    $log = Join-Path $runs "$($s.tag).log"
+    Assert-TestRealPath $log
+    $l = Get-Content -LiteralPath $log
     if ($pat) { $l | Select-String $pat | Select-Object -Last $n | % { "$_" } } else { $l | Select-Object -Last $n }
   }
   "stop" {
     $s = Get-State; $p = Get-Game $s
-    if ($p) { $p | Stop-Process -Force -ErrorAction SilentlyContinue; $p.WaitForExit(5000) | Out-Null; "stopped $($s.pid)" }
+    if ($p) {
+      $p | Stop-Process -Force -ErrorAction Stop
+      if (-not $p.WaitForExit(5000)) { throw "could not stop pid $($s.pid) for $state" }
+      Assert-TestOutputFile $state
+      (Get-Content -LiteralPath $state | Where-Object { $_ -notlike "pid=*" -and $_ -notlike "started=*" }) |
+        Set-Content -LiteralPath $state -ErrorAction Stop
+      "stopped $($s.pid)"
+    }
     elseif ($s.pid) { "not running (pid $($s.pid) is gone or another program now)" }
     else { "not running (nothing started, or already stopped)" }
-    Clear-Pid
   }
   "alive" { $s = Get-State; if (Get-Game $s) { "alive" } else { "exited" } }
 }
