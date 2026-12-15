@@ -1442,10 +1442,12 @@ Each one, with the reason it exists:
   and replaced by the first-run defaults. Now only a file that is not there
   at all is treated as empty (and made); any other failure to read it whole
   is no save, the file is left byte for byte, and F2 says the setting could
-  not be saved (it still holds for the run). The F2 save also rewrites the
-  last line that sets a key, the one the file is read by, so an edit to a
-  key written twice by hand holds after a restart; it used to change the
-  first and the next start read the old value. A title row the launcher
+  not be saved (it still holds for the run). A save based on a missing file
+  creates it only if the path is still free. F2 also refuses files containing
+  a NUL byte, including UTF-16 settings files, or that grow between sizing
+  and reading. It uses the parser's whitespace rules around the key and
+  rewrites the last line that sets a key, so an edit to a key written twice
+  by hand holds after a restart. A title row the launcher
   cannot read is reported as unknown (0) rather than as the default.
   `tests/config_write` checks every failure leaves the file as it was
   (CI: "Settings file tests").

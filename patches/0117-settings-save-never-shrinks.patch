@@ -9,7 +9,51 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  
  #if defined(_WIN32)
  #include <direct.h>
-@@ -565,14 +566,20 @@ static int beside_exe_file(char *out, size_t n)
+@@ -192,23 +193,18 @@ static int has_bytes(const char *p)
+  * (ReplaceFile writes over that empty file), so no other save can use it.
+  * If Windows moved the old file aside and could not move the new one in,
+  * the backup goes back in place; if even that cannot be done, it stays,
+- * and its name is printed. A file that is not there yet is moved into
+- * place, never over one that appeared since. tmp is still there, under its
+- * own name, whenever this returns 0. */
+-static int replace_with_tmp(const char *tmp, const char *path)
++ * and its name is printed. A create-only save publishes the temp file
++ * without replacing the destination. tmp is still there, under its own
++ * name, whenever this returns 0. */
++static int replace_with_tmp(const char *tmp, const char *path, int create_only)
+ {
+ #if defined(_WIN32)
+     char bak[MAX_PATH * 2];
+     FILE *b;
+     DWORD e;
+ 
+-    if (GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) {
+-        if (MoveFileExA(tmp, path, MOVEFILE_WRITE_THROUGH))
+-            return 1;
+-        e = GetLastError();
+-        if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS)
+-            return 0;
+-    }
++    if (create_only || GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES)
++        return MoveFileExA(tmp, path, MOVEFILE_WRITE_THROUGH) != 0;
+     if (!(b = open_sibling_tmp(path, bak, sizeof bak)))
+         return 0;
+     fclose(b);
+@@ -231,6 +227,13 @@ static int replace_with_tmp(const char *tmp, const char *path)
+     DeleteFileA(bak);
+     return 0;
+ #else
++    if (create_only) {
++        if (link(tmp, path) != 0)
++            return 0;
++        if (unlink(tmp) != 0)
++            fprintf(stderr, "[CONFIG] could not remove temporary file %s\n", tmp);
++        return 1;
++    }
+     return rename(tmp, path) == 0;
+ #endif
+ }
+@@ -565,14 +568,20 @@ static int beside_exe_file(char *out, size_t n)
  #endif
  }
  
@@ -35,7 +79,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  }
  
  /* ------------------------------------------------------------ settings */
-@@ -924,13 +931,22 @@ int recomp_settings_title_value(const char *path, const char *key, char *out, si
+@@ -924,13 +933,22 @@ int recomp_settings_title_value(const char *path, const char *key, char *out, si
      if (i < 0 || !out || !n)
          return 0;
      snprintf(out, n, "%s", recomp_title_settings[i].def);
@@ -59,20 +103,32 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
      fclose(f);
      v = from_table(key);
      if (v)
-@@ -997,10 +1013,27 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+@@ -967,7 +985,7 @@ int recomp_settings_title_set(const char *key, const char *value)
+ #endif
+ }
+ 
+-int recomp_settings_write(const char *path, const RecompSettings *s)
++static int settings_write(const char *path, const RecompSettings *s, int create_only)
+ {
+     RecompSettings d;
+     char hor_plus[48], reg[48], res[16], hdr_peak[16], tmp[1040] = "";
+@@ -997,10 +1015,30 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
  
          memcpy(saved, g_entries, sizeof saved);
          g_entry_count = 0;
+-        old = fopen(path, "rb");
 +        /* Only a missing file means "nothing to keep". One that is there
 +         * and cannot be read, or read to the end, is no save at all: its
 +         * title lines would otherwise be written back at their defaults. */
 +        errno = 0;
-         old = fopen(path, "rb");
-+        if (!old && errno != ENOENT) {
++        old = create_only ? NULL : fopen(path, "rb");
++        if (!create_only && !old && errno != ENOENT) {
 +            memcpy(g_entries, saved, sizeof saved);
 +            g_entry_count = saved_count;
++            fprintf(stderr, "[CONFIG] could not read %s before saving\n", path);
 +            return 0;
 +        }
++        create_only = !old;
          if (old) {
 +            int bad;
 +
@@ -82,30 +138,60 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
 +            if (bad) {
 +                memcpy(g_entries, saved, sizeof saved);
 +                g_entry_count = saved_count;
++                fprintf(stderr, "[CONFIG] could not read %s before saving\n", path);
 +                return 0;
 +            }
          }
          for (i = 0; i < RECOMP_TITLE_SETTINGS_COUNT; i++) {
              const char *v = NULL;
-@@ -1301,7 +1334,7 @@ static void load(void)
+@@ -1227,9 +1265,11 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+ 
+     ok = fflush(f) == 0 && !ferror(f);
+     ok = fclose(f) == 0 && ok;
+-    ok = ok && replace_with_tmp(tmp, path);
++    ok = ok && replace_with_tmp(tmp, path, create_only);
+     if (!ok) {
+         remove(tmp);
++        fprintf(stderr, "[CONFIG] could not %s %s\n",
++                create_only ? "create" : "save", path);
+         return 0;
+     }
+ #if defined(RECOMP_TITLE_SETTINGS_HEADER)
+@@ -1238,6 +1278,11 @@ int recomp_settings_write(const char *path, const RecompSettings *s)
+     return 1;
+ }
+ 
++int recomp_settings_write(const char *path, const RecompSettings *s)
++{
++    return settings_write(path, s, 0);
++}
++
+ void recomp_settings_set_widescreen(RecompSettings *s, int on)
+ {
+     if (!s)
+@@ -1301,8 +1346,8 @@ static void load(void)
      }
  
      if (beside_exe_file(path, sizeof path)) {
 -        if (!readable(path))
+-            recomp_settings_write(path, NULL);
 +        if (missing(path))
-             recomp_settings_write(path, NULL);
++            settings_write(path, NULL, 1);
          f = fopen(path, "rb");
          if (f) {
-@@ -1315,7 +1348,7 @@ static void load(void)
+             parse(f);
+@@ -1315,8 +1360,8 @@ static void load(void)
  
      if (user_dir(dir, sizeof dir)) {
          title_file(path, sizeof path, dir);
 -        if (!readable(path))
+-            recomp_settings_write(path, NULL);
 +        if (missing(path))
-             recomp_settings_write(path, NULL);
++            settings_write(path, NULL, 1);
          f = fopen(path, "rb");
          if (f) {
-@@ -1383,6 +1416,46 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+             parse(f);
+@@ -1383,6 +1428,47 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
      return from_file(key);
  }
  
@@ -137,7 +223,8 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
 +        return -1;
 +    }
 +    got = size > 0 ? fread(buf, 1, (size_t)size, f) : 0;
-+    if (got != (size_t)size || ferror(f)) {
++    /* Check for growth since sizing. The line editor also needs NUL-free text. */
++    if (got != (size_t)size || fgetc(f) != EOF || ferror(f) || memchr(buf, '\0', got)) {
 +        fclose(f);
 +        free(buf);
 +        return -1;
@@ -152,7 +239,23 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  /* One setting changed while the title runs (the in-game settings menu):
   * the value every later lookup returns, and the same line in the settings
   * file rewritten in place, so the comments and every other line stay as
-@@ -1408,15 +1481,27 @@ static int write_replace(const char *path, const char *data, size_t n)
+@@ -1391,7 +1477,7 @@ const char *recomp_config_lookup(const char *env_name, const char *key)
+ /* The whole settings file replaced by `data`, or left as it was: written to
+  * a sibling first, and moved over the file only once every byte reached it
+  * (a full disk, say, leaves the old file whole). Returns 1 when replaced. */
+-static int write_replace(const char *path, const char *data, size_t n)
++static int write_replace(const char *path, const char *data, size_t n, int create_only)
+ {
+     char tmp[sizeof g_path + 40];
+     FILE *f;
+@@ -1402,21 +1488,33 @@ static int write_replace(const char *path, const char *data, size_t n)
+     ok = fwrite(data, 1, n, f) == n;
+     ok = fflush(f) == 0 && ok;
+     ok = fclose(f) == 0 && ok;
+-    ok = ok && replace_with_tmp(tmp, path);
++    ok = ok && replace_with_tmp(tmp, path, create_only);
+     if (!ok)
+         remove(tmp);
      return ok;
  }
  
@@ -162,11 +265,11 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
 +{
 +    const char *q = p, *r;
 +
-+    while (q < p + n && (*q == ' ' || *q == '\t'))
++    while (q < p + n && isspace((unsigned char)*q))
 +        q++;
 +    if ((size_t)(p + n - q) < klen || strncmp(q, key, klen) != 0)
 +        return 0;
-+    for (r = q + klen; r < p + n && (*r == ' ' || *r == '\t'); r++)
++    for (r = q + klen; r < p + n && isspace((unsigned char)*r); r++)
 +        ;
 +    return r < p + n && *r == '=';
 +}
@@ -186,7 +289,7 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
  
      if (!key || !*key || !value)
          return 0;
-@@ -1425,49 +1510,46 @@ int recomp_config_set(const char *key, const char *value)
+@@ -1425,54 +1523,51 @@ int recomp_config_set(const char *key, const char *value)
      store(key, value);
      if (!g_have_path)
          return 0;
@@ -264,3 +367,9 @@ diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
          o += (size_t)sprintf(out + o, "%s%s = %s\n",
                               o && out[o - 1] != '\n' ? "\n" : "", key, value);
      free(text);
+     make_parents(g_path);
+-    ok = write_replace(g_path, out, o);
++    ok = write_replace(g_path, out, o, got == 0);
+     free(out);
+     if (!ok)
+         fprintf(stderr, "[CONFIG] could not save %s = %s to %s\n", key, value, g_path);

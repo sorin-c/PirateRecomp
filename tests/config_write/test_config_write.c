@@ -25,14 +25,38 @@
 #include <stdlib.h>
 #include <string.h>
 
+#if defined(_WIN32)
+#include <direct.h>
+#include <process.h>
+#else
+#include <sys/stat.h>
+#include <unistd.h>
+#endif
+
 /* ---- file calls that fail on demand --------------------------------------
  * Armed for one kind of failure; `nth` counts the reads of the settings file
  * (fopen with "r") from when it was armed, so the second read of a save can
  * fail while the first succeeds. */
-enum { F_NONE, F_OPEN, F_SEEK, F_TELL, F_ALLOC, F_SHORT, F_PARSE };
+enum { F_NONE, F_OPEN, F_SEEK_END, F_SEEK_SET, F_TELL, F_ALLOC, F_SHORT, F_PARSE,
+       F_GROW, F_APPEAR };
 static int t_fail = F_NONE, t_nth = 1, t_opens, t_lines;
 static FILE *t_file;            /* the stream the armed failure is for */
 static int t_file_error;        /* t_file reports an error (F_PARSE) */
+static const char *t_path;
+static const char k_appeared[] = "frame_cap = 30\nsea_fps = 120\n";
+
+static void write_bytes(const char *path, const char *mode, const char *data, size_t size)
+{
+    FILE *f = fopen(path, mode);
+    int ok = f && fwrite(data, 1, size, f) == size;
+
+    if (f)
+        ok = fclose(f) == 0 && ok;
+    if (!ok) {
+        fprintf(stderr, "%s: could not write fixture\n", path);
+        exit(2);
+    }
+}
 
 static void arm(int what, int nth)
 {
@@ -42,6 +66,7 @@ static void arm(int what, int nth)
     t_lines = 0;
     t_file = NULL;
     t_file_error = 0;
+    t_path = NULL;
 }
 
 static FILE *t_fopen(const char *path, const char *mode)
@@ -54,14 +79,33 @@ static FILE *t_fopen(const char *path, const char *mode)
             return NULL;
         }
         f = fopen(path, mode);
+        if (t_fail == F_APPEAR && !f && errno == ENOENT) {
+            /* Create the fixture just after the settings code saw it missing. */
+            write_bytes(path, "wb", k_appeared, sizeof k_appeared - 1);
+            errno = ENOENT;
+        }
         t_file = f;
+        t_path = path;
         return f;
     }
     return fopen(path, mode);
 }
 static int t_armed(FILE *f, int what) { return t_fail == what && f && f == t_file; }
-static int t_fseek(FILE *f, long off, int whence) { return t_armed(f, F_SEEK) ? -1 : fseek(f, off, whence); }
-static long t_ftell(FILE *f) { return t_armed(f, F_TELL) ? -1L : ftell(f); }
+static int t_fseek(FILE *f, long off, int whence)
+{
+    if ((whence == SEEK_END && t_armed(f, F_SEEK_END)) ||
+        (whence == SEEK_SET && t_armed(f, F_SEEK_SET)))
+        return -1;
+    return fseek(f, off, whence);
+}
+static long t_ftell(FILE *f)
+{
+    long size = t_armed(f, F_TELL) ? -1L : ftell(f);
+
+    if (size >= 0 && t_armed(f, F_GROW))
+        write_bytes(t_path, "ab", k_appeared, sizeof k_appeared - 1);
+    return size;
+}
 static size_t t_fread(void *p, size_t sz, size_t n, FILE *f)
 {
     if (t_armed(f, F_SHORT) && n > 1)
@@ -70,7 +114,7 @@ static size_t t_fread(void *p, size_t sz, size_t n, FILE *f)
 }
 static char *t_fgets(char *s, int n, FILE *f)
 {
-    if (t_armed(f, F_PARSE) && ++t_lines > 2) {
+    if (t_armed(f, F_PARSE) && ++t_lines > 3) {
         t_file_error = 1;
         return NULL;
     }
@@ -102,6 +146,7 @@ static void *t_malloc(size_t n)
 #define ferror t_ferror
 #define malloc t_malloc
 #define fclose t_fclose
+#define RECOMP_TITLE_SETTINGS_FILE "test_config_write.ini"
 #include "recomp_config.c"
 #undef fopen
 #undef fseek
@@ -114,7 +159,7 @@ static void *t_malloc(size_t n)
 
 /* ---- the checks ---------------------------------------------------------- */
 static int failures, checks;
-static char g_ini[1024];
+static const char g_ini[] = "./" RECOMP_TITLE_SETTINGS_FILE;
 
 static void check(int ok, const char *what)
 {
@@ -127,11 +172,14 @@ static void check(int ok, const char *what)
     }
 }
 
+static void put_bytes(const char *data, size_t size)
+{
+    write_bytes(g_ini, "wb", data, size);
+}
+
 static void put(const char *text)
 {
-    FILE *f = fopen(g_ini, "wb");
-    fwrite(text, 1, strlen(text), f);
-    fclose(f);
+    put_bytes(text, strlen(text));
 }
 
 /* The file's bytes (NUL ended; static, overwritten by the next call), or
@@ -148,6 +196,19 @@ static const char *get(void)
     fclose(f);
     buf[n] = '\0';
     return buf;
+}
+
+static int file_equals(const char *expected, size_t size)
+{
+    char actual[1024];
+    FILE *f = fopen(g_ini, "rb");
+    int same;
+
+    if (!f)
+        return 0;
+    same = size < sizeof actual && fread(actual, 1, size + 1, f) == size &&
+           !ferror(f) && memcmp(actual, expected, size) == 0;
+    return fclose(f) == 0 && same;
 }
 
 /* A fresh start of the settings code on g_ini, as a new run of the game. */
@@ -170,7 +231,8 @@ static const char *k_sample =
 static void f2_failures(void)
 {
     static const struct { int what; const char *name; } cases[] = {
-        { F_OPEN, "open refused" }, { F_SEEK, "seek fails" }, { F_TELL, "size fails" },
+        { F_OPEN, "open refused" }, { F_SEEK_END, "seek to end fails" },
+        { F_SEEK_SET, "seek to start fails" }, { F_TELL, "size fails" },
         { F_ALLOC, "no memory" }, { F_SHORT, "short read" },
     };
     char what[200];
@@ -188,10 +250,43 @@ static void f2_failures(void)
         snprintf(what, sizeof what, "%s: save reports failure", cases[i].name);
         check(r == 0, what);
         snprintf(what, sizeof what, "%s: file byte for byte as it was", cases[i].name);
-        check(get() && strcmp(get(), k_sample) == 0, what);
+        check(file_equals(k_sample, strlen(k_sample)), what);
         snprintf(what, sizeof what, "%s: the setting still holds for this run", cases[i].name);
-        check(strcmp(recomp_config_lookup(NULL, "game_fps"), "90") == 0, what);
+        check(recomp_config_int(NULL, "game_fps", 0) == 90, what);
+        snprintf(what, sizeof what, "%s: retry changes only the edited line", cases[i].name);
+        check(recomp_config_set("game_fps", "90") == 1 &&
+              strcmp(get(), "# Display settings\r\nunknown_key = 7\r\ngame_fps = 90\r\n\r\nsea_fps = 120") == 0, what);
     }
+}
+
+static void f2_binary(void)
+{
+    static const char bytes[] = "game_fps = 60\n\0keep these bytes";
+
+    put_bytes(bytes, sizeof bytes - 1);
+    fresh();
+    check(recomp_config_set("game_fps", "90") == 0, "embedded NUL: save refused");
+    check(file_equals(bytes, sizeof bytes - 1), "embedded NUL: length and all bytes kept");
+}
+
+static void f2_changed_file(void)
+{
+    put("game_fps = 60\n");
+    fresh();
+    arm(F_GROW, 1);
+    check(recomp_config_set("game_fps", "90") == 0, "append during read: save refused");
+    arm(F_NONE, 1);
+    check(strcmp(get(), "game_fps = 60\nframe_cap = 30\nsea_fps = 120\n") == 0,
+          "append during read: original and appended bytes kept");
+    check(recomp_config_set("game_fps", "90") == 1 &&
+          strcmp(get(), "game_fps = 90\nframe_cap = 30\nsea_fps = 120\n") == 0,
+          "append during read: retry preserves the appended settings");
+
+    remove(g_ini);
+    arm(F_APPEAR, 1);
+    check(recomp_config_set("game_fps", "120") == 0, "F2 create: save refused when the file appears");
+    arm(F_NONE, 1);
+    check(file_equals(k_appeared, sizeof k_appeared - 1), "F2 create: new file kept");
 }
 
 static void f2_good(void)
@@ -223,7 +318,7 @@ static void f2_good(void)
           "a file gone since the start is made again");
 
     /* Two lines for one key: the file is read by the last one. */
-    put("game_fps = 60\n# Existing manual override\n  game_fps\t=  90\nsea_fps = 30");
+    put("game_fps = 60\n# Existing manual override\n\f  game_fps\t\v=  90\nsea_fps = 30");
     fresh();
     check(strcmp(recomp_config_lookup(NULL, "game_fps"), "90") == 0, "duplicates: the last line is read");
     check(recomp_config_set("game_fps", "120") == 1, "duplicates: an edit saves");
@@ -261,20 +356,22 @@ static void launcher_second_read(void)
         put(k_launcher);
         fresh();
         check(recomp_settings_read(g_ini, &s) == 1, "first read succeeds");
+        store("sea_fps", "144");     /* runtime override; the file still says 120 */
         arm(cases[i].what, 1);
         r = recomp_settings_write(g_ini, &s);
         arm(F_NONE, 1);
         snprintf(what, sizeof what, "%s: save reports failure", cases[i].name);
         check(r == 0, what);
         snprintf(what, sizeof what, "%s: file byte for byte as it was", cases[i].name);
-        check(strcmp(get(), k_launcher) == 0, what);
+        check(file_equals(k_launcher, strlen(k_launcher)), what);
         snprintf(what, sizeof what, "%s: the runtime's own table is put back", cases[i].name);
-        check(strcmp(recomp_config_lookup(NULL, "sea_fps"), "120") == 0, what);
+        check(recomp_config_int(NULL, "sea_fps", 0) == 144, what);
+        snprintf(what, sizeof what, "%s: retry saves both title rows", cases[i].name);
+        check(recomp_settings_write(g_ini, &s) == 1 &&
+              recomp_settings_title_value(g_ini, "sea_fps", v, sizeof v) == 2 && strcmp(v, "120") == 0 &&
+              recomp_settings_title_value(g_ini, "battle_fps", v, sizeof v) == 2 && strcmp(v, "90") == 0, what);
+        check(recomp_config_int(NULL, "sea_fps", 0) == 144, "retry restores runtime override");
     }
-    check(recomp_settings_write(g_ini, &s) == 1, "retry saves");
-    check(recomp_settings_title_value(g_ini, "sea_fps", v, sizeof v) == 2 && strcmp(v, "120") == 0 &&
-          recomp_settings_title_value(g_ini, "battle_fps", v, sizeof v) == 2 && strcmp(v, "90") == 0,
-          "retry keeps the game's rows (sea_fps 120, battle_fps 90)");
 
     arm(F_PARSE, 1);
     check(recomp_settings_title_value(g_ini, "battle_fps", v, sizeof v) == 0,
@@ -285,32 +382,81 @@ static void launcher_second_read(void)
     arm(F_NONE, 1);
 
     remove(g_ini);
-    check(recomp_settings_write(g_ini, NULL) == 1 && get() != NULL, "a missing file is made (first run)");
+    fresh();
+    check(g_have_path && get() != NULL, "first run makes the missing settings file");
     put(k_launcher);
     arm(F_OPEN, 1);
-    check(!missing(g_ini), "a file that is there but cannot be opened is not missing");
+    fresh();
+    check(g_have_path && strcmp(get(), k_launcher) == 0, "startup leaves a file whose first open was refused intact");
     arm(F_OPEN, 1);
     check(recomp_settings_write(g_ini, NULL) == 0 && strcmp(get(), k_launcher) == 0,
-          "first-run defaults never replace a file that is there but cannot be opened");
+          "launcher save refuses a file whose open was refused");
     arm(F_NONE, 1);
+
+    remove(g_ini);
+    arm(F_APPEAR, 1);
+    fresh();
+    arm(F_NONE, 1);
+    check(file_equals(k_appeared, sizeof k_appeared - 1), "first run: newly appeared file kept");
+    check(recomp_config_int(NULL, "frame_cap", 0) == 30, "first run: newly appeared settings loaded");
+
+    remove(g_ini);
+    arm(F_APPEAR, 1);
+    check(recomp_settings_write(g_ini, NULL) == 0, "launcher create: save refused when the file appears");
+    arm(F_NONE, 1);
+    check(file_equals(k_appeared, sizeof k_appeared - 1), "launcher create: new file kept");
 }
 
 int main(int argc, char **argv)
 {
-    char env[1100];
+    char dir[64];
+    int n;
 
     if (argc < 2) {
         fprintf(stderr, "usage: test_config_write <scratch folder>\n");
         return 2;
     }
-    snprintf(g_ini, sizeof g_ini, "%s/test_config_write.ini", argv[1]);
-    snprintf(env, sizeof env, "RECOMP_DISPLAY_CONFIG=%s", g_ini);
-    putenv(env);
+    if (chdir(argv[1]) != 0) {
+        perror(argv[1]);
+        return 2;
+    }
+#if defined(_WIN32)
+    n = snprintf(dir, sizeof dir, "config-write-%lu", (unsigned long)_getpid());
+#else
+    n = snprintf(dir, sizeof dir, "config-write-%lu", (unsigned long)getpid());
+#endif
+    if (n < 0 || (size_t)n >= sizeof dir) {
+        fprintf(stderr, "fixture directory name too long under %s\n", argv[1]);
+        return 2;
+    }
+    /* mkdir reserves a fresh directory. A stale run with this PID is refused. */
+#if defined(_WIN32)
+    if (_mkdir(dir) != 0 || chdir(dir) != 0) {
+#else
+    if (mkdir(dir, 0700) != 0 || chdir(dir) != 0) {
+#endif
+        fprintf(stderr, "%s/%s: %s\n", argv[1], dir, strerror(errno));
+        return 2;
+    }
+#if defined(_WIN32)
+    if (_putenv("RECOMP_DISPLAY_CONFIG=") || _putenv("RECOMP_USER_DIR=.")) {
+#else
+    if (unsetenv("RECOMP_DISPLAY_CONFIG") || setenv("RECOMP_USER_DIR", ".", 1)) {
+#endif
+        perror("setting fixture environment");
+        return 2;
+    }
+    recomp_settings_set_title_dir(".");
 
     f2_failures();
+    f2_binary();
     f2_good();
+    f2_changed_file();
     launcher_second_read();
-    remove(g_ini);
+    if (remove(g_ini) || chdir("..") || rmdir(dir)) {
+        fprintf(stderr, "cleaning %s/%s: %s\n", argv[1], dir, strerror(errno));
+        return 2;
+    }
     printf("%d of %d checks passed\n", checks - failures, checks);
     return failures ? 1 : 0;
 }
