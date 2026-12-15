@@ -115,6 +115,12 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
     }
     & $entry @named
   }
+  # $null removes the variable. Passed straight to .NET it becomes an empty
+  # string, which PowerShell 7.5 and later keep as a set but empty variable.
+  function Set-EnvValue([string]$Name, $Value) {
+    if ($null -eq $Value) { $Value = [NullString]::Value }
+    [Environment]::SetEnvironmentVariable($Name, $Value)
+  }
   # Call the entry point in a child scope, so errors keep their full paths and
   # the export tests can model a persistent session and hook the copy cmdlet.
   function Invoke-Dry($t, $script, [string[]]$scriptArgs, $vars = @{}, [scriptblock]$InProcess, [switch]$LaunchStub) {
@@ -128,10 +134,10 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
       $set.PIRATES_TEST_EXE = "$t\stub.exe"
     }
     $scriptArgs = @($scriptArgs | ForEach-Object { $_.Replace("<T>", $t) })
-    foreach ($k in $set.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); [Environment]::SetEnvironmentVariable($k, $set[$k]) }
+    foreach ($k in $set.Keys) { $old[$k] = [Environment]::GetEnvironmentVariable($k); Set-EnvValue $k $set[$k] }
     foreach ($v in (Get-ChildItem Env: | Where-Object { $_.Name -like 'RECOMP_*' })) {
       if (-not $old.ContainsKey($v.Name)) { $old[$v.Name] = $v.Value }
-      if (-not $set.ContainsKey($v.Name)) { [Environment]::SetEnvironmentVariable($v.Name, $null) }
+      if (-not $set.ContainsKey($v.Name)) { Set-EnvValue $v.Name $null }
     }
     $ErrorActionPreference = 'Continue'
     try {
@@ -141,8 +147,8 @@ if (-not $IsWindows -and $PSVersionTable.PSEdition -eq "Core") {
     } catch {
       @{ code = 1; out = $_.ToString() }
     } finally {
-      foreach ($v in (Get-ChildItem Env: | Where-Object { $_.Name -like 'RECOMP_*' })) { [Environment]::SetEnvironmentVariable($v.Name, $null) }
-      foreach ($k in $old.Keys) { [Environment]::SetEnvironmentVariable($k, $old[$k]) }
+      foreach ($v in (Get-ChildItem Env: | Where-Object { $_.Name -like 'RECOMP_*' })) { Set-EnvValue $v.Name $null }
+      foreach ($k in $old.Keys) { Set-EnvValue $k $old[$k] }
     }
   }
   function Check-Result($ok, $name, $r) {
