@@ -25,7 +25,8 @@ $d = Join-Path $root "tools\test\drive.ps1"
 # folder is one plain name inside the runs folder and not in the test game,
 # which must be a marked test copy (drive.ps1 clears its UDATA, TDATA, CACHE).
 Assert-TestTag $Tag
-Assert-TestOverrides @($Env | Where-Object { $_ } | ForEach-Object { ($_ -split '=', 2)[0] })
+Assert-TestOverrides $Env
+$null = Get-TestExecutable $root
 $g = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $root "..\testgame" })
 $runs = Get-TestFullPath $(if ($env:BATTLE60_RUNS) { $env:BATTLE60_RUNS } else { Join-Path $env:TEMP "battle60" })
 $o = Join-Path $runs $Tag
@@ -39,8 +40,8 @@ Remove-TestTree $o
 New-Item -ItemType Directory -Force $o -ErrorAction Stop | Out-Null
 # PIRATES_TEST_DRY_RUN: stop here, before the game (tools/test/safe-paths.tests.ps1).
 if ($env:PIRATES_TEST_DRY_RUN) { "dry run $Tag"; return }
-$all = @("RECOMP_PIRATES_BTL_TEST=$o", "RECOMP_PIRATES_BATTLE_FPS=$Rate") + $Env
-& $d start -Tag $Tag @all | Out-Null
+$all = @("RECOMP_PIRATES_BATTLE_FPS=$Rate") + $Env
+& $d -HarnessLog $o -Harness battle start -Tag $Tag @all | Out-Null
 & $d wait 37 | Out-Null
 & $d press start | Out-Null; & $d wait 8 | Out-Null                  # title -> main menu
 & $d press dpad_down:250 a | Out-Null; & $d wait 6 | Out-Null        # VS MODE

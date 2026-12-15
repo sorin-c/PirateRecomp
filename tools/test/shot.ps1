@@ -8,30 +8,39 @@
 # Without it, or when the game does not answer (an old build, a suspended
 # process), the window is captured with PrintWindow (PW_RENDERFULLCONTENT).
 param([int]$ProcessId, [string]$Out, [string]$Request = "", [switch]$Capture, [switch]$Screen, [int]$TimeoutMs = 5000)
+. (Join-Path $PSScriptRoot 'safe-paths.ps1')
+$Out = Get-TestFullPath $Out
+Assert-TestPicture $Out
+if ($Request) {
+  $Request = Get-TestFullPath $Request
+  Assert-TestOutputFile $Request
+  Assert-TestOutputFile "$Request.tmp"
+}
 Add-Type -AssemblyName System.Drawing
-$Out = [IO.Path]::GetFullPath($Out)
 if ($Request) {
   $bmp = [IO.Path]::ChangeExtension($Out, ".bmp")
-  Remove-Item $bmp -ErrorAction SilentlyContinue
+  Remove-TestOutputFile $bmp
   # Written under another name and renamed, so the game never reads half a line.
   $tmp = "$Request.tmp"
   # -Screen: the window as presented, the overlay and settings menu included.
   $line = $(if ($Capture) { "capture $bmp" } elseif ($Screen) { "screen $bmp" } else { $bmp })
   [IO.File]::WriteAllText($tmp, "$line`n")
-  Move-Item -Force $tmp $Request
+  Move-Item -Force -LiteralPath $tmp -Destination $Request -ErrorAction Stop
   $sw = [Diagnostics.Stopwatch]::StartNew()
-  while (-not (Test-Path $bmp) -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
+  while (-not (Test-Path -LiteralPath $bmp) -and $sw.ElapsedMilliseconds -lt $TimeoutMs) {
     if (-not (Get-Process -Id $ProcessId -ErrorAction SilentlyContinue)) { break }
     Start-Sleep -Milliseconds 50
   }
-  if (Test-Path $bmp) {
+  if (Test-Path -LiteralPath $bmp) {
+    Assert-TestOutputFile $bmp
     $img = [System.Drawing.Image]::FromFile($bmp)
+    Assert-TestOutputFile $Out
     $img.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
     "saved $Out ($($img.Width) x $($img.Height)) from the game"
-    $img.Dispose(); Remove-Item $bmp
+    $img.Dispose(); Remove-TestOutputFile $bmp
     return
   }
-  Remove-Item $Request -ErrorAction SilentlyContinue   # not taken: do not leave it for later
+  Remove-TestOutputFile $Request   # not taken: do not leave it for later
   "the game did not answer the picture request in $TimeoutMs ms; trying PrintWindow"
 }
 Add-Type @"
@@ -64,6 +73,7 @@ foreach ($h in [W]::For([uint32]$ProcessId)) {
   $g = [System.Drawing.Graphics]::FromImage($bmp); $hdc = $g.GetHdc()
   [void][W]::PrintWindow($h, $hdc, 3); $g.ReleaseHdc($hdc); $g.Dispose()
   $f = if ($i -eq 0) { $Out } else { $Out -replace '\.png$', "_$i.png" }
+  Assert-TestOutputFile $f
   $bmp.Save($f, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
   "saved $f ($wd x $ht) '$($sb.ToString())'"
   $i++

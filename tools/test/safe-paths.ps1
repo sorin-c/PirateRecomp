@@ -21,18 +21,41 @@ $TestGameMarker = ".pirates-test-game"
 
 function Get-TestFullPath([string]$Path) {
   if (-not $Path) { throw "an empty path" }
+  if ($Path -match '^[\\/]{2}[?.][\\/]') { throw "unsupported Windows path namespace: $Path" }
+  if ($Path -match '[\[\]*?]') { throw "wildcard characters are not allowed in a test path: $Path" }
   $provider = $null; $drive = $null
   $p = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path, [ref]$provider, [ref]$drive)
   if ($provider.Name -ne 'FileSystem') { throw "not a filesystem path: $Path" }
   $p = [IO.Path]::GetFullPath($p)
   $root = [IO.Path]::GetPathRoot($p)
   while ($p.Length -gt $root.Length -and ($p.EndsWith('\') -or $p.EndsWith('/'))) { $p = $p.Substring(0, $p.Length - 1) }
+  if ($PSVersionTable.PSEdition -eq 'Desktop' -or $IsWindows) {
+    if ($p.Substring($root.Length) -match '[:]|[ .](?:[\\/]|$)') { throw "ambiguous Windows test path: $Path" }
+    # GetFullPath can leave 8.3 aliases in an existing parent of a new path.
+    $existing = $p
+    while ($existing -ne $root -and -not (Get-Item -LiteralPath $existing -Force -ErrorAction SilentlyContinue)) {
+      $existing = [IO.Path]::GetDirectoryName($existing)
+    }
+    if ($existing -ne $root) {
+      if (-not ('PiratesTestPaths' -as [type])) {
+        Add-Type -Name PiratesTestPaths -Namespace '' -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("kernel32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern uint GetLongPathName(string path, System.Text.StringBuilder result, uint size);
+'@ -ErrorAction Stop
+      }
+      $long = [Text.StringBuilder]::new(32768)
+      $length = [PiratesTestPaths]::GetLongPathName($existing, $long, $long.Capacity)
+      if (-not $length -or $length -ge $long.Capacity) { throw "could not resolve Windows test path: $Path" }
+      $p = $long.ToString() + $p.Substring($existing.Length)
+      if ($p -match '[\[\]*?]') { throw "wildcard characters are not allowed in a test path: $Path resolves to $p" }
+    }
+  }
   $p
 }
 
-function Assert-TestTag([string]$Tag) {
+function Assert-TestTag([string]$Tag, [string]$Label = '-Tag', [string]$Kind = 'folder') {
   if (-not $Tag -or $Tag.EndsWith('.') -or $Tag -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])(\.|\z)' -or $Tag -notmatch '^[A-Za-z0-9_.-]+\z') {
-    throw "-Tag '$Tag' must be one plain folder name without a trailing dot or reserved device name"
+    throw "$Label '$Tag' must be one plain $Kind name without a trailing dot or reserved device name"
   }
 }
 
@@ -96,9 +119,49 @@ function Assert-TestRealPath([string]$Path) {
   if ($alias) { throw "$alias is a junction or symlink" }
 }
 
+function Assert-TestDirectoryPath([string]$Path) {
+  for ($q = Get-TestFullPath $Path; $q; $q = Split-Path -Parent $q) {
+    $item = Get-Item -LiteralPath $q -Force -ErrorAction SilentlyContinue
+    if ($item -and -not $item.PSIsContainer) { throw "expected a directory at $q (for $Path)" }
+  }
+}
+
+# In-place writes to an existing hard link would also change its other names.
+function Assert-TestOutputFile([string]$Path) {
+  Assert-TestRealPath $Path
+  $item = Get-Item -LiteralPath $Path -Force -ErrorAction SilentlyContinue
+  if ($item -and ($item.PSIsContainer -or $item.LinkType -eq 'HardLink')) {
+    throw "expected a plain output file at $Path"
+  }
+}
+
+function Remove-TestOutputFile([string]$Path) {
+  Assert-TestOutputFile $Path
+  if (Test-Path -LiteralPath $Path) { Remove-Item -LiteralPath $Path -Force -ErrorAction Stop }
+}
+
+function Assert-TestPicture([string]$Path) {
+  $bmp = [IO.Path]::ChangeExtension($Path, '.bmp')
+  foreach ($file in $Path, $bmp, "$bmp.part") { Assert-TestOutputFile $file }
+  $parent = Split-Path -Parent $Path
+  if (Test-Path -LiteralPath $parent -PathType Container) {
+    $stem = [regex]::Escape([IO.Path]::GetFileNameWithoutExtension($Path))
+    Get-ChildItem -LiteralPath $parent -Force | Where-Object { $_.Name -match "^${stem}_\d+\.png\z" } |
+      ForEach-Object { Assert-TestOutputFile $_.FullName }
+  }
+}
+
 function Get-TestOutput([string]$Root) {
   if ($env:PIRATES_TEST_OUT) { Get-TestFullPath $env:PIRATES_TEST_OUT }
   else { Get-TestFullPath (Join-Path $Root "..\testrun") }
+}
+
+function Get-TestExecutable([string]$Root) {
+  $exe = Get-TestFullPath $(if ($env:PIRATES_TEST_EXE) { $env:PIRATES_TEST_EXE } else { Join-Path $Root "build\Release\pirates_recomp.exe" })
+  if (-not $env:PIRATES_TEST_DRY_RUN -and -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
+    throw "test executable is not a file: $exe"
+  }
+  $exe
 }
 
 # The outer drivers use this same preflight before clearing their log folders.
@@ -106,8 +169,10 @@ function Get-TestOutput([string]$Root) {
 function Assert-TestLayout($Game, $Out, $Saves, $Tag, $Log, $Export) {
   $data = "UDATA", "TDATA", "CACHE" | ForEach-Object { Join-Path $Game $_ }
   $runs = Join-Path $Out "runs"
-  $writes = @($runs, (Join-Path $Out "drive_state.txt"), (Join-Path $Out "live_$Tag.txt"),
-              (Join-Path $Out "shot_$Tag.req"), (Join-Path $Out "shot_$Tag.req.tmp"))
+  $files = @((Join-Path $Out "drive_state.txt"), (Join-Path $Out "live_$Tag.txt"),
+             (Join-Path $Out "shot_$Tag.req"), (Join-Path $Out "shot_$Tag.req.tmp"),
+             (Join-Path $runs "$Tag.log"), (Join-Path $runs "$Tag.stdout"))
+  $writes = @($runs) + $files
   $fixture = $env:SEA60_FIXTURE
   foreach ($path in (@($Game, $Saves, $Log, $Export, $fixture) + $data + $writes)) {
     if ($path) { Assert-TestRealPath $path }
@@ -117,17 +182,34 @@ function Assert-TestLayout($Game, $Out, $Saves, $Tag, $Log, $Export) {
   Assert-TestNoOverlap -Delete $data -Keep @($Saves, $fixture, $Export)
   Assert-TestNoOverlap -Delete @($Saves) -Keep @($Game, $fixture, $Export) -Action 'write to'
   Assert-TestNoOverlap -Delete $writes -Keep @($Saves) -Action 'write to'
+  foreach ($path in @($Log, $runs, $Saves, $Export)) { if ($path) { Assert-TestDirectoryPath $path } }
+  foreach ($path in $files) { Assert-TestOutputFile $path }
   foreach ($path in (@($Log, $runs, $Saves) + $data)) {
     if ($path -and (Test-Path -LiteralPath $path -PathType Container)) { Assert-TestTree $path }
   }
 }
 
-function Assert-TestOverrides([string[]]$Names) {
-  foreach ($name in $Names) {
+$TestRuntimePaths = @('RECOMP_PIRATES_SEA60_TEST', 'RECOMP_PIRATES_BTL_TEST', 'RECOMP_PIRATES_TAV_TEST',
+                      'RECOMP_PIRATES_CAM_LOG', 'RECOMP_PIRATES_LAND_LOG', 'RECOMP_PIRATES_SNEAK_LOG',
+                      'RECOMP_PIRATES_DUEL_DUMP', 'RECOMP_AUDIO_CAPTURE', 'RECOMP_USER_DIR',
+                      'RECOMP_HDD_DIR', 'RECOMP_INPUT_CONFIG')
+
+function Assert-TestOverrides([string[]]$Assignments) {
+  foreach ($assignment in $Assignments) {
+    if (-not $assignment) { continue }
+    $name = ($assignment -split '=', 2)[0]
     if ($name -notmatch '^[A-Za-z_][A-Za-z_0-9]*\z' -or $name -like 'PIRATES_TEST_*' -or
+        $name -in $TestRuntimePaths -or
         $name -in 'RECOMP_GAME_DIR', 'RECOMP_SAVE_DIR', 'RECOMP_SHOT_REQUEST', 'RECOMP_INPUT_LIVE') {
-      throw "invalid test override '$name'; use -SaveDir or the PIRATES_TEST_* settings for script-managed paths"
+      throw "invalid test override '$assignment'; use the test script options for managed paths"
     }
+  }
+}
+
+function Assert-TestInheritedPaths {
+  foreach ($name in $TestRuntimePaths) {
+    $value = [Environment]::GetEnvironmentVariable($name)
+    if ($value) { Assert-TestOverrides "$name=$value" }
   }
 }
 
