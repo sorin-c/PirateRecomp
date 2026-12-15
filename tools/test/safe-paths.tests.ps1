@@ -281,11 +281,35 @@ public static extern uint GetShortPathName(string path, System.Text.StringBuilde
     if ($driver -eq $drv) { $argv = @('start') + $argv }
     Refused "$driver output override" $driver $argv 'invalid test override' "$setting=<T>\fixture"
   }
-  Refused 'drive inherited battle output' $drv @('start', '-Tag', 'good') 'invalid test override' 'RECOMP_PIRATES_BTL_TEST=<T>\fixture' @{
+  Refused 'drive inherited battle output' $drv @('start', '-Tag', 'good') 'is left in this shell' 'RECOMP_PIRATES_BTL_TEST=<T>\fixture' @{
     RECOMP_PIRATES_BTL_TEST = '<T>\fixture'
   }
-  Refused 'run inherited camera log' $run @('-Tag', 'good') 'invalid test override' 'RECOMP_PIRATES_CAM_LOG=<T>\fixture\camera.log' @{
+  Refused 'run inherited camera log' $run @('-Tag', 'good') 'is left in this shell' 'RECOMP_PIRATES_CAM_LOG=<T>\fixture\camera.log' @{
     RECOMP_PIRATES_CAM_LOG = '<T>\fixture\camera.log'
+  }
+  foreach ($driver in $drv, $run) {
+    $argv = @('-Tag', 'good')
+    if ($driver -eq $drv) { $argv = @('start') + $argv }
+    Refused "$driver inherited test probe" $driver $argv 'is left in this shell' 'RECOMP_PIRATES_TEST_PROBE=<T>\baseline' @{
+      RECOMP_PIRATES_TEST_PROBE = '<T>\baseline'
+    } -Prepare { param($t) New-Item -ItemType Directory "$t\baseline" | Out-Null; Set-Content "$t\baseline\pos.txt" 'baseline' }
+    Refused "$driver test probe in the test game" $driver ($argv + 'RECOMP_PIRATES_TEST_PROBE=<T>\testgame\UDATA') 'it would write into' '<T>\testgame'
+    Refused "$driver relative log path" $driver ($argv + 'RECOMP_PIRATES_LAND_LOG=land.txt') 'give a full path' 'land.txt'
+    # A probe or log folder of the run's own is given on the command line.
+    $t = New-Tree
+    $expected = Get-Tree $t
+    foreach ($x in 'UDATA', 'TDATA', 'CACHE') { Drop-Tree $expected "\testgame\$x" }
+    $expected['\out\runs'] = 'directory'; $expected['\out\saves'] = 'directory'
+    $r = Invoke-Dry $t $driver ($argv + 'RECOMP_PIRATES_TEST_PROBE=<T>\probe') @{ RECOMP_PIRATES_TEST_PROBE = '<T>\baseline' }
+    Check-Result ($r.code -eq 0 -and $r.out -match 'dry run good' -and
+      (Same-Tree $expected (Get-Tree $t))) "$driver accepts a probe folder given for the run" $r
+  }
+  foreach ($driver in $sea, $btl, $drv, $run) {
+    $argv = @('-Tag', 'good')
+    if ($driver -eq $drv) { $argv = @('start') + $argv }
+    Refused "$driver test_probe left in the build's settings" $driver $argv 'test_probe is set in' '<T>\pirates.ini' -Prepare {
+      param($t) Set-Content "$t\pirates.ini" @('# test_probe = x', "test_probe = $t\baseline")
+    }
   }
 
   $t = New-Tree

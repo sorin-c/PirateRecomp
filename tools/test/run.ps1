@@ -8,7 +8,7 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 # game folder's data is only cleared in a marked test copy (safe-paths.ps1).
 Assert-TestTag $Tag
 Assert-TestOverrides @($Env.Keys | ForEach-Object { "$_=$($Env[$_])" })
-Assert-TestInheritedPaths
+Assert-TestInheritedPaths @($Env.Keys)
 $exe = Get-TestExecutable $root
 $game = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $PSScriptRoot "..\..\..\testgame" })
 if (-not $KeepData) { Assert-TestGame $game }

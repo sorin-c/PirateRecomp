@@ -24,9 +24,11 @@ folder, so a run never touches `game\UDATA` or your real saves.
   Keep the driver output folder separate from the game, fixture and export.
   Use the script options and `PIRATES_TEST_*` settings for game, save, input
   and request paths. Sea and battle set their own runtime log folders.
-  Runtime log and configuration paths are refused as overrides. Clear
-  inherited runtime log and configuration paths before calling
-  `drive.ps1 start` or `run.ps1` directly.
+  A log or probe path for one run (`RECOMP_PIRATES_LAND_LOG`,
+  `RECOMP_PIRATES_TEST_PROBE`, `RECOMP_AUDIO_CAPTURE` and the like) is given
+  on the command line, as a full path outside the test game and the fixture.
+  One left in the shell by an earlier run, or `test_probe` in the build's
+  `pirates.ini`, is refused, so it cannot write over that run's files.
 - **Sea saves.** Give `-Save` a new or empty directory. Sea copies the fixture
   and the export into fresh sibling folders before moving them into place.
   If installation or publication fails after a copy completes, the error
