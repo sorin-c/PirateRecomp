@@ -7,19 +7,22 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 # Checked before anything: the tag names files in the work folder, and the
 # game folder's data is only cleared in a marked test copy (safe-paths.ps1).
 Assert-TestTag $Tag
+Assert-TestOverrides @($Env.Keys)
 $game = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $PSScriptRoot "..\..\..\testgame" })
 if (-not $KeepData) { Assert-TestGame $game }
-$sp = $(if ($env:PIRATES_TEST_OUT) { $env:PIRATES_TEST_OUT } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\..\testrun")) })
-$runs = Join-Path $sp "runs"; New-Item -ItemType Directory -Force $runs | Out-Null
+$sp = Get-TestOutput $root
+$runs = Join-Path $sp "runs"
 # One save folder for every run: it holds the emulated console's identity
 # (console.ini), and the game's settings and saves are signed per console.
-$saves = if ($SaveDir) { $SaveDir } else { Join-Path $sp "saves" }; New-Item -ItemType Directory -Force $saves | Out-Null
+$saves = if ($SaveDir) { Get-TestFullPath $SaveDir } else { Join-Path $sp "saves" }
+Assert-TestLayout $game $sp $saves $Tag
+New-Item -ItemType Directory -Force $runs, $saves -ErrorAction Stop | Out-Null
 $env:RECOMP_SAVE_DIR = $saves
 # The game's E:/T:/Z: data (UDATA, TDATA, CACHE) lives in the game folder, so
 # runs use a hard-linked copy whose data folders start empty unless -KeepData.
 $env:RECOMP_GAME_DIR = $game
 if (-not $KeepData) {
-    foreach ($d in "UDATA","TDATA","CACHE") { Remove-Item -LiteralPath (Join-Path $game $d) -Recurse -Force -ErrorAction SilentlyContinue }
+    foreach ($d in "UDATA","TDATA","CACHE") { Remove-TestTree (Join-Path $game $d) }
 }
 # PIRATES_TEST_DRY_RUN: stop here, before the game (safe-paths.tests.ps1).
 if ($env:PIRATES_TEST_DRY_RUN) { "dry run $Tag"; return }
