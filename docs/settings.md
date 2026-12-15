@@ -307,7 +307,14 @@ The toolkit's own variables are listed in `xboxrecomp/CLAUDE.md`.
 ## Saves
 
 The game keeps its saves on the Xbox's E: drive, which maps to the game
-folder: in your build they are written to `game\UDATA`. The save folder also
-holds the emulated console's identity (`console.ini`), which the game signs
-settings and saves with. Deleting it or pointing `RECOMP_SAVE_DIR` somewhere
-new makes existing saves read as damaged, so keep one save folder per player.
+folder: in your build they are written to `game\UDATA`. The save folder
+(`RECOMP_SAVE_DIR`) holds the emulated console's identity, `console.ini`: its
+network address, made once at random. The game signs its own settings
+(`game\TDATA\5454008f\CONFIG.INI`) per console, and that address is part of
+what it signs with. With a new `console.ini` (the file deleted, a new save
+folder, or a backup restored without it) the game says once, at start, that
+its settings appear to be damaged: pressing A goes on with its default
+settings, which it saves again under the new identity. Careers are not
+affected: tested on 14 Dec 2026, a career saved under one identity loaded,
+saved and loaded again under a new one. RecompLauncher backups include
+`console.ini`. Keep one save folder per player.
