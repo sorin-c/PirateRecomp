@@ -17,9 +17,21 @@ folder, so a run never touches `game\UDATA` or your real saves.
   the run instead of deleting your saves.
 - **Path checks.** `safe-paths.ps1` is dot-sourced by `drive.ps1`, `run.ps1`,
   `sea60\sea.ps1` and `battle60\battle.ps1`. Before deleting anything they
-  check that a `-Tag` is one plain folder name and that no folder they clear
-  is, holds or sits inside one they must keep (a fixture, a `-Save` folder).
-  `safe-paths.tests.ps1` tests them without the game (CI runs it).
+  reject tags with trailing dots or reserved Windows names, junctions and
+  symlinks on checked paths, and overlap between cleanup targets and the
+  fixture, console identity folder (`-SaveDir`) or sea export (`-Save`).
+  Keep the driver output folder separate from the game, fixture and export.
+  The scripts manage `RECOMP_GAME_DIR`, `RECOMP_SAVE_DIR`,
+  `RECOMP_SHOT_REQUEST` and `RECOMP_INPUT_LIVE` through their options and
+  `PIRATES_TEST_*` settings.
+- **Sea saves.** Give `-Save` a new or empty directory. Sea copies the fixture
+  and the export into fresh sibling folders before moving them into place.
+  If installation or publication fails after a copy completes, the error
+  names the staged copy. Keep or recover it as needed. A retry uses a fresh
+  stage and leaves earlier copies in place.
+- **Dry runs.** `safe-paths.tests.ps1` runs the entry points without launching the
+  game (CI runs it). When you supply `-Work`, the suite creates and removes
+  its own child folder there.
 - **Headless.** Runs never appear on the desk or take input from it:
   `drive.ps1` and `run.ps1` set `RECOMP_HEADLESS=1` (window off every
   monitor, off the taskbar, never active; no real keyboard, pad or mouse read

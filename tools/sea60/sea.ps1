@@ -33,40 +33,37 @@ $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 $d = Join-Path $root "tools\test\drive.ps1"
 if (-not $env:PIRATES_TEST_EXE) { $env:PIRATES_TEST_EXE = Join-Path $root "build\Release\pirates_recomp.exe" }
 $g = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $root "..\testgame" })
-$out = $(if ($env:PIRATES_TEST_OUT) { $env:PIRATES_TEST_OUT } else { [IO.Path]::GetFullPath((Join-Path $root "..\testrun")) })
+$out = Get-TestOutput $root
 if (-not $env:SEA60_FIXTURE) { throw "set SEA60_FIXTURE to the UDATA folder of a save at sea" }
 # Every path is checked before anything is deleted (tools/test/safe-paths.ps1):
 # the fixture must be a folder with a save in it, and no folder this script
 # clears (the run's log folder, the staging copy, the test game's UDATA, TDATA
 # and CACHE) may be, hold or sit inside it, nor inside the -Save folder.
 Assert-TestTag $Tag
+Assert-TestOverrides @($Env | Where-Object { $_ } | ForEach-Object { ($_ -split '=', 2)[0] })
 $fix = Get-TestFullPath $env:SEA60_FIXTURE
 $ud = Join-Path $g "UDATA"
 $data = "UDATA", "TDATA", "CACHE" | ForEach-Object { Join-Path $g $_ }
-$stage = "$ud.new"
 if (-not (Test-Path -LiteralPath $fix -PathType Container)) { throw "SEA60_FIXTURE is not a folder: $fix" }
-# A junction or symlink could make two of them the same folder under other
-# names: refuse one on either path, or on any folder up to the drive root.
-foreach ($q in $fix, $ud) { $r = Get-TestReparse $q; if ($r) { throw "$r is a junction or symlink: give SEA60_FIXTURE and the test game as real folders" } }
-if (-not (Get-ChildItem -LiteralPath $fix -Recurse -File | Select-Object -First 1)) { throw "SEA60_FIXTURE holds no files: $fix" }
+Assert-TestRealPath $fix
+Assert-TestTree $fix
+if (-not (Get-ChildItem -LiteralPath $fix -Recurse -File -Force -ErrorAction Stop | Select-Object -First 1)) { throw "SEA60_FIXTURE holds no files: $fix" }
 $runs = Get-TestFullPath $(if ($env:SEA60_RUNS) { $env:SEA60_RUNS } else { Join-Path $env:TEMP "sea60" })
 $log = Join-Path $runs $Tag
 Assert-TestInside $log $runs
 Assert-TestGame $g
-$keep = @($fix)
+Assert-TestNoOverlap -Delete @($g) -Keep @($fix) -Action 'install a fixture in'
+if ($Save) { $Save = Get-TestFullPath $Save }
+Assert-TestLayout $g $out (Join-Path $out "saves") $Tag $log $Save
 if ($Save) {
   # A new or empty folder, filled at the end from a copy made beside it.
-  $Save = Get-TestFullPath $Save
-  Assert-TestNoOverlap -Delete @($Save) -Keep (@($fix, $g, $stage, $log) + $data)
+  Assert-TestNoOverlap -Delete @($Save) -Keep @($fix, $g, $log)
   if (Test-Path -LiteralPath $Save) {
     if (-not (Test-Path -LiteralPath $Save -PathType Container) -or (Get-ChildItem -LiteralPath $Save -Force | Select-Object -First 1)) {
       throw "-Save must name a new or empty folder: $Save"
     }
   }
-  $keep += $Save
 }
-Assert-TestNoOverlap -Delete (@($log, $stage) + $data) -Keep $keep
-Assert-TestNoOverlap -Delete @($log) -Keep @($g)
 # The run's rate comes from a settings file of its own (below), which -Flip
 # rewrites: an extra that sets the file or a rate would override it.
 foreach ($e in $Env) {
@@ -79,17 +76,18 @@ if ($Sea60) { $Rate = 60 }
 $buildIni = Join-Path (Split-Path -Parent $env:PIRATES_TEST_EXE) "pirates.ini"
 function Get-IniHash { if (Test-Path -LiteralPath $buildIni) { (Get-FileHash -LiteralPath $buildIni -Algorithm SHA256).Hash } else { "none" } }
 $buildIniHash = Get-IniHash
+$stage = Get-TestStagePath $ud (@($fix, $log, $out, $Save) + $data)
+if ($Save) { $tmp = Get-TestStagePath $Save @($fix, $log, $out, $g, $stage, $Save) }
+Copy-TestStage $fix $stage
 
 # drive.ps1 sets the run's variables in this PowerShell: clear the last run's
 Get-ChildItem Env: | Where-Object { $_.Name -like "RECOMP_*" } | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
-Remove-Item -LiteralPath $log -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $log | Out-Null
-# The copy is made beside the old UDATA first, and replaces it only once whole.
-Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
-Copy-Item -Recurse -LiteralPath $fix $stage -ErrorAction Stop
-foreach ($x in $data) { Remove-Item -LiteralPath $x -Recurse -Force -ErrorAction SilentlyContinue }
-if (Test-Path -LiteralPath $ud) { throw "could not clear the old save: $ud (is the game still running?)" }
-Move-Item -LiteralPath $stage $ud -ErrorAction Stop
+try {
+  Remove-TestTree $log
+  New-Item -ItemType Directory -Force $log -ErrorAction Stop | Out-Null
+  foreach ($x in "TDATA", "CACHE", "UDATA") { Remove-TestTree (Join-Path $g $x) }
+  [IO.Directory]::Move($stage, $ud)
+} catch { throw "could not install fixture; completed copy at $stage : $_" }
 
 # The run's own settings file, in its log folder: the build's (its display
 # settings) with the sea's rate set to -Rate, given to the game as
@@ -109,11 +107,8 @@ if (-not (Select-String -LiteralPath $ini -Pattern "^sea_fps = $Rate$" -Quiet)) 
 # The save's UDATA, as it is now, into -Save: copied beside it, then moved in.
 function Save-Udata {
   if (-not $Save) { return }
-  $tmp = "$Save.partial-$PID"
-  Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
-  Copy-Item -Recurse -LiteralPath $ud $tmp -ErrorAction Stop
-  if (Test-Path -LiteralPath $Save) { Remove-Item -LiteralPath $Save -Force -ErrorAction Stop }   # empty, checked above
-  Move-Item -LiteralPath $tmp $Save -ErrorAction Stop
+  Copy-TestStage $ud $tmp
+  Publish-TestStage $tmp $Save
 }
 # PIRATES_TEST_DRY_RUN: stop here, before the game (tools/test/safe-paths.tests.ps1).
 if ($env:PIRATES_TEST_DRY_RUN) { Save-Udata; "dry run $Tag"; return }

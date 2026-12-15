@@ -25,16 +25,18 @@ $d = Join-Path $root "tools\test\drive.ps1"
 # folder is one plain name inside the runs folder and not in the test game,
 # which must be a marked test copy (drive.ps1 clears its UDATA, TDATA, CACHE).
 Assert-TestTag $Tag
+Assert-TestOverrides @($Env | Where-Object { $_ } | ForEach-Object { ($_ -split '=', 2)[0] })
 $g = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $root "..\testgame" })
 $runs = Get-TestFullPath $(if ($env:BATTLE60_RUNS) { $env:BATTLE60_RUNS } else { Join-Path $env:TEMP "battle60" })
 $o = Join-Path $runs $Tag
 Assert-TestInside $o $runs
 Assert-TestGame $g
-Assert-TestNoOverlap -Delete @($o) -Keep @($g)
+$out = Get-TestOutput $root
+Assert-TestLayout $g $out (Join-Path $out "saves") $Tag $o
 # drive.ps1 sets the run's variables in this PowerShell: clear the last run's
 Get-ChildItem Env: | Where-Object { $_.Name -like "RECOMP_*" } | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
-Remove-Item -LiteralPath $o -Recurse -Force -ErrorAction SilentlyContinue
-New-Item -ItemType Directory -Force $o | Out-Null
+Remove-TestTree $o
+New-Item -ItemType Directory -Force $o -ErrorAction Stop | Out-Null
 # PIRATES_TEST_DRY_RUN: stop here, before the game (tools/test/safe-paths.tests.ps1).
 if ($env:PIRATES_TEST_DRY_RUN) { "dry run $Tag"; return }
 $all = @("RECOMP_PIRATES_BTL_TEST=$o", "RECOMP_PIRATES_BATTLE_FPS=$Rate") + $Env

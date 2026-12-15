@@ -17,11 +17,11 @@
 # the desktop behind the others and never active, but real devices are read
 # again on the ports the script does not own (a pad in slot 2 reaches the game).
 param([string]$Cmd, [Parameter(ValueFromRemainingArguments = $true)][string[]]$Rest)
-$sp = $(if ($env:PIRATES_TEST_OUT) { $env:PIRATES_TEST_OUT } else { [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\..\..\testrun")) })
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot "..\.."))
 . (Join-Path $PSScriptRoot "safe-paths.ps1")
+$sp = Get-TestOutput $root
 $state = Join-Path $sp "drive_state.txt"
-$runs = Join-Path $sp "runs"; New-Item -ItemType Directory -Force $runs | Out-Null
+$runs = Join-Path $sp "runs"
 
 function Get-State { if (Test-Path $state) { $s = @{}; Get-Content $state | % { $k, $v = $_ -split '=', 2; $s[$k] = $v }; $s } else { @{} } }
 # The game this session started, or $null: the state's pid only counts while
@@ -51,17 +51,22 @@ switch ($Cmd) {
     # The tag names files in the work folder; the game folder's data is only
     # cleared in a marked test copy (safe-paths.ps1). Checked before anything.
     Assert-TestTag $tag
+    Assert-TestOverrides @($extra.Keys)
     $game = Get-TestFullPath $(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $PSScriptRoot "..\..\..\testgame" })
     if (-not $keep) { Assert-TestGame $game }
-    $s = Get-State; $old = Get-Game $s; if ($old) { $old | Stop-Process -Force -ErrorAction SilentlyContinue; $old.WaitForExit(5000) | Out-Null }
+    $saves = if ($saveDir) { Get-TestFullPath $saveDir } else { Join-Path $sp "saves" }
+    Assert-TestLayout $game $sp $saves $tag
+    New-Item -ItemType Directory -Force $runs, $saves -ErrorAction Stop | Out-Null
+    if (-not $env:PIRATES_TEST_DRY_RUN) {
+      $s = Get-State; $old = Get-Game $s; if ($old) { $old | Stop-Process -Force -ErrorAction SilentlyContinue; $old.WaitForExit(5000) | Out-Null }
+    }
     # One save folder for every run: the runtime keeps the emulated console's
     # identity (console.ini, its MAC address) there, and XAPI signs the game's
     # settings and saves per console. A folder per run is a new console per
     # run, and the game then calls the last run's settings "damaged".
-    $saves = if ($saveDir) { $saveDir } else { Join-Path $sp "saves" }; New-Item -ItemType Directory -Force $saves | Out-Null
     $env:RECOMP_SAVE_DIR = $saves
     $env:RECOMP_GAME_DIR = $game
-    if (-not $keep) { foreach ($d in "UDATA", "TDATA", "CACHE") { Remove-Item -LiteralPath (Join-Path $game $d) -Recurse -Force -ErrorAction SilentlyContinue } }
+    if (-not $keep) { foreach ($d in "UDATA", "TDATA", "CACHE") { Remove-TestTree (Join-Path $game $d) } }
     # PIRATES_TEST_DRY_RUN: stop here, before the game (safe-paths.tests.ps1).
     if ($env:PIRATES_TEST_DRY_RUN) { "dry run $tag"; return }
     if ($sound) { Remove-Item Env:RECOMP_MUTE -ErrorAction SilentlyContinue } else { $env:RECOMP_MUTE = "1" }
