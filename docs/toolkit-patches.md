@@ -1436,13 +1436,15 @@ Each one, with the reason it exists:
   folders and plans their destination names before moving the first one.
   If an inspection fails, it reports the path. A retry
   recovers saves from `game.partial` and `game.old`, keeping a second copy
-  beside the first as `.rescued`. If the disc ships its own save folder,
+  beside the first as `.rescued` and checking for name collisions even on
+  case-insensitive volumes. If the disc ships its own save folder,
   it is kept as `.disc` or the next numbered name free in both folders.
   A direct link to an external save directory moves as a link, including
   a relative link that resolves the same way from all three game folders.
+  Windows links can use 8.3 short names or different letter case.
   Recovery stops if it cannot list the contents at any depth, finds a link
   inside a save directory, or encounters a save link to a file or through
   an indirect path. It also refuses targets that overlap `game`, `game.old`,
-  `game.partial` or the disposable `build` folder. The three game folders
-  must be separate directories. If the builder cannot read the pending
-  source record, it leaves the interrupted publish in place.
+  `game.partial` or the disposable `build`, `tmp` and `zig-lib` folders.
+  The three game folders must be separate directories. If the builder cannot
+  read the pending source record, it leaves the interrupted publish in place.
