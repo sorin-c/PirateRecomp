@@ -46,7 +46,7 @@
 #endif
 
 extern ptrdiff_t g_xbox_mem_offset;
-const char *recomp_config_lookup(const char *env_name, const char *key);
+const char *recomp_config_path(void);
 int recomp_config_set(const char *key, const char *value);
 
 #define MEM32(a) (*(volatile uint32_t *)((uintptr_t)(uint32_t)(a) + g_xbox_mem_offset))
@@ -153,12 +153,13 @@ void sea60_test_frame(int active, int tick, int dt, int acc3, int dt_us, int rat
         char v[16];
         snprintf(v, sizeof v, "%u", flip[flip_next][1]);
         if (ff) fprintf(ff, "# flip sea_fps=%s\n", v);
-        /* Written to the settings file the run was given (sea.ps1 makes one
-         * per run, RECOMP_DISPLAY_CONFIG): a write that fails means the
-         * rate did not change, which the frames' rate column shows too. */
-        if (!recomp_config_set("sea_fps", v))
-            fprintf(stderr, "[SEA60] flip to sea_fps = %s could not be saved: the rate stays\n", v);
-        else
+        /* The setter updates memory before saving. Later frames' rate column
+         * shows the effective rate even if the save fails. */
+        if (!recomp_config_set("sea_fps", v)) {
+            const char *path = recomp_config_path();
+            fprintf(stderr, "[SEA60] flip to sea_fps = %s could not be saved to %s. See the rate column in frames.txt.\n",
+                    v, path ? path : "(no settings path)");
+        } else
             fprintf(stderr, "[SEA60] flip: sea_fps = %s\n", v);
         fflush(stderr);
         flip_next++;

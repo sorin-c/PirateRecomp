@@ -4,7 +4,7 @@
 #
 #   sea.ps1 -Tag t [-Rate 60|90|120|144|240|0] [-Sea60] [-Interp 2] [-Script accept|drift|burst|keys|idle]
 #           [-Pin "x y ms [heading speed]"] [-Poke "addr=value@ms,..."]
-#           [-NoShips] [-Flip "ms,..."] [-Keys ...] [-SailFirst s] [-Save dir]
+#           [-NoShips] [-Flip "ms=rate,..."] [-Keys ...] [-SailFirst s] [-Save dir]
 #           [-Sound] [VAR=value ...]
 #
 #   -Rate N    sail with sea_fps = N (0: unlocked); -Sea60 is -Rate 60; with
@@ -40,7 +40,10 @@ if (-not $env:SEA60_FIXTURE) { throw "set SEA60_FIXTURE to the UDATA folder of a
 # clears (the run's log folder, the staging copy, the test game's UDATA, TDATA
 # and CACHE) may be, hold or sit inside it, nor inside the -Save folder.
 Assert-TestTag $Tag
-Assert-TestOverrides @($Env | Where-Object { $_ } | ForEach-Object { ($_ -split '=', 2)[0] })
+# Validate names before comparing them: drive.ps1 passes them to Env:, which
+# interprets path separators and wildcards.
+$extraNames = @($Env | Where-Object { $_ } | ForEach-Object { ($_ -split '=', 2)[0] })
+Assert-TestOverrides $extraNames
 $fix = Get-TestFullPath $env:SEA60_FIXTURE
 $ud = Join-Path $g "UDATA"
 $data = "UDATA", "TDATA", "CACHE" | ForEach-Object { Join-Path $g $_ }
@@ -66,16 +69,34 @@ if ($Save) {
 }
 # The run's rate comes from a settings file of its own (below), which -Flip
 # rewrites: an extra that sets the file or a rate would override it.
-foreach ($e in $Env) {
-  if ($e -and ($e -split '=', 2)[0] -in "RECOMP_DISPLAY_CONFIG", "RECOMP_PIRATES_SEA_FPS", "RECOMP_PIRATES_SEA_60", "RECOMP_PIRATES_GAME_FPS") {
-    throw "$(($e -split '=', 2)[0]) cannot be given here: the run's rate is -Rate (and -Flip), in the run's own settings file"
+foreach ($name in $extraNames) {
+  if ($name -in "RECOMP_DISPLAY_CONFIG", "RECOMP_PIRATES_SEA_FPS", "RECOMP_PIRATES_SEA_60", "RECOMP_PIRATES_GAME_FPS") {
+    throw "$name cannot be given here: the run's rate is -Rate (and -Flip), in the run's own settings file"
   }
 }
 if ($Sea60) { $Rate = 60 }
-# The build's own settings file, which the run must leave as it is.
-$buildIni = Join-Path (Split-Path -Parent $env:PIRATES_TEST_EXE) "pirates.ini"
-function Get-IniHash { if (Test-Path -LiteralPath $buildIni) { (Get-FileHash -LiteralPath $buildIni -Algorithm SHA256).Hash } else { "none" } }
-$buildIniHash = Get-IniHash
+# Keep the build out of all cleanup and output paths. Assert-TestLayout above
+# already checks for junctions in the run path and its contents.
+$exe = Get-TestFullPath $env:PIRATES_TEST_EXE
+$buildIni = Join-Path (Split-Path -Parent $exe) "pirates.ini"
+Assert-TestRealPath $exe
+Assert-TestRealPath $buildIni
+Assert-TestNoOverlap -Delete (@($log, $out, $Save) + $data) -Keep @($exe, $buildIni)
+function Get-IniHash {
+  if (Test-Path -LiteralPath $buildIni -ErrorAction Stop) {
+    (Get-FileHash -LiteralPath $buildIni -Algorithm SHA256 -ErrorAction Stop).Hash
+  } else { "none" }
+}
+$lines = @()
+try {
+  $buildIniHash = Get-IniHash
+  if ($buildIniHash -ne "none") { $lines = @(Get-Content -LiteralPath $buildIni -ErrorAction Stop) }
+} catch { throw "could not read the build's settings file $buildIni : $_" }
+# The runtime stores at most 64 keys. Put the controlled settings first,
+# using the last game_fps definition as the runtime does for duplicates.
+$gameFps = $lines | Where-Object { $_ -cmatch '^\s*game_fps\s*=' } | Select-Object -Last 1
+if (-not $gameFps) { $gameFps = "game_fps = 30" }
+$lines = @("sea_fps = $Rate", "sea_60 = 0", $gameFps) + @($lines | Where-Object { $_ -notmatch '^\s*(sea_fps|sea_60|game_fps)\s*=' })
 $stage = Get-TestStagePath $ud (@($fix, $log, $out, $Save) + $data)
 if ($Save) { $tmp = Get-TestStagePath $Save @($fix, $log, $out, $g, $stage, $Save) }
 Copy-TestStage $fix $stage
@@ -84,7 +105,7 @@ Copy-TestStage $fix $stage
 Get-ChildItem Env: | Where-Object { $_.Name -like "RECOMP_*" } | ForEach-Object { Remove-Item -LiteralPath "Env:$($_.Name)" }
 try {
   Remove-TestTree $log
-  New-Item -ItemType Directory -Force $log -ErrorAction Stop | Out-Null
+  New-Item -ItemType Directory -Path $log -ErrorAction Stop | Out-Null
   foreach ($x in "TDATA", "CACHE", "UDATA") { Remove-TestTree (Join-Path $g $x) }
   [IO.Directory]::Move($stage, $ud)
 } catch { throw "could not install fixture; completed copy at $stage : $_" }
@@ -94,15 +115,13 @@ try {
 # RECOMP_DISPLAY_CONFIG. -Flip's changes are written there (sea60_test.c), so
 # the build's own pirates.ini is never changed by a run.
 $ini = Join-Path $log "pirates.ini"
-$lines = @()
-if (Test-Path -LiteralPath $buildIni) {
-  $lines = @(Get-Content -LiteralPath $buildIni | Where-Object { $_ -notmatch '^\s*(sea_fps|sea_60)\s*=' })
-}
-# game_fps present: the start-up upgrade of a file from before it stays off.
-if (-not ($lines | Where-Object { $_ -match '^\s*game_fps\s*=' })) { $lines += "game_fps = 30" }
-$lines += "sea_fps = $Rate", "sea_60 = 0"
-[IO.File]::WriteAllText($ini, (($lines -join "`r`n") + "`r`n"))
-if (-not (Select-String -LiteralPath $ini -Pattern "^sea_fps = $Rate$" -Quiet)) { throw "could not make the run's settings file $ini" }
+try {
+  $file = [IO.File]::Open($ini, 'CreateNew', 'Write')
+  try {
+    $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join "`r`n") + "`r`n")
+    $file.Write($bytes, 0, $bytes.Length)
+  } finally { $file.Dispose() }
+} catch { throw "could not make the run's settings file $ini : $_" }
 
 # The save's UDATA, as it is now, into -Save: copied beside it, then moved in.
 function Save-Udata {
