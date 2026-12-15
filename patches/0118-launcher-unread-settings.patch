@@ -1,0 +1,115 @@
+diff --git a/src/config/recomp_config.c b/src/config/recomp_config.c
+--- a/src/config/recomp_config.c
++++ b/src/config/recomp_config.c
+@@ -810,9 +810,12 @@ int recomp_settings_read(const char *path, RecompSettings *s)
+         return 0;
+     recomp_settings_defaults(s);
+ 
++    errno = 0;
+     f = fopen(path, "rb");
+-    if (!f)
++    if (!f) {
++        s->unread = errno != ENOENT;
+         return 0;
++    }
+ 
+     /* The table is the lookup path's; borrow it, then put it back, so a
+      * launcher reading a file does not disturb a runtime that has
+@@ -828,6 +831,7 @@ int recomp_settings_read(const char *path, RecompSettings *s)
+         g_entry_count = saved_count;
+         g_loaded = saved_loaded;
+         recomp_settings_defaults(s);
++        s->unread = 1;
+         return 0;
+     }
+     fclose(f);
+@@ -1297,6 +1301,9 @@ static int settings_write(const char *path, const RecompSettings *s, int create_
+ 
+ int recomp_settings_write(const char *path, const RecompSettings *s)
+ {
++    /* Defaults that stand in for a file nobody could read. */
++    if (s && s->unread)
++        return 0;
+     return settings_write(path, s, 0);
+ }
+ 
+diff --git a/src/config/recomp_config.h b/src/config/recomp_config.h
+--- a/src/config/recomp_config.h
++++ b/src/config/recomp_config.h
+@@ -341,6 +341,9 @@ typedef struct RecompSettings {
+     char syslink_code[64];      /* the session's join code; empty for none */
+     int  syslink_upnp;          /* host: ask the router to forward the port */
+     char syslink_remote[256];   /* udp, by hand: the other end's address */
++    /* Set by a read of a file that is there but could not be read: the rest
++     * is the defaults, and recomp_settings_write refuses to save it. */
++    int   unread;
+ } RecompSettings;
+ 
+ /* The port a System Link host listens on when nobody chooses one. The same
+@@ -384,7 +387,8 @@ void recomp_settings_set_title_dir(const char *dir);
+ /* Read the file at `path` into `s`, starting from the defaults. Absent
+  * keys keep their default, so an older file gains new settings rather
+  * than losing them. Returns 0 if the file could not be opened, or a read
+- * of it failed part-way; `s` then holds the defaults. */
++ * of it failed part-way; `s` then holds the defaults, with `unread` set
++ * unless there was simply no file. */
+ int  recomp_settings_read(const char *path, RecompSettings *s);
+ 
+ /* Write `s` to `path`, comments and all, creating the directories above
+diff --git a/src/launcher/launcher.c b/src/launcher/launcher.c
+--- a/src/launcher/launcher.c
++++ b/src/launcher/launcher.c
+@@ -2667,6 +2667,8 @@ static int settings_save(void)
+ {
+     char path[1024];
+ 
++    if (g_settings.unread)      /* the defaults, not the player's */
++        return 0;
+ #ifdef LAUNCHER_NO_WIDESCREEN
+     /* Not offered, so not left on by an older file either. */
+     g_settings.widescreen = 0;
+@@ -3056,8 +3058,35 @@ static void rows_for_tab(void)
+         g_sel = g_rows_on_tab ? g_rows_on_tab - 1 : 0;
+ }
+ 
++/* Before a save: settings that could not be read when they were loaded are
++ * read again. Either way the player is told and nothing is saved yet, since
++ * what the rows showed until now was not theirs. */
++static int settings_ready(void)
++{
++    char ini[1024];
++
++    if (!g_settings.unread)
++        return 1;
++    settings_load();
++    build_rows();
++    rows_for_tab();
++    if (!recomp_settings_path(g_title_id, ini, sizeof ini))
++        snprintf(ini, sizeof ini, "the settings file");
++    if (g_settings.unread)
++        snprintf(g_save_error, sizeof g_save_error,
++                 "Your settings could not be read from %s. Close any program that has "
++                 "it open, then try again.", ini);
++    else
++        snprintf(g_save_error, sizeof g_save_error,
++                 "Your settings could not be read before. They are loaded now: check "
++                 "them, then try again.");
++    return 0;
++}
++
+ static void do_play(void)
+ {
++    if (!settings_ready())
++        return;
+     /* Not started on settings it could not save: the game would read the
+      * old ones. What was chosen stays, for another try. */
+     if (!settings_save()) {
+@@ -5444,6 +5473,8 @@ static void bf_change(const char *dir)
+         return;
+     }
+     /* What is chosen but not yet written goes too. */
++    if (!settings_ready())
++        return;
+     if (!settings_save()) {
+         snprintf(g_save_error, sizeof g_save_error,
+                  "Your settings could not be saved, so the game stays where it is.");

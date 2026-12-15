@@ -1476,3 +1476,14 @@ Each one, with the reason it exists:
   the default.
   `tests/config_write` checks every failure leaves the file as it was
   (CI: "Settings file tests").
+- **0118-launcher-unread-settings** (`src/config/recomp_config.c`,
+  `src/config/recomp_config.h`, `src/launcher/launcher.c`). If the settings
+  file could not be read when the launcher opened (another program had it
+  locked), the launcher showed the defaults, and Play wrote them over the
+  player's own settings once the file was free again. `recomp_settings_read`
+  now marks such settings as unread and `recomp_settings_write` refuses to
+  save them. Play (and moving the build folder) reads the file again first,
+  shows what it holds and asks for another press; while it still cannot be
+  read, the launcher names the file and nothing is saved or started. With no
+  file at all the launcher makes one, as before. `tests/config_write` covers
+  the read and the refusal.

@@ -39,8 +39,9 @@
  * (fopen with "r") from when it was armed, so the second read of a save can
  * fail while the first succeeds. */
 enum { F_NONE, F_OPEN, F_SEEK_END, F_SEEK_SET, F_TELL, F_ALLOC, F_SHORT,
-       F_GROW, F_APPEAR, F_LINK_UNSUPPORTED, F_LINK_DENIED, F_LINK_APPEAR, F_TMP };
-static int t_fail = F_NONE, t_nth = 1, t_opens;
+       F_GROW, F_APPEAR, F_LINK_UNSUPPORTED, F_LINK_DENIED, F_LINK_APPEAR, F_TMP,
+       F_LINE };
+static int t_fail = F_NONE, t_nth = 1, t_opens, t_lines;
 static FILE *t_file;            /* the stream the armed failure is for */
 static const char *t_path;
 static char t_diagnostic[256];
@@ -64,6 +65,7 @@ static void arm(int what, int nth)
     t_fail = what;
     t_nth = nth;
     t_opens = 0;
+    t_lines = 0;
     t_file = NULL;
     t_path = NULL;
     t_diagnostic[0] = '\0';
@@ -142,6 +144,14 @@ static size_t t_fread(void *p, size_t sz, size_t n, FILE *f)
         n /= 2;
     return fread(p, sz, n, f);
 }
+/* A read line by line that stops on an error after the first line. */
+static char *t_fgets(char *p, int n, FILE *f)
+{
+    if (t_armed(f, F_LINE) && t_lines++)
+        return NULL;
+    return fgets(p, n, f);
+}
+static int t_ferror(FILE *f) { return t_armed(f, F_LINE) || ferror(f); }
 static int t_fclose(FILE *f)
 {
     if (f && f == t_file)
@@ -182,6 +192,9 @@ static int t_link(const char *from, const char *to)
 #define fread  t_fread
 #define malloc t_malloc
 #define fclose t_fclose
+#define fgets  t_fgets
+#undef ferror
+#define ferror t_ferror
 #define fprintf t_fprintf
 #define RECOMP_TITLE_SETTINGS_FILE "test_config_write.ini"
 #include "recomp_config.c"
@@ -191,6 +204,8 @@ static int t_link(const char *from, const char *to)
 #undef fread
 #undef malloc
 #undef fclose
+#undef fgets
+#undef ferror
 #undef fprintf
 #undef _fdopen
 #undef fdopen
@@ -497,6 +512,37 @@ static void launcher_tmp_failure(void)
     arm(F_NONE, 1);
 }
 
+/* The launcher opens while the file cannot be read, and Play is pressed once
+ * it can: the defaults it showed must not be written over the player's file. */
+static void launcher_first_read(void)
+{
+    static const struct { int what; const char *name; } cases[] = {
+        { F_OPEN, "first open refused" }, { F_LINE, "first read stops part way" },
+    };
+    char what[200], v[64];
+    RecompSettings s;
+    size_t i;
+
+    printf("Launcher opened on a file it cannot read:\n");
+    for (i = 0; i < sizeof cases / sizeof cases[0]; i++) {
+        put(k_launcher);
+        arm(cases[i].what, 1);
+        check(recomp_settings_read(g_ini, &s) == 0 && s.unread, cases[i].name);
+        arm(F_NONE, 1);
+        snprintf(what, sizeof what, "%s: the defaults are not saved over the file", cases[i].name);
+        check(recomp_settings_write(g_ini, &s) == 0 &&
+              file_equals(k_launcher, strlen(k_launcher)), what);
+        snprintf(what, sizeof what, "%s: read again, the player's settings are saved", cases[i].name);
+        check(recomp_settings_read(g_ini, &s) == 1 && !s.unread &&
+              strcmp(s.frame_cap, "vsync") == 0 && recomp_settings_write(g_ini, &s) == 1 &&
+              recomp_settings_read(g_ini, &s) == 1 && strcmp(s.frame_cap, "vsync") == 0 &&
+              recomp_settings_title_value(g_ini, "sea_fps", v, sizeof v) == 2 && strcmp(v, "120") == 0, what);
+    }
+    remove(g_ini);
+    check(recomp_settings_read(g_ini, &s) == 0 && !s.unread && recomp_settings_write(g_ini, &s) == 1 &&
+          get() != NULL, "no file at all: the launcher makes one");
+}
+
 static void launcher_second_read(void)
 {
     static const struct { int what; const char *name; } cases[] = {
@@ -614,6 +660,7 @@ int main(int argc, char **argv)
 #if !defined(_WIN32)
     create_without_hard_links();
 #endif
+    launcher_first_read();
     launcher_second_read();
     launcher_tmp_failure();
     if (remove(g_ini) || chdir("..") || rmdir(dir)) {
