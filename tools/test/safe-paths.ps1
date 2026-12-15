@@ -161,6 +161,12 @@ function Get-TestExecutable([string]$Root) {
   if (-not $env:PIRATES_TEST_DRY_RUN -and -not (Test-Path -LiteralPath $exe -PathType Leaf)) {
     throw "test executable is not a file: $exe"
   }
+  # The same for the build's settings: the probe writes over its folder's files.
+  $ini = Join-Path (Split-Path -Parent $exe) "pirates.ini"
+  if ((Test-Path -LiteralPath $ini -PathType Leaf) -and
+      (Select-String -LiteralPath $ini -Pattern '^\s*test_probe\s*=\s*[^\s#;]' -Quiet)) {
+    throw "test_probe is set in $ini : clear it there, and give RECOMP_PIRATES_TEST_PROBE=<folder> for a run that needs it"
+  }
   $exe
 }
 
@@ -189,27 +195,44 @@ function Assert-TestLayout($Game, $Out, $Saves, $Tag, $Log, $Export) {
   }
 }
 
-$TestRuntimePaths = @('RECOMP_PIRATES_SEA60_TEST', 'RECOMP_PIRATES_BTL_TEST', 'RECOMP_PIRATES_TAV_TEST',
-                      'RECOMP_PIRATES_CAM_LOG', 'RECOMP_PIRATES_LAND_LOG', 'RECOMP_PIRATES_SNEAK_LOG',
-                      'RECOMP_PIRATES_DUEL_DUMP', 'RECOMP_AUDIO_CAPTURE', 'RECOMP_USER_DIR',
-                      'RECOMP_HDD_DIR', 'RECOMP_INPUT_CONFIG')
+# Where the game writes a test's output. sea.ps1 and battle.ps1 own the first
+# two; the others may be given for a run, outside the test game and the fixture.
+$TestOwnedPaths = @('RECOMP_PIRATES_SEA60_TEST', 'RECOMP_PIRATES_BTL_TEST', 'RECOMP_USER_DIR',
+                    'RECOMP_HDD_DIR', 'RECOMP_INPUT_CONFIG')
+$TestLogPaths = @('RECOMP_PIRATES_TAV_TEST', 'RECOMP_PIRATES_CAM_LOG', 'RECOMP_PIRATES_LAND_LOG',
+                  'RECOMP_PIRATES_SNEAK_LOG', 'RECOMP_PIRATES_DUEL_DUMP', 'RECOMP_PIRATES_TEST_PROBE',
+                  'RECOMP_AUDIO_CAPTURE')
 
 function Assert-TestOverrides([string[]]$Assignments) {
   foreach ($assignment in $Assignments) {
     if (-not $assignment) { continue }
-    $name = ($assignment -split '=', 2)[0]
+    $name, $value = $assignment -split '=', 2
     if ($name -notmatch '^[A-Za-z_][A-Za-z_0-9]*\z' -or $name -like 'PIRATES_TEST_*' -or
-        $name -in $TestRuntimePaths -or
+        $name -in $TestOwnedPaths -or
         $name -in 'RECOMP_GAME_DIR', 'RECOMP_SAVE_DIR', 'RECOMP_SHOT_REQUEST', 'RECOMP_INPUT_LIVE') {
       throw "invalid test override '$assignment'; use the test script options for managed paths"
+    }
+    if ($name -in $TestLogPaths -and $value) {
+      # The game resolves a relative path from its own folder, not this one.
+      if (-not [IO.Path]::IsPathRooted($value)) { throw "invalid test override '$assignment'; give a full path" }
+      $keep = @($(if ($env:PIRATES_TEST_GAME) { $env:PIRATES_TEST_GAME } else { Join-Path $PSScriptRoot "..\..\..\testgame" }), $env:SEA60_FIXTURE) |
+        Where-Object { $_ }
+      foreach ($k in $keep) {
+        if (Test-TestPathOverlap (Get-TestFullPath $value) (Get-TestFullPath $k)) {
+          throw "invalid test override '$assignment'; it would write into $k"
+        }
+      }
     }
   }
 }
 
-function Assert-TestInheritedPaths {
-  foreach ($name in $TestRuntimePaths) {
+# One left in the shell from an earlier run would write over that run's files.
+function Assert-TestInheritedPaths([string[]]$Given) {
+  foreach ($name in $TestOwnedPaths + $TestLogPaths) {
     $value = [Environment]::GetEnvironmentVariable($name)
-    if ($value) { Assert-TestOverrides "$name=$value" }
+    if ($value -and $name -notin $Given) {
+      throw "$name=$value is left in this shell: clear it (Remove-Item Env:$name), or give a log path again for this run"
+    }
   }
 }
 

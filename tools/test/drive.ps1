@@ -72,7 +72,7 @@ switch ($Cmd) {
     # cleared in a marked test copy (safe-paths.ps1). Checked before anything.
     Assert-TestTag $tag
     Assert-TestOverrides @($extra.Keys | ForEach-Object { "$_=$($extra[$_])" })
-    Assert-TestInheritedPaths
+    Assert-TestInheritedPaths @($extra.Keys)
     $exe = Get-TestExecutable $root
     if (-not $keep) { Assert-TestGame $game }
     $saves = if ($saveDir) { Get-TestFullPath $saveDir } else { Join-Path $sp "saves" }
