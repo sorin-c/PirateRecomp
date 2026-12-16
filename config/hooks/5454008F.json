@@ -518,12 +518,20 @@
    "note": "sea labels: the label's width, kept for its town or ship"
   },
   {
-   "address": "0x00082803",
-   "note": "sea labels: a town counts as on the screen while its label reaches it"
+   "address": "0x00082A83",
+   "note": "sea labels: a town's label is drawn while it reaches the screen"
+  },
+  {
+   "address": "0x00082E9D",
+   "note": "sea labels: ... and no more than that: not seen, no fort, no ships"
+  },
+  {
+   "address": "0x0008338D",
+   "note": "sea labels: ... nor the nearest town"
   },
   {
    "address": "0x00080090",
-   "note": "sea labels: a ship counts as on the screen while its label reaches it"
+   "note": "sea labels: a ship off the screen, its label drawn again while it reaches it"
   },
   {
    "address": "0x0005E3D0",
