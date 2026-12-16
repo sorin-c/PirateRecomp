@@ -951,7 +951,12 @@ static int pirates_sea_label_scale(void)
  * A label is always drawn at the set size or not at all, never between:
  * one whose console-size box reaches the edge of the screen, where the
  * game leaves its pieces out, is left out (smaller, those gaps would show
- * inside the screen). At 0% every label is left out. */
+ * inside the screen). At 0% every label is left out.
+ *
+ * All this is only for 0% and for sea_label_edge_snap = 1 (the console's
+ * labels at the edges). Else a label is scaled as the game lays it out,
+ * where which label a piece is of is known (g_sealbl, below). */
+static int sealbl_edge_snap(void);
 #define PIRATES_LABELS_MAX   48
 #define PIRATES_LABEL_MATCH  32.0f      /* buffer px a label may move in a frame */
 #define PIRATES_LABEL_EDGE   4.0f       /* px from the edge where a label is left out */
@@ -1277,8 +1282,9 @@ static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned 
     int sheet, font, piece = 0, a = 0, b = 1, i, j, k;
     unsigned q;
 
-    if (g_lbl_pct == 100)
-        return 0;                            /* the console's size: as drawn */
+    if (g_lbl_pct == 100 || (g_lbl_pct > 0 && !sealbl_edge_snap()))
+        return 0;                            /* the console's size, or scaled as it
+                                              * is laid out (g_sealbl, below) */
     /* Sailing, not the town sneak, and not with the map at sea up (it shows
      * the same labels over its towns; sub_00091170 draws it when 0x4D65E4
      * is set and 0x4D660C is not, read here as it reads them this frame). */
@@ -3928,34 +3934,46 @@ static void parch_move(uint32_t va)
  *      could fire or send a ship (0x82E8C on): 0x82E9D and 0x8338D take
  *      the game's own branches around that.
  *    - A ship: with it on the screen the game rolls for shots and hails,
- *      sounds a sighting and moves it on. So its answer at 0x80090 stays,
- *      and the hook draws the label of the frame before again, at the
- *      ship's place now. One coming in from an edge gets its label from
- *      the game, when its place is on the screen.
+ *      sounds a sighting and moves it on. For one off the screen 0x80090
+ *      lets the game make and draw its name's label (the call at 0x80382),
+ *      and at 0x80390, next after it, puts back all that this changed and
+ *      takes the game's way out there. Its other label, what the sighting
+ *      says (0x80EC4), is drawn again as it was: the sighting waits.
+ *
+ * sea_label_scale: each piece, and the name, is an object of the engine
+ * with a place (+0x70) and a scale (+0x7C). Both are set about the label's
+ * tip as the piece is placed, so the engine leaves out only what is off the
+ * screen at that size, and the label is cut by the edge at any size. The
+ * scale is a whole number of 256ths, so the pieces still meet exactly.
  *
  * sea_label_edge_snap = 1 (RECOMP_PIRATES_SEA_LABEL_EDGE_SNAP) keeps both
- * as on the console. */
-#define SEALBL_HALF_W  60.0   /* half a label's width until it has been drawn */
-#define SEALBL_HALF_H  30.0   /* from its place to its top or its tip, and some */
+ * as on the console, and the scaled labels hidden near the edge (g_lbl). */
+#define SEALBL_HALF_W  200.0  /* more than half of any label's width, px */
+#define SEALBL_HALF_H  60.0   /* and than from its place to its top or tip */
 
 extern void sub_0007F0F0(void);
 
-/* A ship's label as last drawn (it has two, one for each of its calls). */
+/* What a ship's sighting says, as last drawn (the call at 0x80EC4). */
 struct sealbl_ship {
-    uint32_t frame;       /* g_pirates_sailing_frame_no then */
+    int      drawn;
     uint32_t colour, scale;
     int32_t  dy, z;       /* its place: south of the ship, and up */
-    uint16_t half;        /* half its width, px; 0 none */
+    int16_t  who[6];      /* the ship and its sighting then */
     char     text[256];
 };
 
 static struct {
     int   in_draw;        /* inside sub_0007F0F0, its place known */
     float fx, fy;         /* the part of a pixel the game dropped */
-    uint16_t town_half[64];    /* half the last label, px; 0 none */
+    float tip_x, tip_z;   /* its tip, from the middle of the screen, up */
+    float scale;          /* its scale: sea_label_scale */
+    int   scaled;         /* some piece has been scaled */
     int      town_only;        /* this town (+ 1) gets its label and no more */
     uint32_t town_4C730C;      /* what drawing it would change */
-    struct sealbl_ship ship[256][2];
+    int      ship_only;        /* this ship (+ 1) gets its label and no more */
+    uint32_t ship_4C730C, ship_49C250, ship_flags, ship_xy;
+    uint16_t ship_sighting;
+    struct sealbl_ship ship[256];
 } g_sealbl;
 
 static int sealbl_snap(void)
@@ -4012,17 +4030,17 @@ static int sealbl_project(double x, double y, double z, double *nx, double *ny)
     return fabs(*nx) < 1000.0 && fabs(*ny) < 1000.0;
 }
 
-/* Whether a label at this place, half px wide each way, reaches the screen. */
-static int sealbl_reaches(double x, double y, double z, unsigned half)
+/* Whether a label at this place can reach the screen. */
+static int sealbl_reaches(double x, double y, double z)
 {
     double nx, ny, w = S60_MEM32(0x0040EA38u), h = S60_MEM32(0x0040EA3Cu);
-    double hw = half ? (double)half : SEALBL_HALF_W;
 
     if (!sealbl_project(x, y, z, &nx, &ny))
         return 0;
     nx *= w;
     ny = (1.0 - ny) * h;
-    return nx > -hw && nx < w + hw && ny > -SEALBL_HALF_H && ny < h + SEALBL_HALF_H;
+    return nx > -SEALBL_HALF_W && nx < w + SEALBL_HALF_W &&
+           ny > -SEALBL_HALF_H && ny < h + SEALBL_HALF_H;
 }
 
 static int sealbl_log(void)
@@ -4031,16 +4049,6 @@ static int sealbl_log(void)
     if (log < 0)
         log = recomp_config_bool("RECOMP_PIRATES_SEA_LABEL_LOG", "sea_label_log", 0);
     return log;
-}
-
-/* The float at a guest address, d added. */
-static void sealbl_add(uint32_t va, float d)
-{
-    float f;
-    uint8_t *p = (uint8_t *)((uintptr_t)va + g_xbox_mem_offset);
-    memcpy(&f, p, 4);
-    f += d;
-    memcpy(p, &f, 4);
 }
 
 /* The part dropped from v to the whole number n, in 256ths; 0 when n is
@@ -4093,79 +4101,141 @@ static void sealbl_off_screen(void)
     sealbl_put(g_esp + 0x10u, (float)ny);
 }
 
-/* At 0x7F1A5: a label's name is ebp px wide, its box 10 more each way. Kept
- * for its town or ship, whose number the caller has in its frame: that
- * starts at [esp+0x44], past sub_0007F0F0's return address at [esp+0x2C] and
- * the name, x, y, z and colour it was called with. */
-static void sealbl_width(void)
+/* At 0x7F1E4, before a label's first piece: its place, ebx and edi + esi,
+ * esi half its name's height. Its tip is 10 px under that (the pointer, 8 px
+ * high, starts 2 px under). */
+static void sealbl_tip(void)
 {
-    uint32_t ra = (uint32_t)S60_MEM32(g_esp + 0x2Cu), i;
-    uint16_t half;
+    int pct = g_lbl_pct;
 
-    if (g_ebp > 1000u)
-        return;
-    half = (uint16_t)(g_ebp / 2u + 12u);
-    if (ra == 0x00082DAAu) {
-        i = (uint32_t)S60_MEM32(g_esp + 0x44u + 0x1Cu);
-        if (i < 64u)
-            g_sealbl.town_half[i] = half;
-    } else if (ra == 0x00080387u || ra == 0x00080EC9u) {
-        struct sealbl_ship *l;
-        const char *text = (const char *)((uintptr_t)(uint32_t)S60_MEM32(g_esp + 0x30u) + g_xbox_mem_offset);
-        size_t n;
-
-        i = (uint32_t)S60_MEM32(g_esp + 0x44u + 0x20u);
-        if (i >= 256u)
-            return;
-        l = &g_sealbl.ship[i][ra == 0x00080EC9u];
-        l->half = 0;
-        n = strnlen(text, sizeof l->text);
-        if (n >= sizeof l->text)
-            return;
-        memcpy(l->text, text, n + 1);
-        l->frame = g_pirates_sailing_frame_no;
-        l->dy = S60_MEM32(g_esp + 0x38u) - S60_MEM32(i * 0x45Cu + 0x004564C0u) / 2000;
-        l->z = S60_MEM32(g_esp + 0x3Cu);
-        l->colour = (uint32_t)S60_MEM32(g_esp + 0x40u);
-        l->scale = (uint32_t)S60_MEM32(0x0049C250u);
-        l->half = half;
-    }
+    g_sealbl.tip_x = (float)((int32_t)g_ebx - S60_MEM32(0x0040EA38u) / 2);
+    g_sealbl.tip_z = (float)(S60_MEM32(0x0040EA3Cu) / 2 - ((int32_t)g_edi + 2 * (int32_t)g_esi + 10));
+    g_sealbl.scale = 1.0f;
+    if (pct > 0 && pct < 100 && !sealbl_edge_snap())
+        g_sealbl.scale = (float)((pct * 256 + 50) / 100) / 256.0f;
 }
 
-/* At 0x80090 with the ship (ebx, number [esp+0x20]) off the screen: the
- * labels it had in the frame before, while they reach the screen. */
-static void sealbl_ship_again(void)
+/* A label's piece is placed, x at vx and z (up) at vz. */
+static void sealbl_move(uint32_t vx, uint32_t vz)
+{
+    float s = g_sealbl.scale;
+
+    sealbl_put(vx, g_sealbl.tip_x + (sealbl_float(vx) - g_sealbl.tip_x) * s + g_sealbl.fx);
+    sealbl_put(vz, g_sealbl.tip_z + (sealbl_float(vz) - g_sealbl.tip_z) * s - g_sealbl.fy);
+}
+
+/* The scale of a piece, at va. Sprites are kept and used again: one that is
+ * not a label's now gets back what a label took. */
+static void sealbl_piece_scale(uint32_t va)
+{
+    float s = g_sealbl.in_draw ? g_sealbl.scale : 1.0f;
+
+    if (s != 1.0f)
+        g_sealbl.scaled = 1;
+    if (g_sealbl.scaled && sealbl_float(va) != s)
+        sealbl_put(va, s);
+}
+
+static void sealbl_who(uint32_t ship, int16_t who[6])
+{
+    static const uint32_t at[6] = { 0x4564B0u, 0x4564B2u, 0x4564B4u, 0x4564B6u, 0x4564E8u,
+                                    0x4564FCu /* how far its sighting is */ };
+    int k;
+    for (k = 0; k < 6; k++)
+        who[k] = *(volatile int16_t *)((uintptr_t)(ship + at[k]) + g_xbox_mem_offset);
+}
+
+/* At 0x7F1A5: what sub_0007F0F0 was called with (the name, x, y, z, colour)
+ * is at [esp+0x30], past its return address; the caller's frame starts at
+ * [esp+0x44]. A sighting's words are kept for its ship. */
+static void sealbl_keep(void)
+{
+    uint32_t i = (uint32_t)S60_MEM32(g_esp + 0x44u + 0x20u);
+    const char *text = (const char *)((uintptr_t)(uint32_t)S60_MEM32(g_esp + 0x30u) + g_xbox_mem_offset);
+    struct sealbl_ship *l;
+    size_t n;
+
+    if (S60_MEM32(g_esp + 0x2Cu) != 0x00080EC9 || i >= 256u)
+        return;
+    l = &g_sealbl.ship[i];
+    n = strnlen(text, sizeof l->text);
+    l->drawn = n < sizeof l->text;
+    if (!l->drawn)
+        return;
+    memcpy(l->text, text, n + 1);
+    l->dy = S60_MEM32(g_esp + 0x38u) - S60_MEM32(i * 0x45Cu + 0x004564C0u) / 2000;
+    l->z = S60_MEM32(g_esp + 0x3Cu);
+    l->colour = (uint32_t)S60_MEM32(g_esp + 0x40u);
+    l->scale = (uint32_t)S60_MEM32(0x0049C250u);
+    sealbl_who(i * 0x45Cu, l->who);
+}
+
+/* At 0x80090: al is whether the ship (ebx, number [esp+0x20]) is on the
+ * screen. One off it whose name can reach it goes on as if it were. */
+static void sealbl_ship_begin(void)
 {
     uint32_t i = (uint32_t)S60_MEM32(g_esp + 0x20u);
-    int32_t x = S60_MEM32(g_ebx + 0x004564BCu) / 2000, y = S60_MEM32(g_ebx + 0x004564C0u) / 2000;
-    int k;
+    double x, y;
 
+    g_sealbl.ship_only = 0;
     if (i >= 256u || g_ebx != i * 0x45Cu)
         return;
-    for (k = 0; k < 2; k++) {
-        const struct sealbl_ship *l = &g_sealbl.ship[i][k];
+    if (g_eax & 0xFFu) {
+        g_sealbl.ship[i].drawn = 0;          /* until it is in this frame */
+        return;
+    }
+    if (sealbl_edge_snap())
+        return;
+    x = S60_MEM32(g_ebx + 0x004564BCu) / 2000;
+    y = S60_MEM32(g_ebx + 0x004564C0u) / 2000;
+    if (!sealbl_reaches(x, y - 1000.0, 1000.0))
+        return;
+    g_sealbl.ship_only = (int)i + 1;
+    g_sealbl.ship_4C730C = PM_MEM32(0x004C730Cu);
+    g_sealbl.ship_49C250 = PM_MEM32(0x0049C250u);
+    g_sealbl.ship_flags = PM_MEM32(g_ebx + 0x00456508u);
+    g_sealbl.ship_xy = PM_MEM32(g_ebx + 0x00456514u);
+    g_sealbl.ship_sighting = *(volatile uint16_t *)((uintptr_t)(g_ebx + 0x004564FCu) + g_xbox_mem_offset);
+    g_eax |= 1u;
+}
+
+/* At 0x80390, the name's label drawn: everything as it was, the sighting's
+ * words again if they are still this ship's, and out (eax & 0x400000). */
+static void sealbl_ship_end(void)
+{
+    uint32_t i = (uint32_t)S60_MEM32(g_esp + 0x20u);
+    const struct sealbl_ship *l;
+    int16_t who[6];
+
+    if (!g_sealbl.ship_only || g_sealbl.ship_only != (int)i + 1)
+        return;
+    g_sealbl.ship_only = 0;
+    PM_MEM32(0x004C730Cu) = g_sealbl.ship_4C730C;
+    PM_MEM32(g_ebx + 0x00456508u) = g_sealbl.ship_flags;
+    PM_MEM32(g_ebx + 0x00456514u) = g_sealbl.ship_xy;
+    *(volatile uint16_t *)((uintptr_t)(g_ebx + 0x004564FCu) + g_xbox_mem_offset) = g_sealbl.ship_sighting;
+
+    l = &g_sealbl.ship[i];
+    sealbl_who(g_ebx, who);
+    if (l->drawn && !(g_sealbl.ship_flags & 0x00400000u) && !memcmp(who, l->who, sizeof who)) {
         uint32_t sv_eax = g_eax, sv_ebx = g_ebx, sv_ecx = g_ecx, sv_edx = g_edx;
         uint32_t sv_esi = g_esi, sv_edi = g_edi, sv_esp = g_esp;
-        uint32_t sv_ebp = g_ebp, sv_seh = g_seh_ebp, sv_scale;
+        uint32_t sv_ebp = g_ebp, sv_seh = g_seh_ebp;
 
-        if (!l->half || g_pirates_sailing_frame_no - l->frame > 1u ||
-            !sealbl_reaches(x, (double)y + l->dy, l->z, l->half))
-            continue;
         memcpy((uint8_t *)((uintptr_t)PM_TEXT + g_xbox_mem_offset), l->text, strlen(l->text) + 1);
-        sv_scale = PM_MEM32(0x0049C250u);
         PM_MEM32(0x0049C250u) = l->scale;
         pm_push(l->colour);
         pm_push((uint32_t)l->z);
-        pm_push((uint32_t)(y + l->dy));
-        pm_push((uint32_t)x);
+        pm_push((uint32_t)(S60_MEM32(g_ebx + 0x004564C0u) / 2000 + l->dy));
+        pm_push((uint32_t)(S60_MEM32(g_ebx + 0x004564BCu) / 2000));
         pm_push(PM_TEXT);
-        pm_call(sub_0007F0F0, k ? 0x00080EC9u : 0x00080387u);
-        PM_MEM32(0x0049C250u) = sv_scale;
-        PM_MEM8(PM_TEXT) = 0;       /* as the game left it at 0x8007E */
+        pm_call(sub_0007F0F0, 0x00080EC9u);
         g_eax = sv_eax; g_ebx = sv_ebx; g_ecx = sv_ecx; g_edx = sv_edx;
         g_esi = sv_esi; g_edi = sv_edi; g_esp = sv_esp;
         g_ebp = sv_ebp; g_seh_ebp = sv_seh;
     }
+    PM_MEM32(0x0049C250u) = g_sealbl.ship_49C250;
+    g_eax |= 0x00400000u;                    /* the name is cleared next, as it was */
 }
 
 static int sealbl_guest_hook(uint32_t va)
@@ -4176,7 +4246,10 @@ static int sealbl_guest_hook(uint32_t va)
             sealbl_off_screen();
         break;
     case 0x0007F1A5u:
-        sealbl_width();
+        sealbl_keep();
+        break;
+    case 0x0007F1E4u:
+        sealbl_tip();
         break;
     case 0x00082A83u:                       /* eax: is the town on the screen,
                                              * for its label? (its record
@@ -4187,7 +4260,7 @@ static int sealbl_guest_hook(uint32_t va)
             uint32_t rec = (uint32_t)S60_MEM32(g_esp + 0x18u), i = (uint32_t)S60_MEM32(g_esp + 0x1Cu);
             if (i < 64u &&
                 sealbl_reaches(S60_MEM32(rec + 0x0049DA00u), S60_MEM32(rec + 0x0049DA04u) - 1.0,
-                               S60_MEM32(0x0040D4B8u) * 1000.0 / 6.0, g_sealbl.town_half[i])) {
+                               S60_MEM32(0x0040D4B8u) * 1000.0 / 6.0)) {
                 g_sealbl.town_only = (int)i + 1;
                 g_sealbl.town_4C730C = PM_MEM32(0x004C730Cu);
                 g_eax = 1;
@@ -4209,9 +4282,11 @@ static int sealbl_guest_hook(uint32_t va)
             g_ecx = 0x1F4u;
         g_sealbl.town_only = 0;
         break;
-    case 0x00080090u:                       /* al: is the ship on the screen? */
-        if (!(g_eax & 0xFFu) && !sealbl_edge_snap())
-            sealbl_ship_again();
+    case 0x00080090u:
+        sealbl_ship_begin();
+        break;
+    case 0x00080390u:
+        sealbl_ship_end();
         break;
     case 0x000DE5DDu:                       /* a place on the screen: a label's? */
         if (S60_MEM32(g_esp + 0x0Cu) == 0x0007F1A5)
@@ -4223,12 +4298,15 @@ static int sealbl_guest_hook(uint32_t va)
     case 0x000DFD8Bu:                       /* a piece (sub_000DFA70): x stored at
                                              * [ecx], -y in edx, stored next */
         if (g_sealbl.in_draw) {
-            float f;
-            sealbl_add(g_ecx, g_sealbl.fx);
-            memcpy(&f, &g_edx, 4);
-            f -= g_sealbl.fy;
-            memcpy(&g_edx, &f, 4);
+            S60_MEM32(g_ecx + 8u) = (int32_t)g_edx;
+            sealbl_move(g_ecx, g_ecx + 8u);
+            g_edx = (uint32_t)S60_MEM32(g_ecx + 8u);
         }
+        sealbl_piece_scale(g_ecx + 0xCu);
+        break;
+    case 0x000E156Au:                       /* the name (esi): its size is set */
+        if (g_sealbl.in_draw)
+            sealbl_put(g_esi + 0x7Cu, sealbl_float(g_esi + 0x7Cu) * g_sealbl.scale);
         break;
     default:
         return 0;
@@ -4273,18 +4351,15 @@ static int parch_guest_hook(uint32_t va)
     case 0x000E0439u:                       /* the tiles (sub_000DFDF0) */
         if (g_seamap.in_draw)
             parch_move(g_esp + 0x3Cu);
-        if (g_sealbl.in_draw) {             /* a sailing label's */
-            sealbl_add(g_esp + 0x3Cu, g_sealbl.fx);
-            sealbl_add(g_esp + 0x44u, -g_sealbl.fy);
-        }
+        if (g_sealbl.in_draw)               /* a sailing label's */
+            sealbl_move(g_esp + 0x3Cu, g_esp + 0x44u);
+        sealbl_piece_scale(g_esi + 0x7Cu);
         break;
     case 0x000E130Bu:                       /* text: the towns' names (sub_000E11B0) */
         if (g_seamap.in_draw)
             parch_move(g_esp + 0x24u);
-        if (g_sealbl.in_draw) {             /* a sailing label's */
-            sealbl_add(g_esp + 0x24u, g_sealbl.fx);
-            sealbl_add(g_esp + 0x2Cu, -g_sealbl.fy);
-        }
+        if (g_sealbl.in_draw)               /* a sailing label's */
+            sealbl_move(g_esp + 0x24u, g_esp + 0x2Cu);
         break;
     case 0x000E5579u:                       /* icons, dots, the X (sub_000E5470) */
         if (g_seamap.in_draw)

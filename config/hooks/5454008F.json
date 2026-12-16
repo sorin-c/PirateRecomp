@@ -515,7 +515,15 @@
   },
   {
    "address": "0x0007F1A5",
-   "note": "sea labels: the label's width, kept for its town or ship"
+   "note": "sea labels: a sighting's words, kept for its ship"
+  },
+  {
+   "address": "0x0007F1E4",
+   "note": "sea labels: the label's tip, which it is scaled about"
+  },
+  {
+   "address": "0x000E156A",
+   "note": "sea labels: the name's size"
   },
   {
    "address": "0x00082A83",
@@ -531,7 +539,11 @@
   },
   {
    "address": "0x00080090",
-   "note": "sea labels: a ship off the screen, its label drawn again while it reaches it"
+   "note": "sea labels: a ship off the screen goes on while its label reaches it"
+  },
+  {
+   "address": "0x00080390",
+   "note": "sea labels: ... and no more than that: all put back, and out"
   },
   {
    "address": "0x0005E3D0",
