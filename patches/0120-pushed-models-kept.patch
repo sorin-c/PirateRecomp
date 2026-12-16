@@ -1,0 +1,453 @@
+diff --git a/src/hle/hle_d3d8.c b/src/hle/hle_d3d8.c
+--- a/src/hle/hle_d3d8.c
++++ b/src/hle/hle_d3d8.c
+@@ -95,6 +95,11 @@ void hle_d3d8_push_constants_sync(void);   /* hle_d3d8_vertex.c */
+ void *hle_d3d8_scratch(size_t bytes);        /* hle_d3d8_vertex.c */
+ void *hle_d3d8_scratch_zeroed(size_t bytes);
+ void  hle_d3d8_scratch_done(void *p);
++const uint8_t *hle_d3d8_kept_laid(const void *verts, uint32_t vertices, const void *layout,
++                                  size_t layout_size, uint32_t *stride);
++void  hle_d3d8_keep_laid(const void *verts, uint32_t vertices, const void *layout,
++                         size_t layout_size, uint32_t stride, const void *laid,
++                         uint32_t laid_stride);
+ int  hle_d3d8_pb_walking(void);             /* hle_d3d8_vertex.c */
+ void hle_d3d8_set_routed_arrays(int on);  /* hle_d3d8_state.c */
+ void hle_d3d8_apply_pending_textures(void); /* hle_d3d8_texture.c */
+@@ -7428,6 +7433,7 @@ void hle_d3d8_shadow_draw_indexed(uint32_t xpt, uint32_t count, const uint16_t *
+                                   const void *verts, uint32_t stride, int from_buffer)
+ {
+     uint16_t *list = NULL;
++    const uint8_t *kept;
+     uint8_t *expanded;
+     D3DPRIMITIVETYPE pt;
+     UINT prims, vertices = 0, i, n = 0, host_stride = stride, min_index = 0;
+@@ -7508,10 +7514,22 @@ void hle_d3d8_shadow_draw_indexed(uint32_t xpt, uint32_t count, const uint16_t *
+         g_draws_failed++;
+         return;
+     }
+-    expanded = shadow_expand_vertices(verts, vertices, &host_stride,
+-                                      from_buffer && g_draw_first != NO_FIRST_VERTEX
+-                                          ? g_draw_first + min_index : NO_FIRST_VERTEX,
+-                                      &failed);
++    /* A pushed model's, kept since it was last drawn (hle_d3d8_vertex.c) */
++    kept = from_buffer || !g_ff_active ? NULL
++         : hle_d3d8_kept_laid(verts, vertices, &g_ff, sizeof g_ff, &host_stride);
++    if (kept) {
++        verts = kept;
++        expanded = NULL;
++        failed = 0;
++    } else {
++        expanded = shadow_expand_vertices(verts, vertices, &host_stride,
++                                          from_buffer && g_draw_first != NO_FIRST_VERTEX
++                                              ? g_draw_first + min_index : NO_FIRST_VERTEX,
++                                          &failed);
++        if (expanded && !from_buffer && g_ff_active)
++            hle_d3d8_keep_laid(verts, vertices, &g_ff, sizeof g_ff, stride, expanded,
++                               host_stride);
++    }
+     g_draw_first = NO_FIRST_VERTEX;
+     if (failed) {
+         hle_d3d8_scratch_done(list);
+diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
+--- a/src/hle/hle_d3d8_vertex.c
++++ b/src/hle/hle_d3d8_vertex.c
+@@ -42,6 +42,9 @@
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
++#if defined(_M_X64) || defined(__SSE2__)
++#include <emmintrin.h>
++#endif
+ #include "hle.h"
+ 
+ #include "d3d8_xbox.h"
+@@ -926,6 +929,328 @@ static uint8_t *w_gather_regs(uint32_t first, uint32_t vertices, const uint8_t *
+     return out;
+ }
+ 
++/* ------------------------------------------------------------------------
++ * Pushed models kept from frame to frame.
++ *
++ * A title that draws from prebuilt push buffers draws the same models every
++ * frame: in Pirates! more than 99% of them, 50,000 to 70,000 vertices a
++ * frame beside an island. Each was gathered out of the guest's
++ * arrays and then laid out for the host again, every time.
++ *
++ * So the two results are kept, under everything that decides them: where the
++ * arrays are and what is in them. The arrays are read through at every draw
++ * for a 64-bit hash of their bytes, so a title that changes a model in place
++ * gets it gathered again at the next draw. Reading and hashing costs a small
++ * part of converting. RECOMP_HLE_D3D8_PB_KEEP=0 turns it off.
++ * ------------------------------------------------------------------------ */
++#define KEPT_SETS   256u
++#define KEPT_WAYS   4u
++#define KEPT_BYTES  (64u << 20)      /* the most all of them hold */
++
++typedef struct {
++    uint64_t      key;               /* arrays, formats, range, layout; 0: empty */
++    uint64_t      content;           /* what the arrays held */
++    uint64_t      layout;            /* what `laid` was made with; 0: none */
++    uint8_t      *verts, *laid;      /* gathered, and laid out for the host */
++    size_t        verts_size, laid_size;
++    uint32_t      vertices, stride, laid_stride;
++    unsigned long used;              /* swap */
++} kept_model;
++
++static kept_model  g_kept[KEPT_SETS][KEPT_WAYS];
++static size_t      g_kept_bytes;
++static kept_model *g_kept_now;       /* the one being drawn */
++
++/* 64 bytes at a time in eight independent lanes, which is as fast as memory
++ * is read: each 64-bit word goes whole into one lane and multiplied into
++ * another, and the lanes are stirred every 1024 bytes so that order counts. */
++typedef struct { uint64_t lane[8], key[24]; unsigned stripe; } hash_state;
++
++static uint64_t hash_stir(uint64_t h)
++{
++    h = (h ^ h >> 30) * 0xBF58476D1CE4E5B9ull;
++    h = (h ^ h >> 27) * 0x94D049BB133111EBull;
++    return h ^ h >> 31;
++}
++
++static void hash_begin(hash_state *s)
++{
++    static uint64_t key[24];
++    unsigned i;
++
++    if (!key[23])
++        for (i = 0; i < 24u; i++)
++            key[i] = hash_stir(0x9E3779B97F4A7C15ull * (i + 1u)) | 1u;
++    memcpy(s->key, key, sizeof key);
++    memcpy(s->lane, key, sizeof s->lane);
++    s->stripe = 0;
++}
++
++static void hash_stripe(hash_state *s, const uint8_t *p)
++{
++    const uint64_t *key = s->key + s->stripe;
++    unsigned i;
++#if defined(_M_X64) || defined(__SSE2__)
++    for (i = 0; i < 8u; i += 2u) {
++        __m128i d = _mm_loadu_si128((const __m128i *)(const void *)(p + 8u * i));
++        __m128i k = _mm_xor_si128(d, _mm_loadu_si128((const __m128i *)(const void *)(key + i)));
++        __m128i a = _mm_loadu_si128((const __m128i *)(const void *)(s->lane + i));
++        a = _mm_add_epi64(a, _mm_shuffle_epi32(d, _MM_SHUFFLE(1, 0, 3, 2)));
++        a = _mm_add_epi64(a, _mm_mul_epu32(k, _mm_shuffle_epi32(k, _MM_SHUFFLE(3, 3, 1, 1))));
++        _mm_storeu_si128((__m128i *)(void *)(s->lane + i), a);
++    }
++#else
++    for (i = 0; i < 8u; i++) {
++        uint64_t d, k;
++        memcpy(&d, p + 8u * i, 8u);
++        k = d ^ key[i];
++        s->lane[i ^ 1u] += d;
++        s->lane[i] += (k & 0xFFFFFFFFu) * (k >> 32);
++    }
++#endif
++    if (++s->stripe == 16u) {
++        for (i = 0; i < 8u; i++)
++            s->lane[i] = (s->lane[i] ^ s->lane[i] >> 47 ^ s->key[16u + i]) * 0x9E3779B185EBCA87ull;
++        s->stripe = 0;
++    }
++}
++
++static void hash_bytes(hash_state *s, const void *from, size_t size)
++{
++    const uint8_t *p = (const uint8_t *)from;
++    uint8_t last[64];
++    uint64_t n = size;
++
++    for (; size >= 64u; size -= 64u, p += 64u)
++        hash_stripe(s, p);
++    memset(last, 0, sizeof last);               /* the rest, and how much */
++    memcpy(last, p, size < 56u ? size : 56u);
++    if (size > 56u) {
++        hash_stripe(s, last);
++        memset(last, 0, sizeof last);
++        memcpy(last, p + 56u, size - 56u);
++    }
++    memcpy(last + 56, &n, 8u);
++    hash_stripe(s, last);
++}
++
++static uint64_t hash_end(const hash_state *s)
++{
++    uint64_t h = s->stripe;
++    unsigned i;
++
++    for (i = 0; i < 8u; i++)
++        h = hash_stir(h ^ s->lane[i]) + s->key[i];
++    return h ? h : 1u;                          /* 0 is "none" */
++}
++
++static void kept_free(kept_model *m)
++{
++    g_kept_bytes -= m->verts_size + m->laid_size;
++    free(m->verts);
++    free(m->laid);
++    memset(m, 0, sizeof *m);
++}
++
++/* A copy of `size` bytes in *block, which held *had. 0 if there is no room:
++ * the block is then gone. */
++static int kept_copy(uint8_t **block, size_t *had, const void *from, size_t size)
++{
++    if (*had != size) {
++        free(*block);
++        g_kept_bytes -= *had;
++        *had = 0;
++        *block = (uint8_t *)malloc(size);
++        if (!*block)
++            return 0;
++        *had = size;
++        g_kept_bytes += size;
++    }
++    memcpy(*block, from, size);
++    return 1;
++}
++
++/* Lets the longest unused go until the rest fit, `but` staying. */
++static void kept_fit(const kept_model *but)
++{
++    while (g_kept_bytes > KEPT_BYTES) {
++        kept_model *oldest = NULL, *m = &g_kept[0][0];
++        uint32_t i;
++
++        for (i = 0; i < KEPT_SETS * KEPT_WAYS; i++, m++)
++            if (m->key && m != but && (!oldest || m->used < oldest->used))
++                oldest = m;
++        if (!oldest)
++            return;
++        kept_free(oldest);
++    }
++}
++
++/* The kept model for the arrays in force, vertices lo .. lo + vertices - 1,
++ * as they are now: `verts` is set if it was gathered from these very bytes,
++ * else NULL and the caller gathers and hands it to kept_gathered. `mask` is
++ * the input registers wanted (w_gather_regs), 0 for a declaration or an FVF
++ * (push_gather_from). NULL when the model cannot be kept. */
++static kept_model *kept_find(uint32_t lo, uint32_t vertices, uint32_t mask)
++{
++    static int on = -1;
++    uint64_t start[16], end[16], key, content;
++    uint32_t i, j, n = 0, used = mask, unfed = 0, object = 0;
++    kept_model *set, *m = NULL;
++    hash_state what, held;
++
++    if (on < 0)
++        on = xbox_EnvSwitch("RECOMP_HLE_D3D8_PB_KEEP", 1);
++    if (!on)
++        return NULL;
++    hash_begin(&what);
++    hash_begin(&held);
++    if (!mask) {
++        uint32_t fvf = hle_d3d8_shadow_fvf();
++        object = hle_d3d8_shadow_program_object();
++        used = 0xFFFFu;
++        if (object) {
++            uint32_t decl[2 * 16];
++            if (!guest_readable(object, 20u + 16u * 16u))
++                return NULL;
++            for (used = 0, i = 0; i < 16u; i++) {
++                decl[2u * i] = HLE_MEM32(object + 20u + i * 16u + 4u);
++                decl[2u * i + 1u] = HLE_MEM32(object + 20u + i * 16u + 8u);
++                if (decl[2u * i + 1u] > 0x02u)
++                    used |= 1u << i;
++            }
++            hash_bytes(&what, decl, sizeof decl);
++        } else if (!fvf) {
++            return NULL;
++        }
++        hash_bytes(&what, &fvf, sizeof fvf);
++    }
++    {
++        uint32_t about[8 + 2 * 16] = { lo, vertices, mask, object != 0u, g_w_known & used };
++        for (i = 0; i < 16u; i++)
++            if (g_w_known & used & (1u << i)) {
++                about[8u + 2u * i] = g_w_off[i];
++                about[9u + 2u * i] = g_w_fmt[i];
++            }
++        hash_bytes(&what, about, sizeof about);
++    }
++    key = hash_end(&what);
++    /* The bytes the arrays cover. Arrays of one vertex structure overlap, and
++     * are read once. */
++    for (i = 0; i < 16u; i++) {
++        uint32_t fmt = g_w_fmt[i], stride = fmt >> 8, size = vsdt_bytes(fmt & 0xFFu);
++        uint64_t at = (g_w_off[i] & 0x7FFFFFFFu) | CONTIG_BASE, to;
++
++        if (!(used & (1u << i)))
++            continue;
++        if (!(g_w_known & (1u << i)) || (fmt & 0xFFu) <= 0x02u) {
++            unfed |= 1u << i;
++            continue;
++        }
++        if (!size)
++            return NULL;
++        if ((fmt & 0xFFu) == 0x72u)
++            size = 16u;                         /* w_convert reads a fourth float */
++        if (!guest_readable((uint32_t)at, (uint64_t)(lo + vertices - 1u) * stride + size))
++            return NULL;
++        at += (uint64_t)lo * stride;
++        to = at + (uint64_t)(vertices - 1u) * stride + size;
++        for (j = n++; j && start[j - 1u] > at; j--) {
++            start[j] = start[j - 1u];
++            end[j] = end[j - 1u];
++        }
++        start[j] = at;
++        end[j] = to;
++    }
++    for (i = 0; i < n; i = j) {
++        uint64_t to = end[i];
++        for (j = i + 1u; j < n && start[j] <= to; j++)
++            if (end[j] > to)
++                to = end[j];
++        hash_bytes(&held, HLE_PTR((uint32_t)start[i]), (size_t)(to - start[i]));
++    }
++    if (mask && unfed) {             /* a register no array feeds: its value */
++        float cur[16][4];
++        hle_d3d8_current_registers(cur);
++        hash_bytes(&held, cur, sizeof cur);
++    }
++    content = hash_end(&held);
++
++    set = g_kept[(key >> 32) & (KEPT_SETS - 1u)];
++    for (i = 0; i < KEPT_WAYS && !m; i++)
++        if (set[i].key == key)
++            m = &set[i];
++    if (!m) {
++        for (m = set, i = 1; i < KEPT_WAYS && m->key; i++)
++            if (!set[i].key || set[i].used < m->used)
++                m = &set[i];
++        if (m->key)
++            kept_free(m);
++        m->key = key;
++    } else if (m->content == content && m->verts && m->vertices == vertices) {
++        m->used = hle_d3d8_shadow_swaps();
++        return m;
++    }
++    g_kept_bytes -= m->verts_size + m->laid_size;
++    free(m->verts);
++    free(m->laid);
++    m->verts = m->laid = NULL;
++    m->verts_size = m->laid_size = 0;
++    m->layout = 0;
++    m->content = content;
++    m->vertices = vertices;
++    m->used = hle_d3d8_shadow_swaps();
++    return m;
++}
++
++/* The caller gathered it: kept for the next draw of it. */
++static void kept_gathered(kept_model *m, const uint8_t *verts, uint32_t stride)
++{
++    m->stride = stride;
++    if (!kept_copy(&m->verts, &m->verts_size, verts, (size_t)m->vertices * stride))
++        kept_free(m);
++    else
++        kept_fit(m);
++}
++
++/* hle_d3d8.c lays a fixed-function draw's vertices out for the host. For the
++ * kept model being drawn (verts), the result of doing that by this layout
++ * the last time, or NULL. */
++const uint8_t *hle_d3d8_kept_laid(const void *verts, uint32_t vertices, const void *layout,
++                                  size_t layout_size, uint32_t *stride)
++{
++    kept_model *m = g_kept_now;
++    hash_state s;
++
++    if (!m || !m->laid || verts != m->verts || vertices != m->vertices || *stride != m->stride)
++        return NULL;
++    hash_begin(&s);
++    hash_bytes(&s, layout, layout_size);
++    if (hash_end(&s) != m->layout)
++        return NULL;
++    *stride = m->laid_stride;
++    return m->laid;
++}
++
++void hle_d3d8_keep_laid(const void *verts, uint32_t vertices, const void *layout,
++                        size_t layout_size, uint32_t stride, const void *laid,
++                        uint32_t laid_stride)
++{
++    kept_model *m = g_kept_now;
++    hash_state s;
++
++    if (!m || verts != m->verts || vertices != m->vertices || stride != m->stride)
++        return;
++    m->layout = 0;
++    if (!kept_copy(&m->laid, &m->laid_size, laid, (size_t)vertices * laid_stride))
++        return;
++    hash_begin(&s);
++    hash_bytes(&s, layout, layout_size);
++    m->layout = hash_end(&s);
++    m->laid_stride = laid_stride;
++    kept_fit(m);
++}
++
+ static void w_group_end(void)
+ {
+     uint32_t stride, i, lo = 0xFFFFFFFFu, hi = 0;
+@@ -975,9 +1300,17 @@ static void w_group_end(void)
+         }
+         {   /* under a vertex program: the registers, as the NV2A reads them */
+             uint32_t mask = hle_d3d8_registers_read();
+-            uint8_t *regs = mask ? w_gather_regs(lo, hi - lo + 1u, NULL, 0, mask) : NULL;
++            kept_model *kept = mask ? kept_find(lo, hi - lo + 1u, mask) : NULL;
++            uint8_t *made = !mask || (kept && kept->verts) ? NULL
++                          : w_gather_regs(lo, hi - lo + 1u, NULL, 0, mask);
++            const uint8_t *regs = made ? made : kept ? kept->verts : NULL;
+             uint16_t *rb = regs ? (uint16_t *)hle_d3d8_scratch((size_t)g_w_nidx * sizeof *rb) : NULL;
+             int drawn = 0;
++            if (kept && made) {
++                for (i = 0, stride = 0; i < 16u; i++)
++                    stride += (mask >> i & 1u) * 16u;
++                kept_gathered(kept, made, stride);
++            }
+             if (rb) {
+                 for (i = 0; i < g_w_nidx; i++)
+                     rb[i] = (uint16_t)(g_w_idx[i] - lo);
+@@ -985,13 +1318,28 @@ static void w_group_end(void)
+                                                 rb, g_w_nidx);
+             }
+             hle_d3d8_scratch_done(rb);
+-            hle_d3d8_scratch_done(regs);
++            hle_d3d8_scratch_done(made);
+             if (drawn) {
+                 g_w_draws++;
+                 return;
+             }
+         }
+-        gathered = push_gather_from(g_w_off, g_w_fmt, g_w_known, lo, hi - lo + 1u, &stride);
++        {
++            kept_model *kept = kept_find(lo, hi - lo + 1u, 0);
++            gathered = NULL;
++            if (!kept || !kept->verts) {
++                gathered = push_gather_from(g_w_off, g_w_fmt, g_w_known, lo, hi - lo + 1u,
++                                            &stride);
++                if (gathered && kept)
++                    kept_gathered(kept, gathered, stride);
++            }
++            if (kept && kept->verts) {
++                hle_d3d8_scratch_done(gathered);
++                gathered = kept->verts;
++                stride = kept->stride;
++                g_kept_now = kept;
++            }
++        }
+         rebased = (uint16_t *)hle_d3d8_scratch((size_t)g_w_nidx * sizeof *rebased);
+         if (gathered && rebased) {
+             for (i = 0; i < g_w_nidx; i++)
+@@ -1003,7 +1351,9 @@ static void w_group_end(void)
+         } else {
+             g_w_failed++;
+         }
+-        hle_d3d8_scratch_done(gathered);
++        if (!g_kept_now)
++            hle_d3d8_scratch_done(gathered);
++        g_kept_now = NULL;
+         hle_d3d8_scratch_done(rebased);
+     } else if (g_w_ninl) {
+         uint32_t packed = 0;

@@ -1499,3 +1499,14 @@ Each one, with the reason it exists:
   The work of a frame on a 9800X3D, old and new taking turns in one run:
   beside an island 4.2 -> 3.9 ms, a ship battle 2.9 -> 2.7, the governor's
   house 3.9 -> 3.8, with the same entry found at every bind.
+- **0120-pushed-models-kept** (`src/hle/hle_d3d8_vertex.c`,
+  `src/hle/hle_d3d8.c`). The game draws the models in its prebuilt push
+  buffers again every frame, more than 99% of them unchanged, and each was
+  put together from the guest's arrays and laid out for the host anew: 50,000
+  to 70,000 vertices a frame beside an island. Both results are now kept, up
+  to 64 MB of them, the longest unused going first. Every draw still reads
+  the whole of the model's arrays for a 64-bit hash, so a model the game
+  changes in place is put together again at its next draw. The work of a frame
+  on a 9800X3D, old and new taking turns in one run: beside an island 3.9 ->
+  3.35 ms, a ship battle 2.6 -> 2.4, the governor's house 3.8 -> 3.5.
+  `RECOMP_HLE_D3D8_PB_KEEP=0` turns it off.
