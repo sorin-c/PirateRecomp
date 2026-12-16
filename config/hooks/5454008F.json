@@ -510,6 +510,42 @@
    "note": "sea labels: the label is drawn (sub_0007F0F0)"
   },
   {
+   "address": "0x000DE5A1",
+   "note": "sea labels: a label's place off the screen (sub_00205BE0 gave up), finished"
+  },
+  {
+   "address": "0x0007F1A5",
+   "note": "sea labels: a sighting's words, kept for its ship"
+  },
+  {
+   "address": "0x0007F1E4",
+   "note": "sea labels: the label's tip, which it is scaled about"
+  },
+  {
+   "address": "0x000E156A",
+   "note": "sea labels: the name's size"
+  },
+  {
+   "address": "0x00082A83",
+   "note": "sea labels: a town's label is drawn while it reaches the screen"
+  },
+  {
+   "address": "0x00082E9D",
+   "note": "sea labels: ... and no more than that: not seen, no fort, no ships"
+  },
+  {
+   "address": "0x0008338D",
+   "note": "sea labels: ... nor the nearest town"
+  },
+  {
+   "address": "0x00080090",
+   "note": "sea labels: a ship off the screen goes on while its label reaches it"
+  },
+  {
+   "address": "0x00080390",
+   "note": "sea labels: ... and no more than that: all put back, and out"
+  },
+  {
    "address": "0x0005E3D0",
    "note": "sea_fps: the world map's view before the stick's step (sub_0005D8C0)"
   },

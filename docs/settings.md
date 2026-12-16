@@ -208,12 +208,10 @@ Every change is written to `pirates.ini` straight away, keeping its comments.
   the default, is the console's size and `0` hides them. Another number is
   taken to the nearest step in range; anything else is 100. Each label
   shrinks about the tip of its pointer and is always drawn at the set
-  size, never in between. Near the edge of the screen, where the game
-  leaves out the parts of a label that would be cut, the label is not
-  drawn, and a label that has just appeared is left out for one frame
-  while its place is found. The sea
-  map, menus, battles, the HUD and the plain names of far-off towns are
-  unchanged.
+  size, never in between. At the edge of the screen it is cut like
+  everything else (with `sea_label_edge_snap = 1` it is not drawn near the
+  edge, nor in the first frame it appears). The sea map, menus, battles,
+  the HUD and the plain names of far-off towns are unchanged.
 - **Resolution.** `resolution` is how tall the picture is rendered:
   `native`, the default, is your display's own (the tallest 16:9 picture
   it holds, so 1440 on a 2560x1440 screen), or `480` (the console's),
@@ -281,6 +279,7 @@ defaults. Every line names the environment variable that overrides it, so a
 | `skip_legal` | `1` | `1` skips the legal screen at boot (the copyright lines, the ESRB notice, the Bink and Miles logos), `0` shows it as the disc does. |
 | `sea_map_snap` | `0` | `1` keeps the console's sea map (BLACK at sea): it moves in whole map cells, a jump about twice a second when sailing fast. `0` scrolls it smoothly with the ship, by part of a pixel each frame if needed. |
 | `sea_label_snap` | `0` | `1` keeps the console's places for the town and ship names while sailing: whole pixels of its 720x480 screen, so they move in small jumps. `0` moves them smoothly with the ship or town. |
+| `sea_label_edge_snap` | `0` | `1` keeps the console's labels at the edges of the screen while sailing: one whose middle passes an edge jumps to a wrong place or vanishes while half of it is still in sight. With `sea_label_scale` under 100 labels are then hidden near the edges. `0` lets it follow its town or ship off the screen, cut by the edge. |
 | `mute` | `0` | No sound. |
 | `minigames` | `0` | Shows the developers' MINIGAMES (*DEBUG!*) menu entry. |
 | `debug_pause` | `0` | `1` lets L3 + R3 (both sticks pressed in together) pause the whole game, sound included, until pressed again; the game then carries on from the same moment, with no catch-up. F2 Debug tab "Pause with L3 + R3", applies at once. |
