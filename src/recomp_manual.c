@@ -3902,10 +3902,35 @@ static void parch_move(uint32_t va)
  * pieces that met still meet.
  *
  * sea_label_snap = 1 (RECOMP_PIRATES_SEA_LABEL_SNAP) keeps the console's
- * whole pixels. */
+ * whole pixels.
+ *
+ * At the screen's edges the console gets labels wrong in two ways:
+ *
+ * 1. sub_00205BE0 (world to screen) gives up when the place is off the
+ *    screen: al = 0, with its -1..1 coordinates left where it returns the
+ *    0..1 ones. sub_000DE560 uses them all the same, so as a label's place
+ *    (the middle of its box) crossed an edge the label jumped: off the
+ *    right, to twice as far from the top of the screen (under its town);
+ *    off the left, top or bottom, out of sight, with half of it still due
+ *    on the screen. At 0xDE5A1 a label's place is finished as
+ *    sub_00205BE0 would have done it.
+ *
+ * 2. A town's label is drawn only while the town's place, or a point 500
+ *    (world) to a side of it, is on the screen (sub_000DE5F0), and a ship's
+ *    only while the ship's own place is: half of a label could still be in
+ *    sight when it went. At 0x82803 (towns) and 0x80090 (ships) one counts
+ *    as on the screen as long as its label reaches it, by the width the
+ *    label had when last drawn (kept at 0x7F1A5).
+ *
+ * sea_label_edge_snap = 1 (RECOMP_PIRATES_SEA_LABEL_EDGE_SNAP) keeps both
+ * as on the console. */
+#define SEALBL_HALF_W  60.0   /* half a label's width until it has been drawn */
+#define SEALBL_HALF_H  30.0   /* from its place to its top or its tip, and some */
+
 static struct {
     int   in_draw;        /* inside sub_0007F0F0, its place known */
     float fx, fy;         /* the part of a pixel the game dropped */
+    uint16_t town_half[64], ship_half[256];   /* half the last label, px; 0 none */
 } g_sealbl;
 
 static int sealbl_snap(void)
@@ -3914,6 +3939,65 @@ static int sealbl_snap(void)
     if (snap < 0)
         snap = recomp_config_bool("RECOMP_PIRATES_SEA_LABEL_SNAP", "sea_label_snap", 0);
     return snap;
+}
+
+static int sealbl_edge_snap(void)
+{
+    static int snap = -1;
+    if (snap < 0)
+        snap = recomp_config_bool("RECOMP_PIRATES_SEA_LABEL_EDGE_SNAP", "sea_label_edge_snap", 0);
+    return snap;
+}
+
+static float sealbl_float(uint32_t va)
+{
+    float f;
+    memcpy(&f, (uint8_t *)((uintptr_t)va + g_xbox_mem_offset), 4);
+    return f;
+}
+
+static void sealbl_put(uint32_t va, float f)
+{
+    memcpy((uint8_t *)((uintptr_t)va + g_xbox_mem_offset), &f, 4);
+}
+
+/* sub_00205BE0 with the camera its callers here use (0x4F90EC), on the
+ * screen or not: the place as parts of the screen, x from the left and y
+ * from the bottom. 0 when it is behind the camera. */
+static int sealbl_project(double x, double y, double z, double *nx, double *ny)
+{
+    uint32_t c = (uint32_t)S60_MEM32(0x004F90ECu);
+    double w, px, py;
+
+    if (!c)
+        return 0;
+#define SEALBL_ROW(o) (sealbl_float(c + (o)) * x + sealbl_float(c + (o) + 4u) * y + \
+                       sealbl_float(c + (o) + 8u) * z + sealbl_float(c + (o) + 12u))
+    w = SEALBL_ROW(0x114u);
+    if (!(w > (double)sealbl_float(0x003BFD2Cu)))
+        return 0;
+    px = SEALBL_ROW(0xE4u) / w;
+    py = SEALBL_ROW(0xF4u) / w;
+#undef SEALBL_ROW
+    /* its port: left, right, top, bottom at +0x170..0x17C */
+    *nx = ((sealbl_float(c + 0x174u) - sealbl_float(c + 0x170u)) * px +
+           sealbl_float(c + 0x170u) + sealbl_float(c + 0x174u)) * 0.5;
+    *ny = ((sealbl_float(c + 0x178u) - sealbl_float(c + 0x17Cu)) * py +
+           sealbl_float(c + 0x17Cu) + sealbl_float(c + 0x178u)) * 0.5;
+    return fabs(*nx) < 1000.0 && fabs(*ny) < 1000.0;
+}
+
+/* Whether a label at this place, half px wide each way, reaches the screen. */
+static int sealbl_reaches(double x, double y, double z, unsigned half)
+{
+    double nx, ny, w = S60_MEM32(0x0040EA38u), h = S60_MEM32(0x0040EA3Cu);
+    double hw = half ? (double)half : SEALBL_HALF_W;
+
+    if (!sealbl_project(x, y, z, &nx, &ny))
+        return 0;
+    nx *= w;
+    ny = (1.0 - ny) * h;
+    return nx > -hw && nx < w + hw && ny > -SEALBL_HALF_H && ny < h + SEALBL_HALF_H;
 }
 
 static int sealbl_log(void)
@@ -3964,15 +4048,85 @@ static void sealbl_place(void)
     if (sealbl_log())     /* the frame, the label's place in the world and on the
                            * screen, the place drawn, and its name (sub_0007F0F0's
                            * name, x, y from [esp+0x40]) */
-        fprintf(stderr, "[SEALABEL] %u at %d %d exact %.3f %.3f drawn %.3f %.3f %s\n",
+        fprintf(stderr, "[SEALABEL] %u at %d %d %d exact %.3f %.3f drawn %.3f %.3f %s\n",
                 g_pirates_sailing_frame_no, S60_MEM32(g_esp + 0x44u), S60_MEM32(g_esp + 0x48u),
-                xe, ye, (double)x + g_sealbl.fx, (double)y + g_sealbl.fy,
+                S60_MEM32(g_esp + 0x4Cu), xe, ye, (double)x + g_sealbl.fx, (double)y + g_sealbl.fy,
                 (const char *)((uintptr_t)(uint32_t)S60_MEM32(g_esp + 0x40u) + g_xbox_mem_offset));
+}
+
+/* At 0xDE5A1, back from sub_00205BE0 in sub_000DE560: [esp] the world place
+ * (floats), [esp+0x14] and [esp+0x10] the screen's x and y. */
+static void sealbl_off_screen(void)
+{
+    double nx, ny;
+
+    if ((g_eax & 0xFFu) != 0 || sealbl_edge_snap() ||
+        !sealbl_project(sealbl_float(g_esp), sealbl_float(g_esp + 4u),
+                        sealbl_float(g_esp + 8u), &nx, &ny))
+        return;
+    sealbl_put(g_esp + 0x14u, (float)nx);
+    sealbl_put(g_esp + 0x10u, (float)ny);
+}
+
+/* At 0x7F1A5: a label's name is ebp px wide, its box 10 more each way. Kept
+ * for its town or ship, whose number the caller has in its frame: that
+ * starts at [esp+0x44], past sub_0007F0F0's return address at [esp+0x2C]. */
+static void sealbl_width(void)
+{
+    uint32_t ra = (uint32_t)S60_MEM32(g_esp + 0x2Cu), i;
+    uint16_t half;
+
+    if (g_ebp > 1000u)
+        return;
+    half = (uint16_t)(g_ebp / 2u + 12u);
+    if (ra == 0x00082DAAu) {
+        i = (uint32_t)S60_MEM32(g_esp + 0x44u + 0x1Cu);
+        if (i < 64u)
+            g_sealbl.town_half[i] = half;
+    } else if (ra == 0x00080387u || ra == 0x00080EC9u) {
+        i = (uint32_t)S60_MEM32(g_esp + 0x44u + 0x20u);
+        if (i < 256u)
+            g_sealbl.ship_half[i] = half;
+    }
 }
 
 static int sealbl_guest_hook(uint32_t va)
 {
     switch (va) {
+    case 0x000DE5A1u:
+        if (S60_MEM32(g_esp + 0x0Cu) == 0x0007F1A5)
+            sealbl_off_screen();
+        break;
+    case 0x0007F1A5u:
+        sealbl_width();
+        break;
+    case 0x00082803u:                       /* eax: is the town on the screen?
+                                             * (its record [esp+0x24], number
+                                             * [esp+0x28]) */
+        if (!g_eax && !sealbl_edge_snap()) {
+            uint32_t rec = (uint32_t)S60_MEM32(g_esp + 0x24u), i = (uint32_t)S60_MEM32(g_esp + 0x28u);
+            if (sealbl_reaches(S60_MEM32(rec + 0x0049DA00u), S60_MEM32(rec + 0x0049DA04u) - 1.0,
+                               S60_MEM32(0x0040D4B8u) * 1000.0 / 6.0,
+                               i < 64u ? g_sealbl.town_half[i] : 0u))
+                g_eax = 1;
+        }
+        break;
+    case 0x00080090u:                       /* al: is the ship (ebx) on the
+                                             * screen, at [esp+0x44] and
+                                             * [esp+0x28]? Its label hangs
+                                             * 1000 south of it, 1000 up. */
+        if (!(g_eax & 0xFFu) && !sealbl_edge_snap()) {
+            uint32_t i = (uint32_t)S60_MEM32(g_esp + 0x20u);
+            double x = S60_MEM32(g_ebx + 0x004564BCu) / 2000.0,
+                   y = S60_MEM32(g_ebx + 0x004564C0u) / 2000.0, nx, ny;
+            if (sealbl_reaches(x, y - 1000.0, 1000.0, i < 256u ? g_sealbl.ship_half[i] : 0u) &&
+                sealbl_project(x, y, sealbl_float(0x003FF6ECu), &nx, &ny)) {
+                sealbl_put(g_esp + 0x44u, (float)nx);
+                sealbl_put(g_esp + 0x28u, (float)ny);
+                g_eax |= 1;
+            }
+        }
+        break;
     case 0x000DE5DDu:                       /* a place on the screen: a label's? */
         if (S60_MEM32(g_esp + 0x0Cu) == 0x0007F1A5)
             sealbl_place();

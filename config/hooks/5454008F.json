@@ -510,6 +510,22 @@
    "note": "sea labels: the label is drawn (sub_0007F0F0)"
   },
   {
+   "address": "0x000DE5A1",
+   "note": "sea labels: a label's place off the screen (sub_00205BE0 gave up), finished"
+  },
+  {
+   "address": "0x0007F1A5",
+   "note": "sea labels: the label's width, kept for its town or ship"
+  },
+  {
+   "address": "0x00082803",
+   "note": "sea labels: a town counts as on the screen while its label reaches it"
+  },
+  {
+   "address": "0x00080090",
+   "note": "sea labels: a ship counts as on the screen while its label reaches it"
+  },
+  {
    "address": "0x0005E3D0",
    "note": "sea_fps: the world map's view before the stick's step (sub_0005D8C0)"
   },
