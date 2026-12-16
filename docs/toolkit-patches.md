@@ -1487,3 +1487,15 @@ Each one, with the reason it exists:
   read, the launcher names the file and nothing is saved or started. With no
   file at all the launcher makes one, as before. `tests/config_write` covers
   the read and the refusal.
+- **0119-texture-binds-skip-rescans** (`src/hle/hle_d3d8_texture.c`,
+  `src/hle/hle_d3d8_vertex.c`). Every texture bind looked through the whole
+  texture cache (250 to 440 entries here) up to three times more than it had
+  to: for a surface the title rendered into over the same memory, and twice
+  to find the cache entry of the host texture the lookup had just taken from
+  that entry. The lookup now hands over the entry itself, and the rendered
+  surfaces are found through a short list of them, in the same order. The
+  push-buffer walk also passes over the indices of a draw the toolkit has
+  replaced in one step; it read them one by one to do nothing with them.
+  The work of a frame on a 9800X3D, old and new taking turns in one run:
+  beside an island 4.2 -> 3.9 ms, a ship battle 2.9 -> 2.7, the governor's
+  house 3.9 -> 3.8, with the same entry found at every bind.
