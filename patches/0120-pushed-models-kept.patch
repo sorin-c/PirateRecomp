@@ -61,7 +61,7 @@ diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
  #include "hle.h"
  
  #include "d3d8_xbox.h"
-@@ -926,6 +929,328 @@ static uint8_t *w_gather_regs(uint32_t first, uint32_t vertices, const uint8_t *
+@@ -926,6 +929,330 @@ static uint8_t *w_gather_regs(uint32_t first, uint32_t vertices, const uint8_t *
      return out;
  }
  
@@ -279,7 +279,9 @@ diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
 +
 +        if (!(used & (1u << i)))
 +            continue;
-+        if (!(g_w_known & (1u << i)) || (fmt & 0xFFu) <= 0x02u) {
++        /* Fed by its array, as w_gather_regs and push_gather_from have it */
++        if (!(g_w_known & (1u << i)) ||
++            !(mask ? fmt & 0xF0u : (uint32_t)((fmt & 0xFFu) > 0x02u))) {
 +            unfed |= 1u << i;
 +            continue;
 +        }
@@ -390,7 +392,7 @@ diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
  static void w_group_end(void)
  {
      uint32_t stride, i, lo = 0xFFFFFFFFu, hi = 0;
-@@ -975,9 +1300,17 @@ static void w_group_end(void)
+@@ -975,9 +1302,17 @@ static void w_group_end(void)
          }
          {   /* under a vertex program: the registers, as the NV2A reads them */
              uint32_t mask = hle_d3d8_registers_read();
@@ -409,7 +411,7 @@ diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
              if (rb) {
                  for (i = 0; i < g_w_nidx; i++)
                      rb[i] = (uint16_t)(g_w_idx[i] - lo);
-@@ -985,13 +1318,28 @@ static void w_group_end(void)
+@@ -985,13 +1320,28 @@ static void w_group_end(void)
                                                  rb, g_w_nidx);
              }
              hle_d3d8_scratch_done(rb);
@@ -440,7 +442,7 @@ diff --git a/src/hle/hle_d3d8_vertex.c b/src/hle/hle_d3d8_vertex.c
          rebased = (uint16_t *)hle_d3d8_scratch((size_t)g_w_nidx * sizeof *rebased);
          if (gathered && rebased) {
              for (i = 0; i < g_w_nidx; i++)
-@@ -1003,7 +1351,9 @@ static void w_group_end(void)
+@@ -1003,7 +1353,9 @@ static void w_group_end(void)
          } else {
              g_w_failed++;
          }
