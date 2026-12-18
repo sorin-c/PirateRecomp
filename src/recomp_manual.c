@@ -1431,17 +1431,18 @@ static int pirates_label_bleed(void)
  * (pirates_label_piece). The console draws them at 1:1 on its 720x480
  * screen, where each pixel samples the middle of a texel; at a higher
  * resolution, or moved by part of a pixel, the filter also reads the texel
- * just past a piece's edge. Past the box's bottom row lies the pointer, so
- * the bottom left piece showed a faint line under the label, and other
- * outer edges a faint fringe. Each outer edge of the box, and each edge of
- * the pointer, is moved half a texel in, so no texel outside the piece is
- * read. The seams between the box's own pieces are left alone: across
- * them the sheet is one picture. */
+ * just past a piece's edge. Right below the box's bottom left piece (rows
+ * 27..40, columns 52..65) lies the pointer (rows 40..48, columns 52..64),
+ * so that piece showed a faint line of the pointer's top row under the
+ * label, and the pointer a trace of the box. Only those two edges, where
+ * the sheet holds another piece, are moved half a texel in; the texels
+ * there are the box's clear shadow edge and the pointer's top, which the
+ * box covers. Every other edge, the box's outline, is drawn as it was. */
 static int pirates_label_edges(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                void *verts, unsigned stride, unsigned count)
 {
-    float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, lo_u, hi_u, lo_v, hi_v;
-    int piece, col, row, edge[4];
+    float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, lo_v, hi_v;
+    int piece;
     unsigned q;
 
     if (handle != 0x142u || w != 128u || h != 64u || fmt != 0x06u || count != 4u ||
@@ -1455,23 +1456,12 @@ static int pirates_label_edges(uint32_t handle, unsigned w, unsigned h, unsigned
         if (v[5] > v1) v1 = v[5];
     }
     piece = pirates_label_piece(u0, v0, u1, v1);
-    if (!piece)
+    if (piece != 3 && piece != 10)               /* bottom left piece, pointer */
         return 0;
-    if (piece == 10) {
-        edge[0] = edge[1] = edge[2] = edge[3] = 1;   /* left, right, top, bottom */
-    } else {
-        col = (piece - 1) / 3;
-        row = (piece - 1) % 3;
-        edge[0] = col == 0; edge[1] = col == 2;
-        edge[2] = row == 0; edge[3] = row == 2;
-    }
-    lo_u = u0 + (edge[0] ? 0.5f / 128.0f : 0.0f);
-    hi_u = u1 - (edge[1] ? 0.5f / 128.0f : 0.0f);
-    lo_v = v0 + (edge[2] ? 0.5f / 64.0f : 0.0f);
-    hi_v = v1 - (edge[3] ? 0.5f / 64.0f : 0.0f);
+    lo_v = v0 + (piece == 10 ? 0.5f / 64.0f : 0.0f);
+    hi_v = v1 - (piece == 3 ? 0.5f / 64.0f : 0.0f);
     for (q = 0; q < count; q++) {
         float *v = (float *)((char *)verts + (size_t)q * stride);
-        v[4] = v[4] - u0 < u1 - v[4] ? lo_u : hi_u;
         v[5] = v[5] - v0 < v1 - v[5] ? lo_v : hi_v;
     }
     return 1;
