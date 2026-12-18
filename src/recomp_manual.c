@@ -1417,16 +1417,85 @@ static int pirates_sea_labels(uint32_t handle, unsigned w, unsigned h, unsigned 
     return 1;
 }
 
+/* sea_label_bleed (RECOMP_PIRATES_SEA_LABEL_BLEED): 1 keeps the faint
+ * lines at the outer edges of the town and ship labels. */
+static int pirates_label_bleed(void)
+{
+    static int bleed = -1;
+    if (bleed < 0)
+        bleed = recomp_config_bool("RECOMP_PIRATES_SEA_LABEL_BLEED", "sea_label_bleed", 0);
+    return bleed;
+}
+
+/* The label sheet packs the box's nine pieces and the pointer side by side
+ * (pirates_label_piece). The console draws them at 1:1 on its 720x480
+ * screen, where each pixel samples the middle of a texel; at a higher
+ * resolution, or moved by part of a pixel, the filter also reads the texel
+ * just past a piece's edge. Past the box's bottom row lies the pointer, so
+ * the bottom left piece showed a faint line under the label, and other
+ * outer edges a faint fringe. Each outer edge of the box, and each edge of
+ * the pointer, is moved half a texel in, so no texel outside the piece is
+ * read. The seams between the box's own pieces are left alone: across
+ * them the sheet is one picture. */
+static int pirates_label_edges(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
+                               void *verts, unsigned stride, unsigned count)
+{
+    float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, lo_u, hi_u, lo_v, hi_v;
+    int piece, col, row, edge[4];
+    unsigned q;
+
+    if (handle != 0x142u || w != 128u || h != 64u || fmt != 0x06u || count != 4u ||
+        stride < 24u || pirates_label_bleed())
+        return 0;
+    for (q = 0; q < count; q++) {
+        const float *v = (const float *)((const char *)verts + (size_t)q * stride);
+        if (v[4] < u0) u0 = v[4];
+        if (v[4] > u1) u1 = v[4];
+        if (v[5] < v0) v0 = v[5];
+        if (v[5] > v1) v1 = v[5];
+    }
+    piece = pirates_label_piece(u0, v0, u1, v1);
+    if (!piece)
+        return 0;
+    if (piece == 10) {
+        edge[0] = edge[1] = edge[2] = edge[3] = 1;   /* left, right, top, bottom */
+    } else {
+        col = (piece - 1) / 3;
+        row = (piece - 1) % 3;
+        edge[0] = col == 0; edge[1] = col == 2;
+        edge[2] = row == 0; edge[3] = row == 2;
+    }
+    lo_u = u0 + (edge[0] ? 0.5f / 128.0f : 0.0f);
+    hi_u = u1 - (edge[1] ? 0.5f / 128.0f : 0.0f);
+    lo_v = v0 + (edge[2] ? 0.5f / 64.0f : 0.0f);
+    hi_v = v1 - (edge[3] ? 0.5f / 64.0f : 0.0f);
+    for (q = 0; q < count; q++) {
+        float *v = (float *)((char *)verts + (size_t)q * stride);
+        v[4] = v[4] - u0 < u1 - v[4] ? lo_u : hi_u;
+        v[5] = v[5] - v0 < v1 - v[5] ? lo_v : hi_v;
+    }
+    return 1;
+}
+
 /* The vertex edit: the sailing labels (which see every draw, to follow a
- * label's pieces), the hidden compass, then the round icons. */
+ * label's pieces, and whose texel edges are then moved in), the hidden
+ * compass, then the round icons. */
 static int pirates_vertex_edit(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                const void *vertices, void *edited, unsigned stride,
                                unsigned count, const float *world, const float *view,
                                const float *proj)
 {
     if (pirates_sea_labels(handle, w, h, fmt, vertices, edited, stride, count,
-                           world, view, proj))
+                           world, view, proj)) {
+        pirates_label_edges(handle, w, h, fmt, edited, stride, count);
         return 1;
+    }
+    if (handle == 0x142u && w == 128u && h == 64u && fmt == 0x06u && count == 4u &&
+        stride >= 24u && !pirates_label_bleed()) {
+        memcpy(edited, vertices, (size_t)stride * count);
+        if (pirates_label_edges(handle, w, h, fmt, edited, stride, count))
+            return 1;
+    }
     if (pirates_hide_compass(handle, w, h, fmt, vertices, edited, stride, count,
                              world, view, proj))
         return 1;
