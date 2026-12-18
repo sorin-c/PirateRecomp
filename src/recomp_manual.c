@@ -1431,19 +1431,20 @@ static int pirates_label_bleed(void)
  * (pirates_label_piece). The console draws them at 1:1 on its 720x480
  * screen, where each pixel samples the middle of a texel; at a higher
  * resolution, or moved by part of a pixel, the filter also reads the texel
- * just past a piece's edge. Right below the box's bottom left piece (rows
- * 27..40, columns 52..65) lies the pointer (rows 40..48, columns 52..64),
- * so that piece showed a faint line of the pointer's top row under the
- * label, and the pointer a trace of the box. Only those two edges, where
- * the sheet holds another piece, are moved half a texel in; the texels
- * there are the box's clear shadow edge and the pointer's top, which the
- * box covers. Every other edge, the box's outline, is drawn as it was. */
+ * just past a piece's edge. Past every outer edge of the box and of the
+ * pointer the sheet is clear, except right below the bottom left piece
+ * (rows 27..40, columns 52..65): there lies the pointer's top row (rows
+ * 40..48, columns 52..64), which showed as a faint line under the label.
+ * So that one edge is pulled in by half a texel: its texture coordinate
+ * and, by the same share of the piece, its two corners, so the picture
+ * keeps its size and lines up with the bottom middle piece. The texel
+ * row given up (39, half of it) is clear on the sheet. Every other edge,
+ * the box's outline and the pointer, is drawn as it was. */
 static int pirates_label_edges(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                void *verts, unsigned stride, unsigned count)
 {
-    float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, lo_v, hi_v;
-    int piece;
-    unsigned q;
+    float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, f, orig[4][3];
+    unsigned q, k, t;
 
     if (handle != 0x142u || w != 128u || h != 64u || fmt != 0x06u || count != 4u ||
         stride < 24u || pirates_label_bleed())
@@ -1454,15 +1455,26 @@ static int pirates_label_edges(uint32_t handle, unsigned w, unsigned h, unsigned
         if (v[4] > u1) u1 = v[4];
         if (v[5] < v0) v0 = v[5];
         if (v[5] > v1) v1 = v[5];
+        orig[q][0] = v[0]; orig[q][1] = v[1]; orig[q][2] = v[2];
     }
-    piece = pirates_label_piece(u0, v0, u1, v1);
-    if (piece != 3 && piece != 10)               /* bottom left piece, pointer */
+    if (pirates_label_piece(u0, v0, u1, v1) != 3)   /* the bottom left piece */
         return 0;
-    lo_v = v0 + (piece == 10 ? 0.5f / 64.0f : 0.0f);
-    hi_v = v1 - (piece == 3 ? 0.5f / 64.0f : 0.0f);
+    f = (0.5f / 64.0f) / (v1 - v0);
     for (q = 0; q < count; q++) {
         float *v = (float *)((char *)verts + (size_t)q * stride);
-        v[5] = v[5] - v0 < v1 - v[5] ? lo_v : hi_v;
+        const float *o;
+        if (v[5] - v0 < v1 - v[5])
+            continue;                                  /* a top corner */
+        for (t = 0; t < count; t++) {                  /* the top corner above it */
+            o = (const float *)((const char *)verts + (size_t)t * stride);
+            if (o[5] - v0 < v1 - o[5] && (o[4] - u0 < u1 - o[4]) == (v[4] - u0 < u1 - v[4]))
+                break;
+        }
+        if (t == count)
+            return 0;
+        for (k = 0; k < 3; k++)
+            v[k] = orig[q][k] + (orig[t][k] - orig[q][k]) * f;
+        v[5] = v1 - 0.5f / 64.0f;
     }
     return 1;
 }
