@@ -632,9 +632,22 @@ static int pirates_panel_piece(unsigned w, unsigned h, unsigned fmt,
      * one of those three pieces; the compass's pieces on the same sheet (all
      * above row 128 but its needle, columns 215 to 237) are squeezed as
      * before. */
+    /* The gold frame round a ship's name when X picks a ship to attack at
+     * sea ("Spanish Trade Galleon 'Nuestra Senora'") is on the same sheet,
+     * rows 38 to 66: its left end (texels 203 to 212), a middle (213 to 222)
+     * stretched to the name's width, and its right end (223 to 232), a piece
+     * a draw. The ends, 9 buffer pixels wide, were narrowed about their own
+     * middles: a gap of the sea behind (0.7 buffer pixels, 3 at 4K) between
+     * each end and the middle, the frame's lines broken there. */
     if (w == 256u && h == 256u && fmt == 0x0Eu) {
-        static const unsigned short cols[3][2] = { { 1, 65 }, { 66, 151 }, { 152, 216 } };
-        if (fabsf(v0 * 256.0f - 179.0f) > 0.5f || fabsf(v1 * 256.0f - 255.0f) > 0.5f)
+        static const unsigned short scroll[3][2] = { { 1, 65 }, { 66, 151 }, { 152, 216 } };
+        static const unsigned short frame[3][2] = { { 203, 212 }, { 213, 222 }, { 223, 232 } };
+        const unsigned short (*cols)[2];
+        if (fabsf(v0 * 256.0f - 179.0f) <= 0.5f && fabsf(v1 * 256.0f - 255.0f) <= 0.5f)
+            cols = scroll;
+        else if (fabsf(v0 * 256.0f - 38.0f) <= 0.5f && fabsf(v1 * 256.0f - 66.0f) <= 0.5f)
+            cols = frame;
+        else
             return 0;
         for (i = 0; i < 3u; i++)
             if (fabsf(u0 * 256.0f - cols[i][0]) <= 0.5f && fabsf(u1 * 256.0f - cols[i][1]) <= 0.5f)
@@ -1427,6 +1440,74 @@ static int pirates_label_bleed(void)
     return bleed;
 }
 
+/* Which edge pirates_trim_edge pulls in: u's low and high, v's low and high. */
+enum {
+    PIRATES_EDGE_LEFT = 0,
+    PIRATES_EDGE_RIGHT = 1,
+    PIRATES_EDGE_TOP = 2,
+    PIRATES_EDGE_BOTTOM = 3
+};
+
+/* Pulls one edge of a quad in to the texture coordinate `to` and moves
+ * that edge's two corners toward the opposite ones by the same share of the
+ * quad: the picture keeps its size and place on the screen, and only the
+ * strip of texels given up is no longer drawn. Whatever the quad's turn or
+ * its vertex order, its corners are found by their texture coordinates.
+ * 0, and the vertices as they were, unless the quad's four corners are the
+ * four corners of a rectangle of the texture (each once) and `to` is
+ * inside it. */
+static int pirates_trim_edge(void *verts, unsigned stride, unsigned count, int edge, float to)
+{
+    float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, eps[2], e, o, f;
+    int ax = edge >= PIRATES_EDGE_TOP, at_hi = edge == PIRATES_EDGE_RIGHT ||
+                                               edge == PIRATES_EDGE_BOTTOM;
+    unsigned q, k, c, corner[4] = { 4u, 4u, 4u, 4u };   /* vertex at u hi (1), v hi (2) */
+
+    if (count != 4u || stride < 24u)
+        return 0;
+    for (q = 0; q < count; q++) {
+        const float *v = (const float *)((const char *)verts + (size_t)q * stride);
+        for (k = 0; k < 2; k++) {
+            if (v[4 + k] < lo[k]) lo[k] = v[4 + k];
+            if (v[4 + k] > hi[k]) hi[k] = v[4 + k];
+        }
+    }
+    if (!(hi[0] > lo[0]) || !(hi[1] > lo[1]))
+        return 0;
+    for (k = 0; k < 2; k++)
+        eps[k] = (hi[k] - lo[k]) * 1e-3f;
+    for (q = 0; q < count; q++) {
+        const float *v = (const float *)((const char *)verts + (size_t)q * stride);
+        c = 0;
+        for (k = 0; k < 2; k++) {
+            if (fabsf(v[4 + k] - hi[k]) <= eps[k])
+                c |= 1u << k;
+            else if (!(fabsf(v[4 + k] - lo[k]) <= eps[k]))
+                return 0;                              /* not on the rectangle's corner */
+        }
+        if (corner[c] != 4u)
+            return 0;                                  /* that corner twice */
+        corner[c] = q;
+    }
+    e = at_hi ? hi[ax] : lo[ax];
+    o = at_hi ? lo[ax] : hi[ax];
+    f = (to - e) / (o - e);
+    if (!(f > 0.0f && f < 1.0f))
+        return 0;
+    for (c = 0; c < 4u; c++) {
+        float *v;
+        const float *w;
+        if ((int)((c >> ax) & 1u) != at_hi)
+            continue;                                  /* on the opposite edge */
+        v = (float *)((char *)verts + (size_t)corner[c] * stride);
+        w = (const float *)((const char *)verts + (size_t)corner[c ^ (1u << ax)] * stride);
+        for (k = 0; k < 3; k++)
+            v[k] += (w[k] - v[k]) * f;                 /* w is not moved */
+        v[4 + ax] = to;
+    }
+    return 1;
+}
+
 /* The label sheet packs the box's nine pieces and the pointer side by side
  * (pirates_label_piece). The console draws them at 1:1 on its 720x480
  * screen, where each pixel samples the middle of a texel; at a higher
@@ -1435,16 +1516,15 @@ static int pirates_label_bleed(void)
  * pointer the sheet is clear, except right below the bottom left piece
  * (rows 27..40, columns 52..65): there lies the pointer's top row (rows
  * 40..48, columns 52..64), which showed as a faint line under the label.
- * So that one edge is pulled in by half a texel: its texture coordinate
- * and, by the same share of the piece, its two corners, so the picture
- * keeps its size and lines up with the bottom middle piece. The texel
- * row given up (39, half of it) is clear on the sheet. Every other edge,
- * the box's outline and the pointer, is drawn as it was. */
+ * So that one edge is pulled in by half a texel (pirates_trim_edge), so the
+ * picture keeps its size and lines up with the bottom middle piece. The
+ * texel row given up (39, half of it) is clear on the sheet. Every other
+ * edge, the box's outline and the pointer, is drawn as it was. */
 static int pirates_label_edges(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                void *verts, unsigned stride, unsigned count)
 {
-    float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f, f, orig[4][3];
-    unsigned q, k, t;
+    float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f;
+    unsigned q;
 
     if (handle != 0x142u || w != 128u || h != 64u || fmt != 0x06u || count != 4u ||
         stride < 24u || pirates_label_bleed())
@@ -1455,38 +1535,99 @@ static int pirates_label_edges(uint32_t handle, unsigned w, unsigned h, unsigned
         if (v[4] > u1) u1 = v[4];
         if (v[5] < v0) v0 = v[5];
         if (v[5] > v1) v1 = v[5];
-        orig[q][0] = v[0]; orig[q][1] = v[1]; orig[q][2] = v[2];
     }
     if (pirates_label_piece(u0, v0, u1, v1) != 3)   /* the bottom left piece */
         return 0;
-    f = (0.5f / 64.0f) / (v1 - v0);
+    return pirates_trim_edge(verts, stride, count, PIRATES_EDGE_BOTTOM, v1 - 0.5f / 64.0f);
+}
+
+/* ui_edge_bleed (RECOMP_PIRATES_UI_EDGE_BLEED): 1 keeps the faint lines at
+ * the edges of the pieces below. */
+static int pirates_ui_edge_bleed(void)
+{
+    static int bleed = -1;
+    if (bleed < 0)
+        bleed = recomp_config_bool("RECOMP_PIRATES_UI_EDGE_BLEED", "ui_edge_bleed", 0);
+    return bleed;
+}
+
+/* The same thing in the HUD and the pause menu: a piece drawn a quad a draw
+ * whose edge runs through clear texels of its own while the texels just
+ * past it, another picture's on the sheet, are not clear. Above the
+ * console's resolution the filter drew a faint straight line of that other
+ * picture along the edge. Each such edge (measured on the sheets, in
+ * texels) is pulled in to `to`, past the other picture and, by
+ * pirates_trim_edge, keeping the piece's size and place; the strip given
+ * up is clear but for that foreign line. */
+typedef struct {
+    unsigned short w, h, fmt, edge;      /* the sheet; PIRATES_EDGE_* */
+    unsigned short u0, v0, u1, v1;       /* the piece, texels */
+    float to;                            /* where its edge goes, texels */
+} pirates_ui_edge_t;
+static const pirates_ui_edge_t g_pirates_ui_edges[] = {
+    /* The HUD (256x256): the compass's face, rows 61 to 127, reached down
+     * to rows 125..127 and the filter to 128, the top of the green ring's
+     * glow below it (rows 123 and 124 are clear): a pale line under the
+     * compass. */
+    {  256, 256, 0x0E, PIRATES_EDGE_BOTTOM,   1,  61,  67, 127, 124.0f },
+    /* The ring under the crew and food counts (rows 128 to 178): row 127
+     * above it is the bottom of the red ring's glow. */
+    {  256, 256, 0x0E, PIRATES_EDGE_TOP,    154, 128, 204, 178, 128.5f },
+    /* The pause menu's Status tab (1024x256): the Fleet Stores icons are
+     * 39 texels apart in row 213..251; the food's and the sugar's left
+     * columns are clear, the column before them is the gold's and the
+     * spice's right edge. */
+    { 1024, 256, 0x0E, PIRATES_EDGE_LEFT,    40, 213,  78, 251,  40.5f },
+    { 1024, 256, 0x0E, PIRATES_EDGE_LEFT,   196, 213, 234, 251, 196.5f },
+};
+
+/* The g_pirates_ui_edges piece a quad is, or NULL: one quad, of the UI,
+ * from one of the sheets, its texture rectangle within half a texel. */
+static const pirates_ui_edge_t *pirates_ui_edge_rule(uint32_t handle, unsigned w, unsigned h,
+                                                     unsigned fmt, const void *verts,
+                                                     unsigned stride, unsigned count)
+{
+    float u0 = 1e9f, u1 = -1e9f, v0 = 1e9f, v1 = -1e9f;
+    unsigned q, i;
+
+    if (handle != 0x142u || count != 4u || stride < 24u || fmt != 0x0Eu || h != 256u ||
+        (w != 256u && w != 1024u) || pirates_ui_edge_bleed())
+        return NULL;
     for (q = 0; q < count; q++) {
-        float *v = (float *)((char *)verts + (size_t)q * stride);
-        const float *o;
-        if (v[5] - v0 < v1 - v[5])
-            continue;                                  /* a top corner */
-        for (t = 0; t < count; t++) {                  /* the top corner above it */
-            o = (const float *)((const char *)verts + (size_t)t * stride);
-            if (o[5] - v0 < v1 - o[5] && (o[4] - u0 < u1 - o[4]) == (v[4] - u0 < u1 - v[4]))
-                break;
-        }
-        if (t == count)
-            return 0;
-        for (k = 0; k < 3; k++)
-            v[k] = orig[q][k] + (orig[t][k] - orig[q][k]) * f;
-        v[5] = v1 - 0.5f / 64.0f;
+        const float *v = (const float *)((const char *)verts + (size_t)q * stride);
+        if (v[4] < u0) u0 = v[4];
+        if (v[4] > u1) u1 = v[4];
+        if (v[5] < v0) v0 = v[5];
+        if (v[5] > v1) v1 = v[5];
     }
-    return 1;
+    u0 *= (float)w; u1 *= (float)w; v0 *= (float)h; v1 *= (float)h;
+    for (i = 0; i < sizeof g_pirates_ui_edges / sizeof g_pirates_ui_edges[0]; i++) {
+        const pirates_ui_edge_t *r = &g_pirates_ui_edges[i];
+        if (r->w == w && r->h == h && r->fmt == fmt &&
+            fabsf(u0 - r->u0) <= 0.5f && fabsf(u1 - r->u1) <= 0.5f &&
+            fabsf(v0 - r->v0) <= 0.5f && fabsf(v1 - r->v1) <= 0.5f)
+            return r;
+    }
+    return NULL;
+}
+
+static int pirates_ui_edges(const pirates_ui_edge_t *r, void *verts, unsigned stride,
+                            unsigned count)
+{
+    float size = (float)(r->edge >= PIRATES_EDGE_TOP ? r->h : r->w);
+    return pirates_trim_edge(verts, stride, count, r->edge, r->to / size);
 }
 
 /* The vertex edit: the sailing labels (which see every draw, to follow a
  * label's pieces, and whose texel edges are then moved in), the hidden
- * compass, then the round icons. */
+ * compass, then the round icons and the HUD's and menu's texel edges. */
 static int pirates_vertex_edit(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                const void *vertices, void *edited, unsigned stride,
                                unsigned count, const float *world, const float *view,
                                const float *proj)
 {
+    const pirates_ui_edge_t *rule;
+
     if (pirates_sea_labels(handle, w, h, fmt, vertices, edited, stride, count,
                            world, view, proj)) {
         pirates_label_edges(handle, w, h, fmt, edited, stride, count);
@@ -1501,9 +1642,19 @@ static int pirates_vertex_edit(uint32_t handle, unsigned w, unsigned h, unsigned
     if (pirates_hide_compass(handle, w, h, fmt, vertices, edited, stride, count,
                              world, view, proj))
         return 1;
-    return pirates_round_icons_on() &&
-           pirates_round_icons(handle, w, h, fmt, vertices, edited, stride, count,
-                               world, view, proj);
+    rule = pirates_ui_edge_rule(handle, w, h, fmt, vertices, stride, count);
+    if (pirates_round_icons_on() &&
+        pirates_round_icons(handle, w, h, fmt, vertices, edited, stride, count,
+                            world, view, proj)) {
+        /* after the narrowing: the trim keeps to the quad's own corners */
+        if (rule)
+            pirates_ui_edges(rule, edited, stride, count);
+        return 1;
+    }
+    if (!rule)
+        return 0;
+    memcpy(edited, vertices, (size_t)stride * count);
+    return pirates_ui_edges(rule, edited, stride, count);
 }
 
 /* LB and RB at sea. The game's default bindings give the bumpers to the
