@@ -19,33 +19,44 @@ index d5f310c..32daec8 100644
   * a quad list, a single quad as a strip (indexed or not) or a fan, or an
   * indexed triangle list each of whose triangle pairs is two whole triangles
 diff --git a/src/d3d/d3d8_internal.h b/src/d3d/d3d8_internal.h
-index ffa12da..7a3e96f 100644
+index ffa12da..c184f60 100644
 --- a/src/d3d/d3d8_internal.h
 +++ b/src/d3d/d3d8_internal.h
-@@ -175,6 +175,10 @@ typedef struct D3D8CubeInfo {
+@@ -175,6 +175,11 @@ typedef struct D3D8CubeInfo {
  BOOL d3d8_cube_info(IDirect3DBaseTexture8 *texture, D3D8CubeInfo *info);
  BOOL d3d8_texture_level(IDirect3DBaseTexture8 *texture, UINT level,
                          const BYTE **bits, UINT *pitch, UINT *rows);
 +/* Level 0 of a 2D texture the title filled (not a render target or a frame
-+ * copy, whose texels are on the GPU), for xbox_D3D8StageTexels. */
++ * copy, whose texels are on the GPU, nor one a level of which was handed out
++ * as a surface, whose writes skip the copy), for xbox_D3D8StageTexels. */
 +BOOL d3d8_texture_texels(IDirect3DBaseTexture8 *texture, const BYTE **bits, UINT *pitch,
 +                         UINT *width, UINT *height, D3DFORMAT *format, UINT64 *serial);
  /* One face and level of a cube's system-memory copy, the bytes its LockRect
   * hands out and its upload reads (Xbox packing). FALSE for anything that is
   * not a cube. For a cube the title renders into the copy is never written,
-@@ -227,6 +231,7 @@ typedef struct D3D8Texture {
+@@ -227,6 +232,9 @@ typedef struct D3D8Texture {
      BOOL                    dirty;
      UINT                    palette;    /* Palette index (texture stage) this P8 texture bakes */
      BOOL                    screen_copy; /* the frame was copied into it (d3d8_screencopy.c) */
 +    UINT64                  serial;     /* new at creation and at each upload (d3d8_texture_texels) */
++    BOOL                    surface_out; /* a level was handed out as a surface, whose
++                                          * writes go to the GPU image only */
  } D3D8Texture;
  
  typedef struct D3D8Surface {
 diff --git a/src/d3d/d3d8_resources.c b/src/d3d/d3d8_resources.c
-index c2439ec..2593f31 100644
+index c2439ec..844fff1 100644
 --- a/src/d3d/d3d8_resources.c
 +++ b/src/d3d/d3d8_resources.c
-@@ -1501,6 +1501,10 @@ static void d3d8_upload_mip_level(RhiImage *image, D3DFORMAT fmt,
+@@ -1412,6 +1412,7 @@ static HRESULT __stdcall tex_GetSurfaceLevel(IDirect3DTexture8 *self, UINT Level
+     D3D8Texture *tex = tex_from_iface(self);
+     if (!ppSurface || Level >= tex->levels) return E_INVALIDARG;
+ 
++    tex->surface_out = TRUE;    /* its writes skip sys_mem (d3d8_texture_texels) */
+     *ppSurface = d3d8_surface_create(tex->image, Level, 0,
+                                      tex_level_width(tex, Level),
+                                      tex_level_height(tex, Level),
+@@ -1501,6 +1502,10 @@ static void d3d8_upload_mip_level(RhiImage *image, D3DFORMAT fmt,
      if (converted) free(converted);
  }
  
@@ -56,7 +67,7 @@ index c2439ec..2593f31 100644
  static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *self, UINT Level)
  {
      D3D8Texture *tex = tex_from_iface(self);
-@@ -1508,6 +1512,7 @@ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *self, UINT Level)
+@@ -1508,6 +1513,7 @@ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *self, UINT Level)
  
      tex->locked = FALSE;
      tex->dirty = FALSE;
@@ -64,7 +75,7 @@ index c2439ec..2593f31 100644
  
      d3d8_upload_mip_level(tex->image, tex->d3d8_format,
                            tex_level_width(tex, Level),
-@@ -1544,6 +1549,24 @@ BOOL d3d8_texture_info(IDirect3DBaseTexture8 *texture, D3D8TextureInfo *info)
+@@ -1544,6 +1550,24 @@ BOOL d3d8_texture_info(IDirect3DBaseTexture8 *texture, D3D8TextureInfo *info)
      return TRUE;
  }
  
@@ -75,7 +86,7 @@ index c2439ec..2593f31 100644
 +
 +    if (!tex || tex->iface.lpVtbl != &g_tex_vtbl || !tex->sys_mem || !tex->levels ||
 +        tex->screen_copy || (tex->usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) ||
-+        tex->locked)
++        tex->locked || tex->surface_out)
 +        return FALSE;
 +    *bits   = tex->sys_mem;
 +    *pitch  = tex_level_pitch(tex, 0);
@@ -89,7 +100,7 @@ index c2439ec..2593f31 100644
  BOOL d3d8_texture_level(IDirect3DBaseTexture8 *texture, UINT level,
                          const BYTE **bits, UINT *pitch, UINT *rows)
  {
-@@ -1598,6 +1621,7 @@ HRESULT d3d8_CreateTextureImpl(UINT Width, UINT Height, UINT Levels, DWORD Usage
+@@ -1598,6 +1622,7 @@ HRESULT d3d8_CreateTextureImpl(UINT Width, UINT Height, UINT Levels, DWORD Usage
      /* Allocate system memory for the full mip chain */
      tex->sys_mem = (BYTE *)calloc(1, tex_total_size(tex));
      if (!tex->sys_mem) { free(tex); return E_OUTOFMEMORY; }
@@ -98,10 +109,10 @@ index c2439ec..2593f31 100644
      /* Create the host image */
      memset(&td, 0, sizeof(td));
 diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
-index edc9f5e..7527cac 100644
+index edc9f5e..7ecda03 100644
 --- a/src/d3d/d3d8_xbox.h
 +++ b/src/d3d/d3d8_xbox.h
-@@ -1399,6 +1399,21 @@ typedef int (*XboxD3D8VertexEdit)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex
+@@ -1399,6 +1399,22 @@ typedef int (*XboxD3D8VertexEdit)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex
                                    const float *projection);
  void xbox_D3D8SetVertexEdit(XboxD3D8VertexEdit edit);
  
@@ -110,8 +121,9 @@ index edc9f5e..7527cac 100644
 + * the swizzled formats, 4x4 blocks for DXT), rows of pitch bytes, and a
 + * serial that no texture had before and that changes whenever it is filled
 + * again, the key for anything a title keeps of what it read. FALSE for no
-+ * texture, one the GPU draws into (a render target, a copy of the frame) and
-+ * any but a 2D texture. Valid for the draw being edited. */
++ * texture, one the GPU draws into (a render target, a copy of the frame), one
++ * a level of which was handed out as a surface (its writes skip the copy
++ * read here) and any but a 2D texture. Valid for the draw being edited. */
 +typedef struct XboxD3D8Texels {
 +    const BYTE *bits;
 +    UINT        pitch, width, height;

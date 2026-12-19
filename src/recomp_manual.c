@@ -1723,9 +1723,9 @@ static int pirates_texel(const pirates_texels_t *t, int x, int y, int rgba[4])
         rgba[3] = (int)a;
         return 1;
     }
-    case 0x06: case 0x07: case 0x12: case 0x1E: {  /* A8R8G8B8, X8R8G8B8, LIN_ of both */
-        size_t off;
-        if (t->format == 0x06 || t->format == 0x07) {  /* swizzled: x and y bits interleaved */
+    case 0x06: case 0x07: {            /* A8R8G8B8, X8R8G8B8, swizzled: x and y */
+        size_t off;                      /* bits interleaved (sizes powers of two) */
+        {
             unsigned bx = 0, by = 0, b = 0, k;
             while ((1u << bx) < w) bx++;
             while ((1u << by) < h) by++;
@@ -1735,12 +1735,10 @@ static int pirates_texel(const pirates_texels_t *t, int x, int y, int rgba[4])
                 if (k < by) off |= (size_t)((uy >> k) & 1u) << b++;
             }
             off *= 4u;
-        } else {
-            off = (size_t)uy * t->pitch + (size_t)ux * 4u;
         }
         p = t->bits + off;
         rgba[0] = p[2]; rgba[1] = p[1]; rgba[2] = p[0];
-        rgba[3] = (t->format == 0x07 || t->format == 0x1E) ? 255 : p[3];
+        rgba[3] = t->format == 0x07 ? 255 : p[3];
         return 1;
     }
     }
@@ -1825,7 +1823,7 @@ static void pirates_edge_look(const pirates_texels_t *t, float u0, float v0, flo
             depth[edge] = 1;
         }
         for (k = 0; k <= 4 && (float)(2 * k + 2) < len; k++) {
-            int row = in + step * k, foreign = 1, clear = 1, px[4];
+            int row = in + step * k, foreign = 1, clear = 1, shown = 0, px[4];
             for (s = 0; s < n; s++) {
                 int near = 0, j, c;
                 pirates_texel(t, ax ? s0 + s : row, ax ? row : s0 + s, px);
@@ -1844,10 +1842,14 @@ static void pirates_edge_look(const pirates_texels_t *t, float u0, float v0, flo
                     seen[cur ^ 1][s][c + 1] = (unsigned char)px[c];
                 if (px[3] > 8) {
                     clear = 0;
+                    shown++;
                     if (!near)
                         foreign = 0;
                 }
             }
+            if (foreign && 8 * shown > 7 * n)
+                break;                   /* a row across the whole edge: an outline,
+                                          * the piece's own whatever its colour */
             if (!foreign) {              /* the piece's own row: the end */
                 if (k > 0) {
                     act[edge] = PIRATES_EDGE_TRIM;
@@ -1915,7 +1917,8 @@ static int pirates_auto_edges(const pirates_texels_t *t, const pirates_ui_edge_t
             }
         }
         size[0] = (float)t->width; size[1] = (float)t->height;
-        if (hi[0] > lo[0] && hi[1] > lo[1]) {
+        if (hi[0] > lo[0] && hi[1] > lo[1] && lo[0] > -64.0f && lo[1] > -64.0f &&
+            hi[0] < 64.0f && hi[1] < 64.0f) {   /* finite, and quarter texels fit an int */
             ce = pirates_edge_acts(t, lo[0] * size[0], lo[1] * size[1],
                                    hi[0] * size[0], hi[1] * size[1]);
             act = ce->act;
@@ -1977,8 +1980,10 @@ static int pirates_vertex_edit(uint32_t handle, unsigned w, unsigned h, unsigned
         pirates_ui_edge_bleed() || (w == 128u && h == 64u && fmt == 0x06u))
         return copied;           /* the label sheet has its own (pirates_label_edges) */
     if (xbox_D3D8StageTexels(0, &texels) && texels.width == w && texels.height == h &&
-        texels.width && texels.height)
-        t = &texels;
+        w >= 4u && h >= 4u && !(w & (w - 1u)) && !(h & (h - 1u)))
+        t = &texels;                     /* the formats read are swizzled or DXT: powers
+                                          * of two (a linear one's coordinates are in
+                                          * texels, not 0..1, and it is not read) */
     for (q = 0; q < count; q += 4u) {
         const void *src = (const char *)(copied ? edited : vertices) + (size_t)q * stride;
         const pirates_ui_edge_t *rule =

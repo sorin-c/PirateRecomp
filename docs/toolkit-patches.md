@@ -1515,6 +1515,8 @@ Each one, with the reason it exists:
   `xbox_D3D8StageTexels(stage, &texels)` hands a title the system-memory copy
   of the texture bound to a stage (level 0: bits, pitch, size, format) and a
   serial number new at each texture made and each upload, for a cache of what
-  it read from it. FALSE for render targets, frame copies and anything locked.
+  it read from it. FALSE for render targets, frame copies, anything locked and
+  a texture a level of which was handed out as a surface (whose writes skip the
+  copy).
   Pirates reads the 2D UI sheets with it to see what lies past the edge of
   each piece it draws (`pirates_auto_edges`, recomp_manual.c).
