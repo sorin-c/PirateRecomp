@@ -1,0 +1,137 @@
+diff --git a/src/d3d/d3d8_device.c b/src/d3d/d3d8_device.c
+index d5f310c..32daec8 100644
+--- a/src/d3d/d3d8_device.c
++++ b/src/d3d/d3d8_device.c
+@@ -2298,6 +2298,15 @@ void xbox_D3D8SetVertexEdit(XboxD3D8VertexEdit edit)
+     g_vertex_edit = edit;
+ }
+ 
++BOOL xbox_D3D8StageTexels(UINT stage, XboxD3D8Texels *texels)
++{
++    if (!texels || stage >= 4)
++        return FALSE;
++    return d3d8_texture_texels(d3d8_GetStageTexture(stage), &texels->bits, &texels->pitch,
++                               &texels->width, &texels->height, &texels->format,
++                               &texels->serial);
++}
++
+ /* Whether the vertices come four to a quad, each quad its own four in a row:
+  * a quad list, a single quad as a strip (indexed or not) or a fan, or an
+  * indexed triangle list each of whose triangle pairs is two whole triangles
+diff --git a/src/d3d/d3d8_internal.h b/src/d3d/d3d8_internal.h
+index ffa12da..c184f60 100644
+--- a/src/d3d/d3d8_internal.h
++++ b/src/d3d/d3d8_internal.h
+@@ -175,6 +175,11 @@ typedef struct D3D8CubeInfo {
+ BOOL d3d8_cube_info(IDirect3DBaseTexture8 *texture, D3D8CubeInfo *info);
+ BOOL d3d8_texture_level(IDirect3DBaseTexture8 *texture, UINT level,
+                         const BYTE **bits, UINT *pitch, UINT *rows);
++/* Level 0 of a 2D texture the title filled (not a render target or a frame
++ * copy, whose texels are on the GPU, nor one a level of which was handed out
++ * as a surface, whose writes skip the copy), for xbox_D3D8StageTexels. */
++BOOL d3d8_texture_texels(IDirect3DBaseTexture8 *texture, const BYTE **bits, UINT *pitch,
++                         UINT *width, UINT *height, D3DFORMAT *format, UINT64 *serial);
+ /* One face and level of a cube's system-memory copy, the bytes its LockRect
+  * hands out and its upload reads (Xbox packing). FALSE for anything that is
+  * not a cube. For a cube the title renders into the copy is never written,
+@@ -227,6 +232,9 @@ typedef struct D3D8Texture {
+     BOOL                    dirty;
+     UINT                    palette;    /* Palette index (texture stage) this P8 texture bakes */
+     BOOL                    screen_copy; /* the frame was copied into it (d3d8_screencopy.c) */
++    UINT64                  serial;     /* new at creation and at each upload (d3d8_texture_texels) */
++    BOOL                    surface_out; /* a level was handed out as a surface, whose
++                                          * writes go to the GPU image only */
+ } D3D8Texture;
+ 
+ typedef struct D3D8Surface {
+diff --git a/src/d3d/d3d8_resources.c b/src/d3d/d3d8_resources.c
+index c2439ec..844fff1 100644
+--- a/src/d3d/d3d8_resources.c
++++ b/src/d3d/d3d8_resources.c
+@@ -1412,6 +1412,7 @@ static HRESULT __stdcall tex_GetSurfaceLevel(IDirect3DTexture8 *self, UINT Level
+     D3D8Texture *tex = tex_from_iface(self);
+     if (!ppSurface || Level >= tex->levels) return E_INVALIDARG;
+ 
++    tex->surface_out = TRUE;    /* its writes skip sys_mem (d3d8_texture_texels) */
+     *ppSurface = d3d8_surface_create(tex->image, Level, 0,
+                                      tex_level_width(tex, Level),
+                                      tex_level_height(tex, Level),
+@@ -1501,6 +1502,10 @@ static void d3d8_upload_mip_level(RhiImage *image, D3DFORMAT fmt,
+     if (converted) free(converted);
+ }
+ 
++/* A number no texture had before, for each texture made and each upload:
++ * the key a title's cache of what it read from one is good for. */
++static UINT64 g_tex_serial;
++
+ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *self, UINT Level)
+ {
+     D3D8Texture *tex = tex_from_iface(self);
+@@ -1508,6 +1513,7 @@ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *self, UINT Level)
+ 
+     tex->locked = FALSE;
+     tex->dirty = FALSE;
++    tex->serial = ++g_tex_serial;
+ 
+     d3d8_upload_mip_level(tex->image, tex->d3d8_format,
+                           tex_level_width(tex, Level),
+@@ -1544,6 +1550,24 @@ BOOL d3d8_texture_info(IDirect3DBaseTexture8 *texture, D3D8TextureInfo *info)
+     return TRUE;
+ }
+ 
++BOOL d3d8_texture_texels(IDirect3DBaseTexture8 *texture, const BYTE **bits, UINT *pitch,
++                         UINT *width, UINT *height, D3DFORMAT *format, UINT64 *serial)
++{
++    const D3D8Texture *tex = (const D3D8Texture *)texture;
++
++    if (!tex || tex->iface.lpVtbl != &g_tex_vtbl || !tex->sys_mem || !tex->levels ||
++        tex->screen_copy || (tex->usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)) ||
++        tex->locked || tex->surface_out)
++        return FALSE;
++    *bits   = tex->sys_mem;
++    *pitch  = tex_level_pitch(tex, 0);
++    *width  = tex->width;
++    *height = tex->height;
++    *format = tex->d3d8_format;
++    *serial = tex->serial;
++    return TRUE;
++}
++
+ BOOL d3d8_texture_level(IDirect3DBaseTexture8 *texture, UINT level,
+                         const BYTE **bits, UINT *pitch, UINT *rows)
+ {
+@@ -1598,6 +1622,7 @@ HRESULT d3d8_CreateTextureImpl(UINT Width, UINT Height, UINT Levels, DWORD Usage
+     /* Allocate system memory for the full mip chain */
+     tex->sys_mem = (BYTE *)calloc(1, tex_total_size(tex));
+     if (!tex->sys_mem) { free(tex); return E_OUTOFMEMORY; }
++    tex->serial = ++g_tex_serial;
+ 
+     /* Create the host image */
+     memset(&td, 0, sizeof(td));
+diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
+index edc9f5e..7ecda03 100644
+--- a/src/d3d/d3d8_xbox.h
++++ b/src/d3d/d3d8_xbox.h
+@@ -1399,6 +1399,22 @@ typedef int (*XboxD3D8VertexEdit)(DWORD handle, UINT tex_w, UINT tex_h, UINT tex
+                                   const float *projection);
+ void xbox_D3D8SetVertexEdit(XboxD3D8VertexEdit edit);
+ 
++/* For a vertex edit (above) that looks at the texels it draws: level 0 of
++ * the texture on a stage, in the layout the title filled it (swizzled for
++ * the swizzled formats, 4x4 blocks for DXT), rows of pitch bytes, and a
++ * serial that no texture had before and that changes whenever it is filled
++ * again, the key for anything a title keeps of what it read. FALSE for no
++ * texture, one the GPU draws into (a render target, a copy of the frame), one
++ * a level of which was handed out as a surface (its writes skip the copy
++ * read here) and any but a 2D texture. Valid for the draw being edited. */
++typedef struct XboxD3D8Texels {
++    const BYTE *bits;
++    UINT        pitch, width, height;
++    D3DFORMAT   format;
++    UINT64      serial;
++} XboxD3D8Texels;
++BOOL xbox_D3D8StageTexels(UINT stage, XboxD3D8Texels *texels);
++
+ /* A title's own test for which of its fixed-function draws are screen-space.
+  * The renderer knows two kinds: pre-transformed vertices, and a vertex
+  * program that does not use the projection. A title can draw its 2D a third
