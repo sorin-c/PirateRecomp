@@ -1652,15 +1652,12 @@ static int pirates_ui_edges(const pirates_ui_edge_t *r, void *verts, unsigned st
  * the filter drew a faint line of that other picture along the edge above
  * the console's 1:1: the trade screen's number boxes showed the two arrows
  * packed under them on the sheet, its panel the boxes and coins below its
- * frame, a font's letters dots of the row below. Such an edge is moved in by
- * half a texel, so each pixel there samples only the piece's own texels.
- * When its own edge row is clear, the corners move in with it
- * (pirates_trim_edge): nothing that shows is given up and nothing
- * stretches. Otherwise only the texture coordinate moves, the corners stay
- * (pirates_inset_edge): the edge's own outline is drawn whole to the quad's
- * edge, as a clamp to the piece would draw it, and the piece stretches by
- * half a texel over its size, too little to see. Pieces that meet still
- * meet where they did. What was found is kept per texture (its serial,
+ * frame, a font's letters dots of the row below. Such an edge is trimmed:
+ * its corners and texture coordinate move in together (pirates_trim_edge),
+ * by only what is the other picture's or clear, so nothing of the piece
+ * that shows is given up and nothing stretches (no outline gets thinner).
+ * An edge whose own last row shows and is not the other picture's stays
+ * as it is. What was found is kept per texture (its serial,
  * which changes when the texture is filled again) and rectangle. */
 typedef struct {
     const unsigned char *bits;
@@ -1670,51 +1667,7 @@ typedef struct {
 } pirates_texels_t;
 extern int xbox_D3D8StageTexels(unsigned stage, pirates_texels_t *texels);
 
-enum { PIRATES_EDGE_KEEP = 0, PIRATES_EDGE_TRIM = 1, PIRATES_EDGE_INSET = 2 };
-
-/* Moves one edge's texture coordinate to `to`, its corners where they are.
- * 0 unless the quad's corners are a rectangle of the texture (as
- * pirates_trim_edge) and `to` is inside it. */
-static int pirates_inset_edge(void *verts, unsigned stride, int edge, float to)
-{
-    float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, eps[2];
-    int ax = edge >= PIRATES_EDGE_TOP, at_hi = edge == PIRATES_EDGE_RIGHT ||
-                                               edge == PIRATES_EDGE_BOTTOM;
-    unsigned q, k, c, seen = 0;
-
-    if (stride < 24u)
-        return 0;
-    for (q = 0; q < 4u; q++) {
-        const float *v = (const float *)((const char *)verts + (size_t)q * stride);
-        for (k = 0; k < 2; k++) {
-            if (v[4 + k] < lo[k]) lo[k] = v[4 + k];
-            if (v[4 + k] > hi[k]) hi[k] = v[4 + k];
-        }
-    }
-    if (!(hi[0] > lo[0]) || !(hi[1] > lo[1]) || !(to > lo[ax] && to < hi[ax]))
-        return 0;
-    for (k = 0; k < 2; k++)
-        eps[k] = (hi[k] - lo[k]) * 1e-3f;
-    for (q = 0; q < 4u; q++) {
-        const float *v = (const float *)((const char *)verts + (size_t)q * stride);
-        c = 0;
-        for (k = 0; k < 2; k++) {
-            if (fabsf(v[4 + k] - hi[k]) <= eps[k])
-                c |= 1u << k;
-            else if (!(fabsf(v[4 + k] - lo[k]) <= eps[k]))
-                return 0;
-        }
-        if (seen & (1u << c))
-            return 0;
-        seen |= 1u << c;
-    }
-    for (q = 0; q < 4u; q++) {
-        float *v = (float *)((char *)verts + (size_t)q * stride);
-        if (fabsf(v[4 + ax] - (at_hi ? hi[ax] : lo[ax])) <= eps[ax])
-            v[4 + ax] = to;
-    }
-    return 1;
-}
+enum { PIRATES_EDGE_KEEP = 0, PIRATES_EDGE_TRIM = 1 };
 
 /* One texel of a texture as the title filled it, RGBA 0..255; x and y wrap
  * (the sampler's default). 0 for a format not read here. */
@@ -1795,7 +1748,7 @@ static int pirates_texel(const pirates_texels_t *t, int x, int y, int rgba[4])
 }
 
 /* What to do with each edge of the rectangle u0..u1 x v0..v1 (texels) of a
- * texture (PIRATES_EDGE_KEEP, _TRIM, _INSET), by the test above, and how
+ * texture (PIRATES_EDGE_KEEP or _TRIM), by the test above, and how
  * far in to move it, in half texels. The other picture may also reach in
  * past the edge: the trade panel's last row is the top of the coins and
  * boxes below it on the sheet, and a number box's last two rows the tips of
@@ -1804,14 +1757,22 @@ static int pirates_texel(const pirates_texels_t *t, int x, int y, int rgba[4])
  * either side) one of the other picture's: past the edge, or reached so far.
  * When such rows end at one that is the piece's own, within four texels,
  * the edge is trimmed to them: to the middle of the last if it is clear,
- * else to its inner side, where the filter weighs it only half. Without
+ * else to its inner side, where the filter weighs it only half. A texel
+ * is the other picture's only if its colour is near (PIRATES_EDGE_LIKE in
+ * each channel) that of the one it touches: an icon packed edge to edge
+ * with the next one on the sheet touches it, but in another colour, and
+ * cutting there would cut the icon (the Top 10 page's). Without
  * such an end (the other picture runs on into the piece, as one of a set of
- * pieces drawn side by side runs on into the next) only the half texel. */
+ * pieces drawn side by side runs on into the next) the edge is trimmed by
+ * half a texel if its own last row is clear, else left as it is: moving
+ * texture coordinates alone would stretch the piece (thin its outline). */
 #define PIRATES_EDGE_SPAN 2048
+#define PIRATES_EDGE_LIKE 96
+#define PIRATES_EDGE_SHOWS 32
 static void pirates_edge_look(const pirates_texels_t *t, float u0, float v0, float u1,
                               float v1, unsigned char act[4], unsigned char depth[4])
 {
-    static unsigned char seen[2][PIRATES_EDGE_SPAN];
+    static unsigned char seen[2][PIRATES_EDGE_SPAN][4];   /* shows, then its colour */
     int edge;
 
     memset(act, PIRATES_EDGE_KEEP, 4);
@@ -1829,15 +1790,21 @@ static void pirates_edge_look(const pirates_texels_t *t, float u0, float v0, flo
             len > (float)(ax ? t->height : t->width) || s1 < s0 ||
             s1 - s0 >= PIRATES_EDGE_SPAN)
             continue;                    /* off a texel boundary, a sliver, or tiled */
+        if (ie == 0 || ie == (int)(ax ? t->height : t->width))
+            continue;                    /* the texture's own edge: past it is its other
+                                          * side, which a sprite that wraps means to show */
         n = s1 - s0 + 1;
         for (s = s0; s <= s1; s++) {
             int ti[4], to[4], c, d = 0;
             if (!pirates_texel(t, ax ? s : in, ax ? in : s, ti) ||
                 !pirates_texel(t, ax ? s : out, ax ? out : s, to))
                 return;
-            seen[0][s - s0] = to[3] > 16;
-            if (to[3] <= 16)
-                continue;                /* nothing past the edge shows */
+            seen[0][s - s0][0] = to[3] > PIRATES_EDGE_SHOWS;
+            for (c = 0; c < 3; c++)
+                seen[0][s - s0][c + 1] = (unsigned char)to[c];
+            if (to[3] <= PIRATES_EDGE_SHOWS)
+                continue;                /* nothing past the edge shows (a faint
+                                          * shadow running on is the piece's own) */
             if (abs(to[3] - ti[3]) > 24)
                 d = 1;
             for (c = 0; c < 3 && !d; c++)
@@ -1847,15 +1814,34 @@ static void pirates_edge_look(const pirates_texels_t *t, float u0, float v0, flo
         }
         if (!differs)
             continue;
-        act[edge] = PIRATES_EDGE_INSET;
-        depth[edge] = 1;
+        for (s = s0; s <= s1; s++) {     /* the piece's own last row: clear? */
+            int ti[4];
+            pirates_texel(t, ax ? s : in, ax ? in : s, ti);
+            if (ti[3] > 8)
+                break;
+        }
+        if (s > s1) {                    /* then half of it goes, nothing lost */
+            act[edge] = PIRATES_EDGE_TRIM;
+            depth[edge] = 1;
+        }
         for (k = 0; k <= 4 && (float)(2 * k + 2) < len; k++) {
             int row = in + step * k, foreign = 1, clear = 1, px[4];
             for (s = 0; s < n; s++) {
-                int near = seen[cur][s] || (s > 0 && seen[cur][s - 1]) ||
-                           (s + 1 < n && seen[cur][s + 1]);
+                int near = 0, j, c;
                 pirates_texel(t, ax ? s0 + s : row, ax ? row : s0 + s, px);
-                seen[cur ^ 1][s] = px[3] > 8 && near;
+                for (j = s - 1; j <= s + 1 && !near; j++) {
+                    const unsigned char *o;
+                    if (j < 0 || j >= n || !seen[cur][j][0])
+                        continue;
+                    o = seen[cur][j];
+                    near = 1;
+                    for (c = 0; c < 3; c++)
+                        if (abs(px[c] - o[c + 1]) > PIRATES_EDGE_LIKE)
+                            near = 0;
+                }
+                seen[cur ^ 1][s][0] = px[3] > 8 && near;
+                for (c = 0; c < 3; c++)
+                    seen[cur ^ 1][s][c + 1] = (unsigned char)px[c];
                 if (px[3] > 8) {
                     clear = 0;
                     if (!near)
@@ -1907,8 +1893,8 @@ static const pirates_edge_cache_t *pirates_edge_acts(const pirates_texels_t *t, 
 }
 
 /* The listed edge (g_pirates_ui_edges) first; then each edge the sheet's
- * texels say to move, insets before trims (a trim keeps to whatever texture
- * coordinates the quad has by then). One quad of four vertices. Answers
+ * texels say to trim (a trim keeps to whatever texture coordinates the quad
+ * has by then). One quad of four vertices. Answers
  * whether anything moved; `verts` is changed only then, unless `dry` (only
  * asks). */
 static int pirates_auto_edges(const pirates_texels_t *t, const pirates_ui_edge_t *rule,
@@ -1918,7 +1904,7 @@ static int pirates_auto_edges(const pirates_texels_t *t, const pirates_ui_edge_t
     const pirates_edge_cache_t *ce = NULL;
     const unsigned char *act = NULL;
     unsigned q, k;
-    int edge, pass, changed = 0;
+    int edge, changed = 0;
 
     if (t) {
         for (q = 0; q < 4u; q++) {
@@ -1945,18 +1931,14 @@ static int pirates_auto_edges(const pirates_texels_t *t, const pirates_ui_edge_t
     }
     if (rule)
         changed |= pirates_ui_edges(rule, verts, stride, 4u);
-    for (pass = PIRATES_EDGE_INSET; act && pass >= PIRATES_EDGE_TRIM; pass--) {
-        for (edge = 0; edge < 4; edge++) {
-            int ax = edge >= PIRATES_EDGE_TOP, at_hi = edge & 1;
-            float to;
-            if (act[edge] != pass || (rule && rule->edge == edge))
-                continue;
-            to = 0.5f * (float)ce->depth[edge] / size[ax];
-            to = at_hi ? hi[ax] - to : lo[ax] + to;
-            changed |= pass == PIRATES_EDGE_INSET
-                           ? pirates_inset_edge(verts, stride, edge, to)
-                           : pirates_trim_edge(verts, stride, 4u, edge, to);
-        }
+    for (edge = 0; act && edge < 4; edge++) {
+        int ax = edge >= PIRATES_EDGE_TOP, at_hi = edge & 1;
+        float to;
+        if (act[edge] != PIRATES_EDGE_TRIM || (rule && rule->edge == edge))
+            continue;
+        to = 0.5f * (float)ce->depth[edge] / size[ax];
+        to = at_hi ? hi[ax] - to : lo[ax] + to;
+        changed |= pirates_trim_edge(verts, stride, 4u, edge, to);
     }
     return changed;
 }

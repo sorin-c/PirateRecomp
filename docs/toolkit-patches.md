@@ -1510,3 +1510,11 @@ Each one, with the reason it exists:
   on a 9800X3D, old and new taking turns in one run: beside an island 3.9 ->
   3.35 ms, a ship battle 2.6 -> 2.4, the governor's house 3.8 -> 3.5.
   `RECOMP_HLE_D3D8_PB_KEEP=0` turns it off.
+- **0121-stage-texels-for-ui-edges** (`src/d3d/d3d8_device.c`,
+  `src/d3d/d3d8_resources.c`, `src/d3d/d3d8_internal.h`, `src/d3d/d3d8_xbox.h`).
+  `xbox_D3D8StageTexels(stage, &texels)` hands a title the system-memory copy
+  of the texture bound to a stage (level 0: bits, pitch, size, format) and a
+  serial number new at each texture made and each upload, for a cache of what
+  it read from it. FALSE for render targets, frame copies and anything locked.
+  Pirates reads the 2D UI sheets with it to see what lies past the edge of
+  each piece it draws (`pirates_auto_edges`, recomp_manual.c).
