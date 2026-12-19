@@ -327,19 +327,49 @@ static volatile uint32_t g_pirates_battle_ms;
 static volatile uint32_t g_pirates_ship_battle_ms;  /* a ship battle's frame wait (0xC3B4E) */
 static volatile int      g_pirates_ship_battle_seen;
 
+/* A ship battle's HUD is drawn between its frame's top (0xC397F) and its
+ * frame wait (0xC3B4E): g_pirates_btl_drawing. Its pause menu
+ * (sub_000C72F0) runs inside that too, before the wait; its first frame
+ * draws the battle's HUD once more over the menu's backdrop, then the menu,
+ * whose lines come from the same font as the HUD's counts.
+ * g_pirates_pause_depth counts the pause menus' calls running (that one, and
+ * sub_00131170: the sea's, the towns', the sneak's). A timer alone (a battle
+ * frame wait in the last 150 ms) gave the menu's first frames the HUD's
+ * places, which moved its lit line (GAME OPTIONS) out of its box to the
+ * left, and left the battle's first frame, before its wait, with the HUD at
+ * its 4:3 places. So inside the menu only the battle's own pieces move
+ * (pirates_hud_battle_dx), never the font's. */
+static volatile int g_pirates_btl_drawing;
+static volatile int g_pirates_pause_depth;
+static int pirates_btl_frame_open(void);  /* g_btl.in_frame: a way out of the battle */
+static int pirates_btl_drawing(void)      /* that skips the wait closes it too */
+{
+    return g_pirates_btl_drawing && pirates_btl_frame_open();
+}
+static int pirates_ship_battle_recent(void)
+{
+    return g_pirates_ship_battle_seen &&
+           pirates_host_ms() - g_pirates_ship_battle_ms <= PIRATES_WORLD_RECENT_MS;
+}
+
 static int pirates_hud_scene(void)
 {
-    if (g_pirates_in_sea_frame)
+    if (g_pirates_pause_depth > 0)
+        return 0;                        /* the pause menu, from any scene */
+    if (g_pirates_in_sea_frame || pirates_btl_drawing())
         return 1;
+    if (pirates_ship_battle_recent())
+        return 0;                        /* between a ship battle's frames: its menu */
     return g_pirates_battle_seen &&
            pirates_host_ms() - g_pirates_battle_ms <= PIRATES_WORLD_RECENT_MS;
 }
 
-/* A ship battle's HUD, not a duel's or a land battle's. */
+/* A ship battle's HUD, not a duel's or a land battle's. The battle frame
+ * comes first: the sea's flag can be left set by a way out of sailing that
+ * skips its frame wait (retiring in a port). */
 static int pirates_hud_battle(void)
 {
-    return !g_pirates_in_sea_frame && g_pirates_ship_battle_seen &&
-           pirates_host_ms() - g_pirates_ship_battle_ms <= PIRATES_WORLD_RECENT_MS;
+    return pirates_btl_drawing();
 }
 
 typedef int (*pirates_edge_test_t)(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
@@ -393,7 +423,8 @@ static int pirates_hud_battle_dx(unsigned handle, unsigned w, unsigned h, unsign
 {
     int sheet = handle == 0x142u && ((w == 256u && h == 128u && fmt == 0x06u) ||
                                      (w == 0u && h == 0u) ||
-                                     (w == 256u && h == 256u && fmt == 0x0Eu));
+                                     (w == 256u && h == 256u && fmt == 0x0Eu &&
+                                      g_pirates_pause_depth == 0));   /* not the menu's */
     int flag = handle == 0x152u && w == 128u && h == 128u && fmt == 0x0Cu && count == 60u;
 
     if (!sheet && !flag)
@@ -499,7 +530,7 @@ static int pirates_hud_edge(uint32_t handle, unsigned w, unsigned h, unsigned fm
         return 0;
     if (battle && handle != 0x142u && handle != 0x152u)
         return 0;
-    if (!pirates_hud_scene())
+    if (!battle && !pirates_hud_scene())
         return 0;                            /* a menu, not the world */
     pirates_mat_mul(wv, world, view);
     pirates_mat_mul(m, wv, proj);
@@ -835,8 +866,6 @@ static int pirates_battle_compass_box(float lo_x, float hi_x, float lo_y, float 
     return lo_x >= 322.0f && hi_x <= 398.0f && lo_y >= 360.0f && hi_y <= 450.0f;
 }
 
-static int pirates_btl_in_frame(void);   /* between a battle frame's start and end */
-
 static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                 const void *vertices, void *edited, unsigned stride,
                                 unsigned count, const float *world, const float *view,
@@ -858,13 +887,9 @@ static int pirates_hide_compass(uint32_t handle, unsigned w, unsigned h, unsigne
         return 0;
     /* A ship battle draws its compass bottom middle (720-wide buffer x
      * 327..393, the pieces pirates_hud_battle_dx moves to the corner), all
-     * five pieces from its HUD sheet (256x128). Inside a battle frame too
-     * (pirates_btl_in_frame): pirates_hud_battle only knows of a battle
-     * from its frame wait, after the HUD is drawn, so the opening frame
-     * and the first after a stall would show the compass. The battle
-     * frame comes first: the sea's flag can be left set by a way out of
-     * sailing that skips its frame wait (retiring in a port). */
-    battle = pirates_btl_in_frame() || (!g_pirates_in_sea_frame && pirates_hud_battle());
+     * five pieces from its HUD sheet (256x128), inside its frames
+     * (pirates_hud_battle). */
+    battle = pirates_hud_battle();
     if (!battle && !pirates_hud_scene())
         return 0;
     if (battle ? !(w == 256u && h == 128u && fmt == 0x06u)
@@ -1618,15 +1643,335 @@ static int pirates_ui_edges(const pirates_ui_edge_t *r, void *verts, unsigned st
     return pirates_trim_edge(verts, stride, count, r->edge, r->to / size);
 }
 
+/* Every other piece of the UI the same way, found on its sheet rather than
+ * listed: each quad of a 2D draw (FVF 0x142) whose four corners are a
+ * rectangle of one texture. For each of its four edges that lies on a texel
+ * boundary, the texels just past the edge (the sheet's next picture, or the
+ * other side of the texture) are compared with the edge's own row of
+ * texels. Where some texel past it shows and differs from the one inside,
+ * the filter drew a faint line of that other picture along the edge above
+ * the console's 1:1: the trade screen's number boxes showed the two arrows
+ * packed under them on the sheet, its panel the boxes and coins below its
+ * frame, a font's letters dots of the row below. Such an edge is moved in by
+ * half a texel, so each pixel there samples only the piece's own texels.
+ * When its own edge row is clear, the corners move in with it
+ * (pirates_trim_edge): nothing that shows is given up and nothing
+ * stretches. Otherwise only the texture coordinate moves, the corners stay
+ * (pirates_inset_edge): the edge's own outline is drawn whole to the quad's
+ * edge, as a clamp to the piece would draw it, and the piece stretches by
+ * half a texel over its size, too little to see. Pieces that meet still
+ * meet where they did. What was found is kept per texture (its serial,
+ * which changes when the texture is filled again) and rectangle. */
+typedef struct {
+    const unsigned char *bits;
+    unsigned pitch, width, height;
+    int format;
+    uint64_t serial;
+} pirates_texels_t;
+extern int xbox_D3D8StageTexels(unsigned stage, pirates_texels_t *texels);
+
+enum { PIRATES_EDGE_KEEP = 0, PIRATES_EDGE_TRIM = 1, PIRATES_EDGE_INSET = 2 };
+
+/* Moves one edge's texture coordinate to `to`, its corners where they are.
+ * 0 unless the quad's corners are a rectangle of the texture (as
+ * pirates_trim_edge) and `to` is inside it. */
+static int pirates_inset_edge(void *verts, unsigned stride, int edge, float to)
+{
+    float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, eps[2];
+    int ax = edge >= PIRATES_EDGE_TOP, at_hi = edge == PIRATES_EDGE_RIGHT ||
+                                               edge == PIRATES_EDGE_BOTTOM;
+    unsigned q, k, c, seen = 0;
+
+    if (stride < 24u)
+        return 0;
+    for (q = 0; q < 4u; q++) {
+        const float *v = (const float *)((const char *)verts + (size_t)q * stride);
+        for (k = 0; k < 2; k++) {
+            if (v[4 + k] < lo[k]) lo[k] = v[4 + k];
+            if (v[4 + k] > hi[k]) hi[k] = v[4 + k];
+        }
+    }
+    if (!(hi[0] > lo[0]) || !(hi[1] > lo[1]) || !(to > lo[ax] && to < hi[ax]))
+        return 0;
+    for (k = 0; k < 2; k++)
+        eps[k] = (hi[k] - lo[k]) * 1e-3f;
+    for (q = 0; q < 4u; q++) {
+        const float *v = (const float *)((const char *)verts + (size_t)q * stride);
+        c = 0;
+        for (k = 0; k < 2; k++) {
+            if (fabsf(v[4 + k] - hi[k]) <= eps[k])
+                c |= 1u << k;
+            else if (!(fabsf(v[4 + k] - lo[k]) <= eps[k]))
+                return 0;
+        }
+        if (seen & (1u << c))
+            return 0;
+        seen |= 1u << c;
+    }
+    for (q = 0; q < 4u; q++) {
+        float *v = (float *)((char *)verts + (size_t)q * stride);
+        if (fabsf(v[4 + ax] - (at_hi ? hi[ax] : lo[ax])) <= eps[ax])
+            v[4 + ax] = to;
+    }
+    return 1;
+}
+
+/* One texel of a texture as the title filled it, RGBA 0..255; x and y wrap
+ * (the sampler's default). 0 for a format not read here. */
+static int pirates_texel(const pirates_texels_t *t, int x, int y, int rgba[4])
+{
+    unsigned w = t->width, h = t->height, ux, uy;
+    const unsigned char *p;
+
+    x %= (int)w; if (x < 0) x += (int)w;
+    y %= (int)h; if (y < 0) y += (int)h;
+    ux = (unsigned)x; uy = (unsigned)y;
+    switch (t->format) {
+    case 0x0C: case 0x0E: case 0x0F: {           /* DXT1, DXT2/3, DXT4/5 */
+        unsigned bs = t->format == 0x0C ? 8u : 16u, i = (uy & 3u) * 4u + (ux & 3u);
+        unsigned c0, c1, sel, k, col[2][3], a = 255;
+        p = t->bits + (size_t)(uy >> 2) * t->pitch + (size_t)(ux >> 2) * bs;
+        if (t->format == 0x0E) {
+            a = ((p[i >> 1] >> ((i & 1u) * 4u)) & 15u) * 17u;
+        } else if (t->format == 0x0F) {
+            unsigned e0 = p[0], e1 = p[1], bit = 3u * i, ai;
+            uint64_t ab = 0;
+            for (k = 0; k < 6; k++)
+                ab |= (uint64_t)p[2 + k] << (8u * k);
+            ai = (unsigned)(ab >> bit) & 7u;
+            if (ai == 0) a = e0;
+            else if (ai == 1) a = e1;
+            else if (e0 > e1) a = ((8u - ai) * e0 + (ai - 1u) * e1) / 7u;
+            else if (ai < 6) a = ((6u - ai) * e0 + (ai - 1u) * e1) / 5u;
+            else a = ai == 6 ? 0u : 255u;
+        }
+        if (bs == 16u)
+            p += 8;
+        c0 = p[0] | (unsigned)p[1] << 8;
+        c1 = p[2] | (unsigned)p[3] << 8;
+        sel = ((unsigned)p[4 + (i >> 2)] >> ((i & 3u) * 2u)) & 3u;
+        for (k = 0; k < 2; k++) {
+            unsigned c = k ? c1 : c0;
+            col[k][0] = ((c >> 11) & 31u) * 255u / 31u;
+            col[k][1] = ((c >> 5) & 63u) * 255u / 63u;
+            col[k][2] = (c & 31u) * 255u / 31u;
+        }
+        for (k = 0; k < 3; k++) {
+            unsigned v;
+            if (sel < 2) v = col[sel][k];
+            else if (t->format != 0x0C || c0 > c1)
+                v = sel == 2 ? (2u * col[0][k] + col[1][k]) / 3u
+                             : (col[0][k] + 2u * col[1][k]) / 3u;
+            else v = sel == 2 ? (col[0][k] + col[1][k]) / 2u : 0u;
+            rgba[k] = (int)v;
+        }
+        if (t->format == 0x0C && c0 <= c1 && sel == 3)
+            a = 0;
+        rgba[3] = (int)a;
+        return 1;
+    }
+    case 0x06: case 0x07: case 0x12: case 0x1E: {  /* A8R8G8B8, X8R8G8B8, LIN_ of both */
+        size_t off;
+        if (t->format == 0x06 || t->format == 0x07) {  /* swizzled: x and y bits interleaved */
+            unsigned bx = 0, by = 0, b = 0, k;
+            while ((1u << bx) < w) bx++;
+            while ((1u << by) < h) by++;
+            off = 0;
+            for (k = 0; k < (bx > by ? bx : by); k++) {
+                if (k < bx) off |= (size_t)((ux >> k) & 1u) << b++;
+                if (k < by) off |= (size_t)((uy >> k) & 1u) << b++;
+            }
+            off *= 4u;
+        } else {
+            off = (size_t)uy * t->pitch + (size_t)ux * 4u;
+        }
+        p = t->bits + off;
+        rgba[0] = p[2]; rgba[1] = p[1]; rgba[2] = p[0];
+        rgba[3] = (t->format == 0x07 || t->format == 0x1E) ? 255 : p[3];
+        return 1;
+    }
+    }
+    return 0;
+}
+
+/* What to do with each edge of the rectangle u0..u1 x v0..v1 (texels) of a
+ * texture (PIRATES_EDGE_KEEP, _TRIM, _INSET), by the test above, and how
+ * far in to move it, in half texels. The other picture may also reach in
+ * past the edge: the trade panel's last row is the top of the coins and
+ * boxes below it on the sheet, and a number box's last two rows the tips of
+ * the arrows under it. So the rows from the edge in are followed while
+ * every texel that shows in them touches (in the next row out, a column
+ * either side) one of the other picture's: past the edge, or reached so far.
+ * When such rows end at one that is the piece's own, within four texels,
+ * the edge is trimmed to them: to the middle of the last if it is clear,
+ * else to its inner side, where the filter weighs it only half. Without
+ * such an end (the other picture runs on into the piece, as one of a set of
+ * pieces drawn side by side runs on into the next) only the half texel. */
+#define PIRATES_EDGE_SPAN 2048
+static void pirates_edge_look(const pirates_texels_t *t, float u0, float v0, float u1,
+                              float v1, unsigned char act[4], unsigned char depth[4])
+{
+    static unsigned char seen[2][PIRATES_EDGE_SPAN];
+    int edge;
+
+    memset(act, PIRATES_EDGE_KEEP, 4);
+    memset(depth, 0, 4);
+    for (edge = 0; edge < 4; edge++) {
+        int ax = edge >= PIRATES_EDGE_TOP, at_hi = edge & 1, step = at_hi ? -1 : 1;
+        float e = ax ? (at_hi ? v1 : v0) : (at_hi ? u1 : u0);
+        float a0 = ax ? u0 : v0, a1 = ax ? u1 : v1;
+        float len = ax ? v1 - v0 : u1 - u0;
+        int ie = (int)floorf(e + 0.5f), in = at_hi ? ie - 1 : ie, out = at_hi ? ie : ie - 1;
+        int s, k, n, s0 = (int)floorf(a0 + 0.5f), s1 = (int)floorf(a1 - 0.5f);
+        int differs = 0, cur = 0, last_clear = 0;
+
+        if (fabsf(e - (float)ie) > 0.125f || len < 2.0f ||
+            len > (float)(ax ? t->height : t->width) || s1 < s0 ||
+            s1 - s0 >= PIRATES_EDGE_SPAN)
+            continue;                    /* off a texel boundary, a sliver, or tiled */
+        n = s1 - s0 + 1;
+        for (s = s0; s <= s1; s++) {
+            int ti[4], to[4], c, d = 0;
+            if (!pirates_texel(t, ax ? s : in, ax ? in : s, ti) ||
+                !pirates_texel(t, ax ? s : out, ax ? out : s, to))
+                return;
+            seen[0][s - s0] = to[3] > 16;
+            if (to[3] <= 16)
+                continue;                /* nothing past the edge shows */
+            if (abs(to[3] - ti[3]) > 24)
+                d = 1;
+            for (c = 0; c < 3 && !d; c++)
+                if (abs(to[c] * to[3] - ti[c] * ti[3]) > 24 * 255)
+                    d = 1;
+            differs |= d;
+        }
+        if (!differs)
+            continue;
+        act[edge] = PIRATES_EDGE_INSET;
+        depth[edge] = 1;
+        for (k = 0; k <= 4 && (float)(2 * k + 2) < len; k++) {
+            int row = in + step * k, foreign = 1, clear = 1, px[4];
+            for (s = 0; s < n; s++) {
+                int near = seen[cur][s] || (s > 0 && seen[cur][s - 1]) ||
+                           (s + 1 < n && seen[cur][s + 1]);
+                pirates_texel(t, ax ? s0 + s : row, ax ? row : s0 + s, px);
+                seen[cur ^ 1][s] = px[3] > 8 && near;
+                if (px[3] > 8) {
+                    clear = 0;
+                    if (!near)
+                        foreign = 0;
+                }
+            }
+            if (!foreign) {              /* the piece's own row: the end */
+                if (k > 0) {
+                    act[edge] = PIRATES_EDGE_TRIM;
+                    depth[edge] = (unsigned char)(last_clear ? 2 * k - 1 : 2 * k);
+                }
+                break;
+            }
+            last_clear = clear;
+            cur ^= 1;
+        }
+    }
+}
+
+/* The edges' verdicts, kept by texture serial and rectangle. */
+typedef struct {
+    uint64_t serial;
+    int32_t r[4];                        /* the rectangle, in quarter texels */
+    unsigned char act[4], depth[4];      /* PIRATES_EDGE_*, half texels in */
+} pirates_edge_cache_t;
+static pirates_edge_cache_t g_pirates_edge_cache[4096];
+
+static const pirates_edge_cache_t *pirates_edge_acts(const pirates_texels_t *t, float u0,
+                                                     float v0, float u1, float v1)
+{
+    int32_t r[4];
+    uint64_t hsh;
+    pirates_edge_cache_t *e;
+    unsigned k;
+
+    r[0] = (int32_t)floorf(u0 * 4.0f + 0.5f); r[1] = (int32_t)floorf(v0 * 4.0f + 0.5f);
+    r[2] = (int32_t)floorf(u1 * 4.0f + 0.5f); r[3] = (int32_t)floorf(v1 * 4.0f + 0.5f);
+    hsh = t->serial * 0x9E3779B97F4A7C15ull;
+    for (k = 0; k < 4; k++)
+        hsh = (hsh ^ (uint32_t)r[k]) * 0x100000001B3ull;
+    e = &g_pirates_edge_cache[(hsh >> 20) & 4095u];
+    if (e->serial != t->serial || memcmp(e->r, r, sizeof r)) {
+        e->serial = t->serial;
+        memcpy(e->r, r, sizeof r);
+        pirates_edge_look(t, r[0] / 4.0f, r[1] / 4.0f, r[2] / 4.0f, r[3] / 4.0f, e->act,
+                          e->depth);
+    }
+    return e;
+}
+
+/* The listed edge (g_pirates_ui_edges) first; then each edge the sheet's
+ * texels say to move, insets before trims (a trim keeps to whatever texture
+ * coordinates the quad has by then). One quad of four vertices. Answers
+ * whether anything moved; `verts` is changed only then, unless `dry` (only
+ * asks). */
+static int pirates_auto_edges(const pirates_texels_t *t, const pirates_ui_edge_t *rule,
+                              void *verts, unsigned stride, int dry)
+{
+    float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f }, size[2];
+    const pirates_edge_cache_t *ce = NULL;
+    const unsigned char *act = NULL;
+    unsigned q, k;
+    int edge, pass, changed = 0;
+
+    if (t) {
+        for (q = 0; q < 4u; q++) {
+            const float *v = (const float *)((const char *)verts + (size_t)q * stride);
+            for (k = 0; k < 2; k++) {
+                if (v[4 + k] < lo[k]) lo[k] = v[4 + k];
+                if (v[4 + k] > hi[k]) hi[k] = v[4 + k];
+            }
+        }
+        size[0] = (float)t->width; size[1] = (float)t->height;
+        if (hi[0] > lo[0] && hi[1] > lo[1]) {
+            ce = pirates_edge_acts(t, lo[0] * size[0], lo[1] * size[1],
+                                   hi[0] * size[0], hi[1] * size[1]);
+            act = ce->act;
+        }
+    }
+    if (dry) {
+        if (rule)
+            return 1;
+        for (edge = 0; act && edge < 4; edge++)
+            if (act[edge] != PIRATES_EDGE_KEEP)
+                return 1;
+        return 0;
+    }
+    if (rule)
+        changed |= pirates_ui_edges(rule, verts, stride, 4u);
+    for (pass = PIRATES_EDGE_INSET; act && pass >= PIRATES_EDGE_TRIM; pass--) {
+        for (edge = 0; edge < 4; edge++) {
+            int ax = edge >= PIRATES_EDGE_TOP, at_hi = edge & 1;
+            float to;
+            if (act[edge] != pass || (rule && rule->edge == edge))
+                continue;
+            to = 0.5f * (float)ce->depth[edge] / size[ax];
+            to = at_hi ? hi[ax] - to : lo[ax] + to;
+            changed |= pass == PIRATES_EDGE_INSET
+                           ? pirates_inset_edge(verts, stride, edge, to)
+                           : pirates_trim_edge(verts, stride, 4u, edge, to);
+        }
+    }
+    return changed;
+}
+
 /* The vertex edit: the sailing labels (which see every draw, to follow a
  * label's pieces, and whose texel edges are then moved in), the hidden
- * compass, then the round icons and the HUD's and menu's texel edges. */
+ * compass, then the round icons and the texel edges of the rest of the UI. */
 static int pirates_vertex_edit(uint32_t handle, unsigned w, unsigned h, unsigned fmt,
                                const void *vertices, void *edited, unsigned stride,
                                unsigned count, const float *world, const float *view,
                                const float *proj)
 {
-    const pirates_ui_edge_t *rule;
+    pirates_texels_t texels, *t = NULL;
+    int copied = 0;
+    unsigned q;
 
     if (pirates_sea_labels(handle, w, h, fmt, vertices, edited, stride, count,
                            world, view, proj)) {
@@ -1642,19 +1987,29 @@ static int pirates_vertex_edit(uint32_t handle, unsigned w, unsigned h, unsigned
     if (pirates_hide_compass(handle, w, h, fmt, vertices, edited, stride, count,
                              world, view, proj))
         return 1;
-    rule = pirates_ui_edge_rule(handle, w, h, fmt, vertices, stride, count);
     if (pirates_round_icons_on() &&
         pirates_round_icons(handle, w, h, fmt, vertices, edited, stride, count,
-                            world, view, proj)) {
-        /* after the narrowing: the trim keeps to the quad's own corners */
-        if (rule)
-            pirates_ui_edges(rule, edited, stride, count);
-        return 1;
+                            world, view, proj))
+        copied = 1;              /* after the narrowing: the trims keep to its corners */
+    if (handle != 0x142u || stride < 24u || count < 4u || (count & 3u) ||
+        pirates_ui_edge_bleed() || (w == 128u && h == 64u && fmt == 0x06u))
+        return copied;           /* the label sheet has its own (pirates_label_edges) */
+    if (xbox_D3D8StageTexels(0, &texels) && texels.width == w && texels.height == h &&
+        texels.width && texels.height)
+        t = &texels;
+    for (q = 0; q < count; q += 4u) {
+        const void *src = (const char *)(copied ? edited : vertices) + (size_t)q * stride;
+        const pirates_ui_edge_t *rule =
+            pirates_ui_edge_rule(handle, w, h, fmt, src, stride, 4u);
+        if (!pirates_auto_edges(t, rule, (void *)src, stride, 1))
+            continue;
+        if (!copied) {
+            memcpy(edited, vertices, (size_t)stride * count);
+            copied = 1;
+        }
+        pirates_auto_edges(t, rule, (char *)edited + (size_t)q * stride, stride, 0);
     }
-    if (!rule)
-        return 0;
-    memcpy(edited, vertices, (size_t)stride * count);
-    return pirates_ui_edges(rule, edited, stride, count);
+    return copied;
 }
 
 /* LB and RB at sea. The game's default bindings give the bumpers to the
@@ -2480,10 +2835,11 @@ static struct {
     int cam_unlogged;     /* battle frames the camera log missed (no widescreen) */
 } g_btl;
 
-static int pirates_btl_in_frame(void)
+static int pirates_btl_frame_open(void)
 {
     return g_btl.in_frame;
 }
+
 
 /* battle_fps (RECOMP_PIRATES_BATTLE_FPS): 30 (the default) as the console,
  * 60, 90, 120, 144 or 240, 0 unlocked (-1 here). */
@@ -5144,11 +5500,25 @@ void sub_00131170(void)
         g_sea_menu_depth++;
     if (in_sneak)
         g_sneak_menu_depth++;
+    g_pirates_pause_depth++;             /* the HUD's places stay off (pirates_hud_scene) */
     sub_00131170_gen();
+    g_pirates_pause_depth--;
     if (at_sea)
         g_sea_menu_depth--;
     if (in_sneak)
         g_sneak_menu_depth--;
+}
+
+/* A ship battle's pause menu (sub_000C72F0, from the battle frame
+ * sub_000C3950: Options, Quit Ship Battle, Return to Game) has its own loop
+ * (sub_000B9300) rather than sub_00131170's; it runs inside the battle's
+ * frame too, before its wait. Counted with the rest (pirates_hud_scene). */
+extern void sub_000C72F0_gen(void);
+void sub_000C72F0(void)
+{
+    g_pirates_pause_depth++;
+    sub_000C72F0_gen();
+    g_pirates_pause_depth--;
 }
 
 extern void sub_001313F0_gen(void);
@@ -5452,6 +5822,7 @@ void sub_001A958A(void)
             if (ra == 0x000C3B4Eu) {     /* a ship battle */
                 g_pirates_ship_battle_ms = g_pirates_world_ms;
                 g_pirates_ship_battle_seen = 1;
+                g_pirates_btl_drawing = 0;   /* its HUD is drawn */
             }
         }
     }
@@ -5507,6 +5878,7 @@ void sub_001A958A(void)
     if (ra == 0x0004DFC4u)                /* and its wait is over */
         g_land.in_frame = 0;
     if (ra == 0x000C397Fu) {              /* a battle frame begins */
+        g_pirates_btl_drawing = 1;
         btl_begin_frame();
         btl_test_frame(g_btl.tick, g_btl.dt_us);
     }
