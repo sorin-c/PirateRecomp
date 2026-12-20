@@ -804,6 +804,26 @@
   {
    "address": "0x00133922",
    "note": "loading screens 16:9: the Load Game list's loading screen is gone, bl = loaded (0 = the damaged-save dialog next)"
+  },
+  {
+   "address": "0x0003F73A",
+   "note": "sea zoom: the Sail map's zoom, before the stick (follow a level the game set)"
+  },
+  {
+   "address": "0x0003F7C0",
+   "note": "sea zoom: the stick's smooth zoom, R3 back to level 8"
+  },
+  {
+   "address": "0x0007F2DC",
+   "note": "sea zoom: the camera's zoom eased by the host clock"
+  },
+  {
+   "address": "0x0007F2EA",
+   "note": "sea zoom: past level 8 the look-ahead follows the camera's distance"
+  },
+  {
+   "address": "0x0007F79F",
+   "note": "sea zoom: the camera's distance past the game's 5000 ceiling"
   }
  ]
 }
