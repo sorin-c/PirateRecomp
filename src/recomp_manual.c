@@ -5067,6 +5067,158 @@ static int sea_dialog_fast(void)
     return rate != 30 && rate != 60 ? rate : 0;
 }
 
+/* ── Sid Meier's Pirates!: the right stick's zoom while sailing ──────────
+ *
+ * The console zooms the sailing camera in whole steps: the "Sail" input map
+ * (sub_0003F6D0, 0x3F73A..0x3F7BB) moves the zoom level 0x40D010 by one, from
+ * 0 (closest) to 8 (farthest, the level a career starts at), when the right
+ * stick's y ([pad + 0x4D42A0], -1..1, down is negative: out) leaves the
+ * middle and again every 200 ms (0x40E89C) it is held, however far it is
+ * pushed. The camera (sub_0007F280) eases its zoom 0x507AE0 toward level x
+ * 500 by a tenth of the way a frame (0x7F2B8), so a held stick zoomed in
+ * lurches: a jump, a slowing glide, a pause, and faster at higher sea_fps,
+ * since the tenth is taken once a drawn frame. Clicking the stick (R3, the
+ * pad's [0x4D41E4] press time) gives command 0x76, which switches the
+ * camera's 0x40 mode in 0x49C298 (0x922E8): the zoom and the look-ahead off,
+ * the near plane at 500.
+ *
+ * Here instead (sea_zoom_steps = 0, the default):
+ * - The stick moves a zoom of our own continuously, as fast as it is pushed:
+ *   SEAZOOM_RATE levels a second at full tilt, slower nearer the middle
+ *   (|y|^1.5), by the host clock, so the same at every frame rate. It goes
+ *   from 0 to sea_zoom_max (default SEAZOOM_MAX_DEFAULT; the console's 8 is
+ *   now the middle). 0x40D010 is given the nearest whole level (the camera's
+ *   near and far planes, 0x7F79F, and the world map's save of it).
+ * - The camera's zoom (0x7F2DC, ecx, stored next) eases toward ours by the
+ *   host clock (SEAZOOM_TAU), so the picture glides at every frame rate.
+ *   Camera distance = ((zoom - 2500) / 3 + 2500) x [0x40D4B8] / 6, which the
+ *   game clamps to 500..5000 (0x7F775): 2000 at level 8 with the usual 4.
+ * - R3 puts the zoom back to 8 (the console's start and farthest) and no
+ *   longer switches the 0x40 mode: its press is taken (0x3F7C0).
+ * Whenever the game sets 0x40D010 itself (a scene putting it to 0 and back,
+ * the world map, a load), its value is followed: ours starts again from it
+ * and the camera keeps its own easing until 0x40D010 is ours again. */
+#define SEAZOOM_RATE         5.0      /* levels a second at full tilt */
+#define SEAZOOM_TAU          0.12     /* the camera's easing, seconds */
+#define SEAZOOM_MID          8        /* R3's level: the console's farthest */
+#define SEAZOOM_MAX_DEFAULT  16
+#define SEAZOOM_UNIT         500.0    /* 0x507AE0 per level */
+static struct {
+    int    init;
+    int    steps;          /* sea_zoom_steps: the console's zoom */
+    int    max;            /* sea_zoom_max */
+    int    in_zoom;        /* this pass of the map came through 0x3F73A */
+    int32_t written;       /* what we last gave 0x40D010 (-9999: nothing) */
+    double target;         /* our zoom, levels */
+    double cur;            /* the camera's, 0x507AE0 units */
+    int    cur_valid;
+    int64_t stick_us, cam_us;  /* host time of the last map pass / camera frame */
+} g_seazoom = { 0, 0, 0, 0, -9999, 0.0, 0.0, 0, 0, 0 };
+
+static void seazoom_read(void)
+{
+    if (g_seazoom.init)
+        return;
+    g_seazoom.init = 1;
+    g_seazoom.steps = recomp_config_bool("RECOMP_PIRATES_SEA_ZOOM_STEPS", "sea_zoom_steps", 0);
+    g_seazoom.max = recomp_config_int("RECOMP_PIRATES_SEA_ZOOM_MAX", "sea_zoom_max", SEAZOOM_MAX_DEFAULT);
+    if (g_seazoom.max < SEAZOOM_MID)
+        g_seazoom.max = SEAZOOM_MID;
+    if (g_seazoom.max > 35)            /* the camera's 5000 is reached at 35 */
+        g_seazoom.max = 35;
+    if (!g_seazoom.steps)
+        fprintf(stderr, "[SEAZOOM] smooth sailing zoom, levels 0..%d, R3 = %d\n",
+                g_seazoom.max, SEAZOOM_MID);
+}
+
+/* Seconds since *last (now stored there): 0 after a gap over 250 ms. */
+static double seazoom_dt(int64_t *last)
+{
+    int64_t now = pirates_host_us();
+    int64_t d = *last ? now - *last : -1;
+    *last = now;
+    if (d < 0 || d > 250000)
+        return 0.0;
+    if (d > 100000)
+        d = 100000;
+    return (double)d / 1e6;
+}
+
+static float seazoom_float(uint32_t va)
+{
+    float f;
+    memcpy(&f, (uint8_t *)((uintptr_t)va + g_xbox_mem_offset), 4);
+    return f;
+}
+
+static int seazoom_guest_hook(uint32_t va)
+{
+    switch (va) {
+    case 0x0003F73Au: {                    /* the map's zoom, before the stick */
+        int32_t lvl;
+        seazoom_read();
+        if (g_seazoom.steps)
+            break;
+        lvl = S60_MEM32(0x0040D010u);
+        if (lvl != g_seazoom.written)      /* set by the game: follow it */
+            g_seazoom.target = lvl;
+        g_seazoom.in_zoom = 1;
+        break;
+    }
+    case 0x0003F7C0u: {                    /* ecx: the pad's record; edx: the
+                                            * press time a button must pass */
+        int zoom = g_seazoom.in_zoom;
+        g_seazoom.in_zoom = 0;
+        if (!g_seazoom.init || g_seazoom.steps)
+            break;
+        if (zoom) {
+            double dt = seazoom_dt(&g_seazoom.stick_us);
+            float y = seazoom_float(g_ecx + 0x004D42A0u);
+            int32_t lvl;
+            if (!(S60_MEM32(0x0049C298u) & 0x40) && y == y && y != 0.0f) {
+                double a = fabs((double)y) > 1.0 ? 1.0 : fabs((double)y);
+                double step = SEAZOOM_RATE * a * sqrt(a) * dt;
+                g_seazoom.target += y < 0.0f ? step : -step;
+            }
+            if (g_seazoom.target < 0.0)
+                g_seazoom.target = 0.0;
+            if (g_seazoom.target > g_seazoom.max)
+                g_seazoom.target = g_seazoom.max;
+            lvl = (int32_t)floor(g_seazoom.target + 0.5);
+            S60_MEM32(0x0040D010u) = lvl;  /* the console's step undone */
+            g_seazoom.written = lvl;
+        }
+        /* R3: back to the middle, and the press is taken (no 0x40 mode;
+         * one already on, as left by an older build, still goes off). */
+        if (zoom && !(S60_MEM32(0x0049C298u) & 0x40) &&
+            (uint32_t)S60_MEM32(g_ecx + 0x004D41E4u) > g_edx) {
+            S60_MEM32(g_ecx + 0x004D41E4u) = 0;
+            g_seazoom.target = SEAZOOM_MID;
+            S60_MEM32(0x0040D010u) = SEAZOOM_MID;
+            g_seazoom.written = SEAZOOM_MID;
+        }
+        break;
+    }
+    case 0x0007F2DCu: {                    /* ecx: the camera's zoom, stored next */
+        double dt = seazoom_dt(&g_seazoom.cam_us);
+        if (!g_seazoom.init || g_seazoom.steps)
+            break;
+        if (S60_MEM32(0x0040D010u) != g_seazoom.written || !g_seazoom.cur_valid) {
+            g_seazoom.cur = (double)(int32_t)g_ecx;   /* the game's own easing */
+            g_seazoom.cur_valid = 1;
+            break;
+        }
+        g_seazoom.cur += (g_seazoom.target * SEAZOOM_UNIT - g_seazoom.cur) *
+                         (1.0 - exp(-dt / SEAZOOM_TAU));
+        g_ecx = (uint32_t)(int32_t)floor(g_seazoom.cur + 0.5);
+        break;
+    }
+    default:
+        return 0;
+    }
+    return 1;
+}
+
 static int sea_map_guest_hook(uint32_t va);
 
 void recomp_guest_hook(uint32_t va)
@@ -5080,6 +5232,8 @@ void recomp_guest_hook(uint32_t va)
     if (duel_guest_hook(va))                /* the sword duel's */
         return;
     if (sea_map_guest_hook(va))             /* the world map's stick at sea */
+        return;
+    if (seazoom_guest_hook(va))             /* the right stick's zoom at sea */
         return;
     if (land_guest_hook(va))                /* land battles (land_fps) */
         return;
