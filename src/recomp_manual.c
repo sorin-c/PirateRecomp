@@ -5342,7 +5342,8 @@ static int seazoom_guest_hook(uint32_t va)
  * Battle, Duel, Dance and the rest) turns the pad into one command a frame
  * while sailing; the "Battle" map (sub_0003F870, White for its camera) is
  * left as it is. The console gives Back ([pad + 0x4D41C4]) command 0x64,
- * the controller diagram (sub_000768B0, ControllerDiagram.ini), and R3 ([pad + 0x4D41E4]) command 0x76, which switches the camera between
+ * the controller diagram (sub_000768B0, ControllerDiagram.ini), and R3
+ * ([pad + 0x4D41E4]) command 0x76, which switches the camera between
  * the view from above and the low one behind the ship (the 0x40 mode in
  * 0x49C298, or 0x8000 with 0x80 set). L3 has no command of its own: it falls
  * to the map's last loop, 0x80 + its button index 6, which the sea loop's
@@ -5355,16 +5356,26 @@ static int seazoom_guest_hook(uint32_t va)
  * face buttons, L3 last), so nothing else the pad does changes. R3 keeps
  * its zoom reset; with the camera behind the ship the zoom hook leaves R3
  * alone, so R3 then switches back too, as on the console.
- * sea_select_camera = 0 keeps the console's buttons. */
+ *
+ * The SAILING diagram follows: it looks up its 13 labels by index in
+ * text.ini's [CONTROLLER_SAILING] (sub_0013E4F0 at 0x769F4, section
+ * "@CONTROLLER_SAILING" at 0x3E7C60), and Back's label, index 12, is
+ * "Controller Help". With the setting on, that one lookup is given index 9
+ * instead, "Camera Control" (the game's own, translated, text). L3 gets no
+ * label of its own: the diagram has one text per button and the left
+ * stick's is "Steer ship".
+ * sea_select_camera = 0 keeps the console's buttons and labels. */
 #define SAIL_CMD_DIAGRAM  0x64u
 #define SAIL_CMD_CAMERA   0x76u
 #define SAIL_CMD_L3       0x86u   /* 0x80 + L3's index in the pad's table */
+#define SAIL_DIAG_RET     0x00076A04u   /* return address of the diagram's SAILING lookup */
+#define SAIL_DIAG_SECTION 0x003E7C60u   /* "@CONTROLLER_SAILING" */
+#define SAIL_LABEL_BACK   12u           /* "Controller Help" */
+#define SAIL_LABEL_CAMERA 9u            /* "Camera Control" */
 static int g_sail_select_camera = -1;
 
-extern void sub_0003F6D0_gen(void);
-void sub_0003F6D0(void)
+static int sail_select_camera(void)
 {
-    sub_0003F6D0_gen();
     if (g_sail_select_camera < 0) {
         g_sail_select_camera = recomp_config_bool("RECOMP_PIRATES_SEA_SELECT_CAMERA",
                                                   "sea_select_camera", 1) ? 1 : 0;
@@ -5372,12 +5383,38 @@ void sub_0003F6D0(void)
                 g_sail_select_camera ? "Select switches the camera, L3 shows the controls"
                                      : "the console's buttons (Select shows the controls)");
     }
-    if (!g_sail_select_camera)
+    return g_sail_select_camera;
+}
+
+extern void sub_0003F6D0_gen(void);
+void sub_0003F6D0(void)
+{
+    sub_0003F6D0_gen();
+    if (!sail_select_camera())
         return;
     if (g_eax == SAIL_CMD_DIAGRAM)
         g_eax = SAIL_CMD_CAMERA;
     else if (g_eax == SAIL_CMD_L3)
         g_eax = SAIL_CMD_DIAGRAM;
+}
+
+/* The string table's lookup: cdecl (section name, index) with the table in
+ * esi, the text (or 0) back in eax. Only the diagram's SAILING call is
+ * touched; its index argument is put back after, as the caller owns it. */
+extern void sub_0013E4F0_gen(void);
+void sub_0013E4F0(void)
+{
+    volatile uint32_t *arg = (volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset);
+
+    if (arg[0] == SAIL_DIAG_RET && arg[1] == SAIL_DIAG_SECTION &&
+        arg[2] == SAIL_LABEL_BACK && sail_select_camera()) {
+        arg[2] = SAIL_LABEL_CAMERA;
+        sub_0013E4F0_gen();
+        arg = (volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset);
+        arg[2] = SAIL_LABEL_BACK;
+        return;
+    }
+    sub_0013E4F0_gen();
 }
 
 static int sea_map_guest_hook(uint32_t va);

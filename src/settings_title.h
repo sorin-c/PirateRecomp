@@ -46,6 +46,12 @@ static const struct {
       "# nearest); 100, the default, is the console's size. Applies at once\n"
       "# from the F2 menu (Game > Sailing label scale).\n"
       "#                                    [RECOMP_PIRATES_SEA_LABEL_SCALE]\n" },
+    { "sea_select_camera", "1",
+      "# While sailing: 1, the default, has Select (Back) switch the camera\n"
+      "# between the view from above and the low view behind the ship, and a\n"
+      "# click of the left stick (L3) show the controller diagram. 0 keeps the\n"
+      "# console's buttons: Select shows the diagram. Read at start.\n"
+      "#                                  [RECOMP_PIRATES_SEA_SELECT_CAMERA]\n" },
     { "game_fps", "30",
       "# Experimental: the game's frame rate, in every scene, at the game's own\n"
       "# speed: 30 or console (the default) runs each scene at the console's\n"

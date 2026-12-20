@@ -139,7 +139,7 @@ must still be where it was for this. Key and button bindings are kept in
 | Back | Back / View | Backspace | Camera behind the ship / from above (sailing) |
 | D-pad | D-pad | Arrow keys | Move through menus |
 | Left stick | Left stick | (none) | Steer the ship, walk; click (L3) for the controller diagram while sailing |
-| Right stick | Right stick | (none) | Zoom while sailing; click (R3) to reset it |
+| Right stick | Right stick | (none) | Zoom while sailing; click (R3) to reset the zoom, or from the view behind the ship to go back to the view from above |
 | Start + Back | Start + Back | F2 | Settings menu |
 
 Keyboard only: **F8** shows the frame rate, **F10** changes the frame cap, **F12** saves a
