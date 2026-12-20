@@ -5400,7 +5400,8 @@ void sub_0003F6D0(void)
 
 /* The string table's lookup: cdecl (section name, index) with the table in
  * esi, the text (or 0) back in eax. Only the diagram's SAILING call is
- * touched; its index argument is put back after, as the caller owns it. */
+ * touched; its index argument is put back after, as the caller owns it,
+ * through the pointer taken on entry: the lookup's ret has moved g_esp. */
 extern void sub_0013E4F0_gen(void);
 void sub_0013E4F0(void)
 {
@@ -5410,7 +5411,6 @@ void sub_0013E4F0(void)
         arg[2] == SAIL_LABEL_BACK && sail_select_camera()) {
         arg[2] = SAIL_LABEL_CAMERA;
         sub_0013E4F0_gen();
-        arg = (volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset);
         arg[2] = SAIL_LABEL_BACK;
         return;
     }
