@@ -820,6 +820,10 @@
   {
    "address": "0x0007F2EA",
    "note": "sea zoom: past level 8 the look-ahead follows the camera's distance"
+  },
+  {
+   "address": "0x0007F79F",
+   "note": "sea zoom: the camera's distance past the game's 5000 ceiling"
   }
  ]
 }

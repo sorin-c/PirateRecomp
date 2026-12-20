@@ -5092,7 +5092,9 @@ static int sea_dialog_fast(void)
  * - The camera's zoom (0x7F2DC, ecx, stored next) eases toward ours by the
  *   host clock (SEAZOOM_TAU), so the picture glides at every frame rate.
  *   Camera distance = ((zoom - 2500) / 3 + 2500) x [0x40D4B8] / 6, which the
- *   game clamps to 500..5000 (0x7F775): 2000 at level 8 with the usual 4.
+ *   game clamps to 500..5000 (0x7F775), reached at level 20..35 depending
+ *   on the scale [0x40D4B8]; past 5000 the distance is put back (0x7F79F),
+ *   up to SEAZOOM_DIST_MAX, so every level out moves the camera back.
  * - Past level 8 the look-ahead (the camera's zoom / 2 ahead of the ship,
  *   0x7F2E8) follows the camera's distance instead (0x7F2EA), so the ship
  *   keeps the place on the screen it has at 8.
@@ -5104,7 +5106,9 @@ static int sea_dialog_fast(void)
 #define SEAZOOM_RATE         5.0      /* levels a second at full tilt */
 #define SEAZOOM_TAU          0.12     /* the camera's easing, seconds */
 #define SEAZOOM_MID          8        /* R3's level: the console's farthest */
-#define SEAZOOM_MAX_DEFAULT  16
+#define SEAZOOM_MAX_DEFAULT  24
+#define SEAZOOM_LEVEL_CAP    48       /* sea_zoom_max at most */
+#define SEAZOOM_DIST_MAX     20000    /* the camera's distance at most (the game's 5000) */
 #define SEAZOOM_UNIT         500.0    /* 0x507AE0 per level */
 static struct {
     int    init;
@@ -5127,8 +5131,8 @@ static void seazoom_read(void)
     g_seazoom.max = recomp_config_int("RECOMP_PIRATES_SEA_ZOOM_MAX", "sea_zoom_max", SEAZOOM_MAX_DEFAULT);
     if (g_seazoom.max < SEAZOOM_MID)
         g_seazoom.max = SEAZOOM_MID;
-    if (g_seazoom.max > 35)            /* the camera's 5000 is reached at 35 */
-        g_seazoom.max = 35;
+    if (g_seazoom.max > SEAZOOM_LEVEL_CAP)
+        g_seazoom.max = SEAZOOM_LEVEL_CAP;
     if (!g_seazoom.steps)
         fprintf(stderr, "[SEAZOOM] smooth sailing zoom, levels 0..%d, R3 = %d\n",
                 g_seazoom.max, SEAZOOM_MID);
@@ -5227,6 +5231,25 @@ static int seazoom_guest_hook(uint32_t va)
         c = (double)(int32_t)g_eax;
         d = (c - 2500.0) / 3.0 + 2500.0;
         g_eax = (uint32_t)(int32_t)floor(SEAZOOM_MID * 500.0 * d / 3000.0 + 0.5);
+        break;
+    }
+    case 0x0007F79Fu: {                    /* esi (and [esp+0x18]): the camera's
+                                            * distance, clamped to 500..5000 */
+        int32_t c, d;
+        if (!g_seazoom.init || g_seazoom.steps || (int32_t)g_esi < 5000 ||
+            S60_MEM32(0x0040D010u) != g_seazoom.written)
+            break;
+        /* The distance again, as 0x7F747 makes it, with a higher ceiling:
+         * at the usual scales ([0x40D4B8] 4..6) 5000 was reached at levels
+         * 20..35, past which zooming out did nothing more. */
+        c = S60_MEM32(0x00507AE0u);
+        d = (int32_t)(((int64_t)((c - 2500) / 3 + 2500) * S60_MEM32(0x0040D4B8u)) / 6);
+        if (d > SEAZOOM_DIST_MAX)
+            d = SEAZOOM_DIST_MAX;
+        if (d > 5000) {
+            g_esi = (uint32_t)d;
+            S60_MEM32(g_esp + 0x18u) = d;
+        }
         break;
     }
     default:
