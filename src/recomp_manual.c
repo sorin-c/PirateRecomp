@@ -5092,8 +5092,8 @@ static int sea_dialog_fast(void)
  * - The camera's zoom (0x7F2DC, ecx, stored next) eases toward ours by the
  *   host clock (SEAZOOM_TAU), so the picture glides at every frame rate.
  *   Camera distance = ((zoom - 2500) / 3 + 2500) x [0x40D4B8] / 6, which the
- *   game clamps to 500..5000 (0x7F775), reached at level 20..35 depending
- *   on the scale [0x40D4B8]; past 5000 the distance is put back (0x7F79F),
+ *   game clamps to 500..5000 (0x7F775): at sea the scale [0x40D4B8] is 8
+ *   (4 in menus and loading), so 4000 at level 8 and 5000 at 12.5; past 5000 the distance is put back (0x7F79F),
  *   up to SEAZOOM_DIST_MAX, so every level out moves the camera back.
  * - Past level 8 the look-ahead (the camera's zoom / 2 ahead of the ship,
  *   0x7F2E8) follows the camera's distance instead (0x7F2EA), so the ship
@@ -5176,7 +5176,8 @@ static int seazoom_guest_hook(uint32_t va)
                                             * press time a button must pass */
         int zoom = g_seazoom.in_zoom;
         g_seazoom.in_zoom = 0;
-        if (!g_seazoom.init || g_seazoom.steps)
+        seazoom_read();
+        if (g_seazoom.steps)
             break;
         if (zoom) {
             double dt = seazoom_dt(&g_seazoom.stick_us);
@@ -5195,14 +5196,20 @@ static int seazoom_guest_hook(uint32_t va)
             S60_MEM32(0x0040D010u) = lvl;  /* the console's step undone */
             g_seazoom.written = lvl;
         }
-        /* R3: back to the middle, and the press is taken (no 0x40 mode;
-         * one already on, as left by an older build, still goes off). */
-        if (zoom && !(S60_MEM32(0x0049C298u) & 0x40) &&
+        /* R3: back to the middle, and the press is taken, on either of the
+         * map's paths (with 0x4D660C set it skips the zoom), so the 0x40
+         * mode never comes on. One already on, as left by an older build,
+         * still goes off; with 0x80 set command 0x76 switches 0x8000
+         * instead (0x922E8), which is kept. A level the game set itself is
+         * left to it. */
+        if (!(S60_MEM32(0x0049C298u) & 0xC0) &&
             (uint32_t)S60_MEM32(g_ecx + 0x004D41E4u) > g_edx) {
             S60_MEM32(g_ecx + 0x004D41E4u) = 0;
-            g_seazoom.target = SEAZOOM_MID;
-            S60_MEM32(0x0040D010u) = SEAZOOM_MID;
-            g_seazoom.written = SEAZOOM_MID;
+            if (g_seazoom.written == -9999 || S60_MEM32(0x0040D010u) == g_seazoom.written) {
+                g_seazoom.target = SEAZOOM_MID;
+                S60_MEM32(0x0040D010u) = SEAZOOM_MID;
+                g_seazoom.written = SEAZOOM_MID;
+            }
         }
         break;
     }
@@ -5240,8 +5247,8 @@ static int seazoom_guest_hook(uint32_t va)
             S60_MEM32(0x0040D010u) != g_seazoom.written)
             break;
         /* The distance again, as 0x7F747 makes it, with a higher ceiling:
-         * at the usual scales ([0x40D4B8] 4..6) 5000 was reached at levels
-         * 20..35, past which zooming out did nothing more. */
+         * at sea ([0x40D4B8] = 8) 5000 was reached at level 12.5, past
+         * which zooming out did nothing more. */
         c = S60_MEM32(0x00507AE0u);
         d = (int32_t)(((int64_t)((c - 2500) / 3 + 2500) * S60_MEM32(0x0040D4B8u)) / 6);
         if (d > SEAZOOM_DIST_MAX)
