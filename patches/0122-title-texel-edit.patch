@@ -1,0 +1,56 @@
+diff --git a/src/d3d/d3d8_resources.c b/src/d3d/d3d8_resources.c
+index 844fff1..6181be2 100644
+--- a/src/d3d/d3d8_resources.c
++++ b/src/d3d/d3d8_resources.c
+@@ -1506,6 +1506,14 @@ static void d3d8_upload_mip_level(RhiImage *image, D3DFORMAT fmt,
+  * the key a title's cache of what it read from one is good for. */
+ static UINT64 g_tex_serial;
+ 
++/* The title's edit of the texels it fills (xbox_D3D8SetTexelEdit). */
++static XboxD3D8TexelEdit g_texel_edit;
++
++void xbox_D3D8SetTexelEdit(XboxD3D8TexelEdit edit)
++{
++    g_texel_edit = edit;
++}
++
+ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *self, UINT Level)
+ {
+     D3D8Texture *tex = tex_from_iface(self);
+@@ -1514,6 +1522,11 @@ static HRESULT __stdcall tex_UnlockRect(IDirect3DTexture8 *self, UINT Level)
+     tex->locked = FALSE;
+     tex->dirty = FALSE;
+     tex->serial = ++g_tex_serial;
++    if (g_texel_edit && tex->sys_mem && !tex->screen_copy &&
++        !(tex->usage & (D3DUSAGE_RENDERTARGET | D3DUSAGE_DEPTHSTENCIL)))
++        g_texel_edit(tex->sys_mem + tex_level_offset(tex, Level), tex_level_pitch(tex, Level),
++                     tex_level_width(tex, Level), tex_level_height(tex, Level),
++                     tex->d3d8_format, Level);
+ 
+     d3d8_upload_mip_level(tex->image, tex->d3d8_format,
+                           tex_level_width(tex, Level),
+diff --git a/src/d3d/d3d8_xbox.h b/src/d3d/d3d8_xbox.h
+index 7ecda03..4e96a53 100644
+--- a/src/d3d/d3d8_xbox.h
++++ b/src/d3d/d3d8_xbox.h
+@@ -1415,6 +1415,20 @@ typedef struct XboxD3D8Texels {
+ } XboxD3D8Texels;
+ BOOL xbox_D3D8StageTexels(UINT stage, XboxD3D8Texels *texels);
+ 
++/* A title's edit of a 2D texture's texels as it fills them: at each
++ * UnlockRect of a level, before that level is uploaded, the edit is given
++ * the level's texels in the layout the title wrote them (as
++ * xbox_D3D8StageTexels gives them: swizzled for the swizzled formats, 4x4
++ * blocks for DXT), rows of pitch bytes, and may change them in place; what
++ * it leaves there is what is drawn, and what a frame capture and
++ * xbox_D3D8StageTexels read. For a title that must mend a picture of its
++ * own that the console drew as it is (a faint fringe the higher
++ * resolutions show). It runs for every level filled, so it answers quickly
++ * for the textures it does not want. NULL (the default) turns it off. */
++typedef void (*XboxD3D8TexelEdit)(BYTE *bits, UINT pitch, UINT width, UINT height,
++                                  D3DFORMAT format, UINT level);
++void xbox_D3D8SetTexelEdit(XboxD3D8TexelEdit edit);
++
+ /* A title's own test for which of its fixed-function draws are screen-space.
+  * The renderer knows two kinds: pre-transformed vertices, and a vertex
+  * program that does not use the projection. A title can draw its 2D a third

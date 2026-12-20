@@ -1669,6 +1669,22 @@ extern int xbox_D3D8StageTexels(unsigned stage, pirates_texels_t *texels);
 
 enum { PIRATES_EDGE_KEEP = 0, PIRATES_EDGE_TRIM = 1 };
 
+/* Where texel (x, y) of a swizzled texture is, in texels: x's and y's bits
+ * interleaved, x first (sizes powers of two). */
+static size_t pirates_swizzled(unsigned w, unsigned h, unsigned x, unsigned y)
+{
+    unsigned bx = 0, by = 0, b = 0, k;
+    size_t off = 0;
+
+    while ((1u << bx) < w) bx++;
+    while ((1u << by) < h) by++;
+    for (k = 0; k < (bx > by ? bx : by); k++) {
+        if (k < bx) off |= (size_t)((x >> k) & 1u) << b++;
+        if (k < by) off |= (size_t)((y >> k) & 1u) << b++;
+    }
+    return off;
+}
+
 /* One texel of a texture as the title filled it, RGBA 0..255; x and y wrap
  * (the sampler's default). 0 for a format not read here. */
 static int pirates_texel(const pirates_texels_t *t, int x, int y, int rgba[4])
@@ -1723,24 +1739,11 @@ static int pirates_texel(const pirates_texels_t *t, int x, int y, int rgba[4])
         rgba[3] = (int)a;
         return 1;
     }
-    case 0x06: case 0x07: {            /* A8R8G8B8, X8R8G8B8, swizzled: x and y */
-        size_t off;                      /* bits interleaved (sizes powers of two) */
-        {
-            unsigned bx = 0, by = 0, b = 0, k;
-            while ((1u << bx) < w) bx++;
-            while ((1u << by) < h) by++;
-            off = 0;
-            for (k = 0; k < (bx > by ? bx : by); k++) {
-                if (k < bx) off |= (size_t)((ux >> k) & 1u) << b++;
-                if (k < by) off |= (size_t)((uy >> k) & 1u) << b++;
-            }
-            off *= 4u;
-        }
-        p = t->bits + off;
+    case 0x06: case 0x07:              /* A8R8G8B8, X8R8G8B8, swizzled */
+        p = t->bits + pirates_swizzled(w, h, ux, uy) * 4u;
         rgba[0] = p[2]; rgba[1] = p[1]; rgba[2] = p[0];
         rgba[3] = t->format == 0x07 ? 255 : p[3];
         return 1;
-    }
     }
     return 0;
 }
@@ -1946,6 +1949,73 @@ static int pirates_auto_edges(const pirates_texels_t *t, const pirates_ui_edge_t
     return changed;
 }
 
+/* compass_halo (RECOMP_PIRATES_COMPASS_HALO): 1 keeps the faint ring
+ * around the compass in a ship battle of a career (below). */
+static int pirates_compass_halo(void)
+{
+    static int keep = -1;
+    if (keep < 0)
+        keep = recomp_config_bool("RECOMP_PIRATES_COMPASS_HALO", "compass_halo", 0);
+    return keep;
+}
+
+/* The compass of a career's ship battle. Its HUD sheet (256x128,
+ * A8R8G8B8, not VS mode's, which has no glass) holds the compass's glass
+ * in the 47x47 texels from (111, 16) (u 111..158, v 16..63): a pale
+ * shine top left and, round its edge, a dark blue rim up to a third
+ * solid, its own soft shadow. The game draws the glass 47 texels wide
+ * over the 66 of the face, so that rim lands 3 to 4.5 buffer px outside
+ * the face's gold ring, on the sea: a faint ring around the compass,
+ * about 1 px on the console's screen, a thin circle at 4K. So the glass's
+ * texels more than 21.5 texels from its middle (30.2 of the face's, where
+ * the face's gold ring and its shadow end at 29.5) are made clear as the
+ * game fills the sheet; the ring, the shine and everything drawn over the
+ * face stay as they were. The glass is known by all its texels
+ * (PIRATES_GLASS_SUM), so no other sheet, nor this one changed, is
+ * touched. */
+#define PIRATES_GLASS_X    111u
+#define PIRATES_GLASS_Y    16u
+#define PIRATES_GLASS_SIZE 47u
+#define PIRATES_GLASS_SUM  0xB7A217FFu   /* FNV-1a of its texels' bytes, row by row */
+#define PIRATES_GLASS_KEEP 21.5f         /* texels from its middle kept */
+
+typedef void (*pirates_texel_edit_t)(unsigned char *bits, unsigned pitch, unsigned w,
+                                     unsigned h, unsigned fmt, unsigned level);
+extern void xbox_D3D8SetTexelEdit(pirates_texel_edit_t edit);
+
+static void pirates_texel_edit(unsigned char *bits, unsigned pitch, unsigned w, unsigned h,
+                               unsigned fmt, unsigned level)
+{
+    uint32_t sum = 0x811C9DC5u;
+    unsigned x, y, k, cleared = 0;
+    const float mid = PIRATES_GLASS_SIZE * 0.5f;
+
+    (void)pitch;                         /* swizzled: one run of texels */
+    if (level != 0u || w != 256u || h != 128u || fmt != 0x06u || !bits ||
+        pirates_compass_halo())
+        return;
+    for (y = 0; y < PIRATES_GLASS_SIZE; y++)
+        for (x = 0; x < PIRATES_GLASS_SIZE; x++) {
+            const unsigned char *p = bits + pirates_swizzled(w, h, PIRATES_GLASS_X + x,
+                                                             PIRATES_GLASS_Y + y) * 4u;
+            for (k = 0; k < 4u; k++)
+                sum = (sum ^ p[k]) * 0x01000193u;
+        }
+    if (sum != PIRATES_GLASS_SUM)
+        return;
+    for (y = 0; y < PIRATES_GLASS_SIZE; y++)
+        for (x = 0; x < PIRATES_GLASS_SIZE; x++) {
+            float dx = (float)x + 0.5f - mid, dy = (float)y + 0.5f - mid;
+            unsigned char *p = bits + pirates_swizzled(w, h, PIRATES_GLASS_X + x,
+                                                       PIRATES_GLASS_Y + y) * 4u;
+            if (dx * dx + dy * dy > PIRATES_GLASS_KEEP * PIRATES_GLASS_KEEP && p[3]) {
+                p[3] = 0;
+                cleared++;
+            }
+        }
+    fprintf(stderr, "[PIRATES] battle compass: glass rim cleared (%u texels)\n", cleared);
+}
+
 /* The vertex edit: the sailing labels (which see every draw, to follow a
  * label's pieces, and whose texel edges are then moved in), the hidden
  * compass, then the round icons and the texel edges of the rest of the UI. */
@@ -2037,6 +2107,7 @@ static void pirates_front_end(int on)
         xbox_D3D8SetEdgeTestTarget(PIRATES_TOWN_FADE_SIZE, PIRATES_TOWN_FADE_SIZE);
         pirates_round_icons_on();            /* says so in the log if off */
         xbox_D3D8SetVertexEdit(pirates_vertex_edit);
+        xbox_D3D8SetTexelEdit(pirates_texel_edit);
         recomp_bindings_set_bumper_test(pirates_bumpers_black_white);
         xbox_D3D8SetWideFrames(on ? 0 : 1);
     }

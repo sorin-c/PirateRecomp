@@ -1520,3 +1520,13 @@ Each one, with the reason it exists:
   copy).
   Pirates reads the 2D UI sheets with it to see what lies past the edge of
   each piece it draws (`pirates_auto_edges`, recomp_manual.c).
+- **0122-title-texel-edit** (`src/d3d/d3d8_resources.c`, `src/d3d/d3d8_xbox.h`).
+  `xbox_D3D8SetTexelEdit(edit)`: at each UnlockRect of a 2D texture's level,
+  before the level is uploaded, the title's edit is given its texels in the
+  layout the title wrote them (swizzled, or DXT blocks), its pitch, size,
+  format and level, and may change them in place; what it leaves is drawn,
+  and read by frame captures and `xbox_D3D8StageTexels`. Not for render
+  targets or frame copies. NULL (the default) turns it off.
+  Pirates clears the soft dark rim of the compass glass on the career battle
+  HUD sheet with it, which showed as a faint ring around the battle compass
+  (`pirates_texel_edit`, recomp_manual.c; `compass_halo = 1` keeps it).
