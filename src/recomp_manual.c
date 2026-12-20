@@ -5679,8 +5679,8 @@ static int sea_map_guest_hook(uint32_t va)
  * Consulting the shipwright, the player stood beside him only from the
  * scene's second frame: its first frame showed the dock, the ship and the
  * shipwright, and the player appeared a frame later (33 ms at 30, a few at
- * town_fps 0). Dividing the plunder did the same with one of the crew at
- * the table. Not the renderer: the game does not issue the character's
+ * town_fps 0). Trading with the merchant did the same with the player, and
+ * dividing the plunder with one of the crew at the table. Not the renderer: the game does not issue the character's
  * draws at all in the first frame it renders of the scene (a capture of
  * that frame has none of the player's 47 skinned draws, the next has all
  * of them), and the first render is what sets them up -- skipping the
@@ -5698,11 +5698,14 @@ static int sea_map_guest_hook(uint32_t va)
  *   - the shipwright: the first pass of its screen loop (sub_00135AC0,
  *     called only by the shipwright screen sub_00134B40), whose frame is
  *     sub_000FD780 called at 0x135D6D;
+ *   - the merchant: the first frame of the trade screen (sub_00014BD0,
+ *     called by the town menu's merchant, sub_000203D0, at 0x2054B, and
+ *     at 0x7CC60 and 0xD1EED);
  *   - the plunder: the first frame of the town menu's plunder screen
  *     (sub_00020770, called only by the town menu at 0x2352A), drawn by
  *     sub_000FD780 inside its dialog (sub_00040D50, at 0x42078).
- * The governor's room, the tavern and the merchant have everyone in their
- * first frame and are left alone.
+ * The governor's room and the tavern have everyone in their first frame
+ * and are left alone.
  *
  * scene_pop_in = 1 (RECOMP_PIRATES_SCENE_POP_IN=1) shows those first frames
  * as before. */
@@ -5738,6 +5741,15 @@ void sub_00020770(void)                  /* the plunder (town menu, 0x2352A) */
     int armed = g_scene_hold_armed;
     g_scene_hold_armed = !scene_pop_in();
     sub_00020770_gen();
+    g_scene_hold_armed = armed;
+}
+
+extern void sub_00014BD0_gen(void);
+void sub_00014BD0(void)                  /* the trade screen (the merchant) */
+{
+    int armed = g_scene_hold_armed;
+    g_scene_hold_armed = !scene_pop_in();
+    sub_00014BD0_gen();
     g_scene_hold_armed = armed;
 }
 
