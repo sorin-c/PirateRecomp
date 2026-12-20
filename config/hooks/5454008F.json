@@ -816,6 +816,10 @@
   {
    "address": "0x0007F2DC",
    "note": "sea zoom: the camera's zoom eased by the host clock"
+  },
+  {
+   "address": "0x0007F2EA",
+   "note": "sea zoom: past level 8 the look-ahead follows the camera's distance"
   }
  ]
 }

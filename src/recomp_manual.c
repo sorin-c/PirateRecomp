@@ -5093,6 +5093,9 @@ static int sea_dialog_fast(void)
  *   host clock (SEAZOOM_TAU), so the picture glides at every frame rate.
  *   Camera distance = ((zoom - 2500) / 3 + 2500) x [0x40D4B8] / 6, which the
  *   game clamps to 500..5000 (0x7F775): 2000 at level 8 with the usual 4.
+ * - Past level 8 the look-ahead (the camera's zoom / 2 ahead of the ship,
+ *   0x7F2E8) follows the camera's distance instead (0x7F2EA), so the ship
+ *   keeps the place on the screen it has at 8.
  * - R3 puts the zoom back to 8 (the console's start and farthest) and no
  *   longer switches the 0x40 mode: its press is taken (0x3F7C0).
  * Whenever the game sets 0x40D010 itself (a scene putting it to 0 and back,
@@ -5211,6 +5214,19 @@ static int seazoom_guest_hook(uint32_t va)
         g_seazoom.cur += (g_seazoom.target * SEAZOOM_UNIT - g_seazoom.cur) *
                          (1.0 - exp(-dt / SEAZOOM_TAU));
         g_ecx = (uint32_t)(int32_t)floor(g_seazoom.cur + 0.5);
+        break;
+    }
+    case 0x0007F2EAu: {                    /* eax: the camera's zoom, halved next
+                                            * for the look-ahead past the ship */
+        double c, d;
+        if (!g_seazoom.init || g_seazoom.steps || (int32_t)g_eax <= SEAZOOM_MID * 500)
+            break;
+        /* Past the console's farthest the look-ahead grows with the camera's
+         * distance, not with the zoom itself, or the ship would climb off
+         * the screen while heading down it (and off the bottom heading up). */
+        c = (double)(int32_t)g_eax;
+        d = (c - 2500.0) / 3.0 + 2500.0;
+        g_eax = (uint32_t)(int32_t)floor(SEAZOOM_MID * 500.0 * d / 3000.0 + 0.5);
         break;
     }
     default:
