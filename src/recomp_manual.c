@@ -5726,6 +5726,42 @@ static int scene_pop_in(void)
     return v;
 }
 
+/* ── The shipwright's B BACK prompt clear of the ship panel (shipwright_back_up) ──
+ *
+ * The shipwright's screen draws its B BACK prompt at the top right with the
+ * game's button-prompt helper (sub_000596D0, call at 0x135D24), at
+ * y = height * 75 / 1000 + 5: 41 rows of the 480-row buffer. The ship
+ * panel's gold frame starts at row 60 and the prompt's text, which hangs
+ * below that y, ended on it, so the prompt touched the frame (16:9 and 4:3:
+ * the console draws it there too). It goes up by height / 48 (10 rows of
+ * 480), the same place on screen at every resolution, which leaves a gap
+ * between the text and the frame. Other screens' prompts (the same helper,
+ * other callers) stay where they are. shipwright_back_up = 0 keeps the
+ * game's spot. */
+static int shipwright_back_up(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = recomp_config_bool("RECOMP_PIRATES_SHIPWRIGHT_BACK_UP", "shipwright_back_up", 1) ? 1 : 0;
+        if (!v) {
+            fprintf(stderr, "[PIRATES] shipwright_back_up = 0: the shipwright's B BACK prompt "
+                    "stays at the game's spot, on the ship panel's frame\n");
+            fflush(stderr);
+        }
+    }
+    return v;
+}
+
+extern void sub_000596D0_gen(void);
+void sub_000596D0(void)                  /* a button prompt: [esp+8] is its y */
+{
+    if (PM_MEM32(g_esp) == 0x00135D29u && shipwright_back_up()) {
+        uint32_t h = PM_MEM32(0x0040EA3Cu);   /* the height the shipwright's y is made from */
+        PM_MEM32(g_esp + 8) -= h / 48u;
+    }
+    sub_000596D0_gen();
+}
+
 extern void sub_00135AC0_gen(void);
 void sub_00135AC0(void)                  /* the shipwright's screen loop */
 {
