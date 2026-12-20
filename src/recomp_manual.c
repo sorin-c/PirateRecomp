@@ -5674,9 +5674,82 @@ static int sea_map_guest_hook(uint32_t va)
     return 0;
 }
 
+/* ── Town scenes shown with all their characters (scene_pop_in) ──
+ *
+ * Consulting the shipwright, the player stood beside him only from the
+ * scene's second frame: its first frame showed the dock, the ship and the
+ * shipwright, and the player appeared a frame later (33 ms at 30, a few at
+ * town_fps 0). Dividing the plunder did the same with one of the crew at
+ * the table. Not the renderer: the game does not issue the character's
+ * draws at all in the first frame it renders of the scene (a capture of
+ * that frame has none of the player's 47 skinned draws, the next has all
+ * of them), and the first render is what sets them up -- skipping the
+ * first pass's frame (sub_000FD780) only moved the pop-in to the next one.
+ * The console, drawing the same frames, would show it for its 33 ms too.
+ *
+ * So that first frame is drawn as before but not shown: its Swap (the
+ * title's D3DDevice_Swap wrapper, sub_002C0F70) is left out, the display
+ * keeps the town menu one frame longer, and the next frame, the first one
+ * shown, has everyone in it. The first render and the game's logic still
+ * run; only that frame's presentation (and the Swap's wait for its vblank)
+ * is left out, and the next frame's clear starts the picture again. These
+ * screens step their pictures on the engine's clock, not by the frame, so
+ * game speed is unchanged at any town_fps. The frames held:
+ *   - the shipwright: the first pass of its screen loop (sub_00135AC0,
+ *     called only by the shipwright screen sub_00134B40), whose frame is
+ *     sub_000FD780 called at 0x135D6D;
+ *   - the plunder: the first frame of the town menu's plunder screen
+ *     (sub_00020770, called only by the town menu at 0x2352A), drawn by
+ *     sub_000FD780 inside its dialog (sub_00040D50, at 0x42078).
+ * The governor's room, the tavern and the merchant have everyone in their
+ * first frame and are left alone.
+ *
+ * scene_pop_in = 1 (RECOMP_PIRATES_SCENE_POP_IN=1) shows those first frames
+ * as before. */
+static int g_scene_hold_armed;   /* the next sub_000FD780 frame is held */
+static int g_scene_hold;         /* inside that frame: its Swap is left out */
+
+static int scene_pop_in(void)
+{
+    static int v = -1;
+    if (v < 0) {
+        v = recomp_config_bool("RECOMP_PIRATES_SCENE_POP_IN", "scene_pop_in", 0) ? 1 : 0;
+        if (v) {
+            fprintf(stderr, "[PIRATES] scene_pop_in = 1: town scenes show their first frame "
+                    "(characters can appear a frame late)\n");
+            fflush(stderr);
+        }
+    }
+    return v;
+}
+
+extern void sub_00135AC0_gen(void);
+void sub_00135AC0(void)                  /* the shipwright's screen loop */
+{
+    int armed = g_scene_hold_armed;
+    g_scene_hold_armed = !scene_pop_in();
+    sub_00135AC0_gen();
+    g_scene_hold_armed = armed;
+}
+
+extern void sub_00020770_gen(void);
+void sub_00020770(void)                  /* the plunder (town menu, 0x2352A) */
+{
+    int armed = g_scene_hold_armed;
+    g_scene_hold_armed = !scene_pop_in();
+    sub_00020770_gen();
+    g_scene_hold_armed = armed;
+}
+
 extern void sub_000FD780_gen(void);
 void sub_000FD780(void)
 {
+    int scene_hold = g_scene_hold_armed;
+
+    if (scene_hold) {                    /* a town scene's first frame: drawn, */
+        g_scene_hold_armed = 0;          /* not shown (scene_pop_in above) */
+        g_scene_hold = 1;
+    }
     if (front_running()) {
         front_frame();                     /* the front end (menu_fps) */
         sneak_leave();
@@ -5720,6 +5793,8 @@ void sub_000FD780(void)
             sneak_set_gate(0);
     }
     sub_000FD780_gen();
+    if (scene_hold)
+        g_scene_hold = 0;                /* no Swap in it: hold nothing else */
 }
 
 /* The town menu and its screens faster than 60 (town_fps above 60 or
@@ -5744,6 +5819,19 @@ void sub_000FD780(void)
 extern void sub_002C0F70_gen(void);
 void sub_002C0F70(void)
 {
+    if (g_scene_hold) {                  /* a town scene's first frame (scene_pop_in) */
+        static int said;
+        g_scene_hold = 0;
+        if (!said) {
+            said = 1;
+            fprintf(stderr, "[PIRATES] town scene: first frame held until its characters "
+                    "are drawn (scene_pop_in = 0)\n");
+            fflush(stderr);
+        }
+        g_eax = (g_eax & ~0xFFu) | 1u;   /* what the wrapper returns: al = 1 */
+        g_esp += 8;                      /* ret 4 */
+        return;
+    }
     if (g_town_menu_depth > 0 && !g_btl.in_frame &&
         !(g_pirates_world_seen &&
           pirates_host_ms() - g_pirates_world_ms <= PIRATES_WORLD_RECENT_MS)) {
