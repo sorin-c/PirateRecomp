@@ -5107,7 +5107,7 @@ static int sea_dialog_fast(void)
 #define SEAZOOM_TAU          0.12     /* the camera's easing, seconds */
 #define SEAZOOM_MID          8        /* R3's level: the console's farthest */
 #define SEAZOOM_MAX_DEFAULT  24
-#define SEAZOOM_LEVEL_CAP    48       /* sea_zoom_max at most */
+#define SEAZOOM_LEVEL_CAP    35       /* sea_zoom_max at most: farther, the land under far towns is not drawn */
 #define SEAZOOM_DIST_MAX     20000    /* the camera's distance at most (the game's 5000) */
 #define SEAZOOM_UNIT         500.0    /* 0x507AE0 per level */
 static struct {
