@@ -4613,6 +4613,7 @@ static void parch_move(uint32_t va)
 #define SEALBL_CHASE_Z      1375  /* a ship's labels, up, in the camera behind the ship: the name's height, over the masts */
 #define SEALBL_CHASE_SCALE  55    /* their size, % of the game's there: as from above at the start zoom */
 #define SEALBL_CHASE_STACK  42    /* px (of 480) the sighting's words go up: the name's box and pointer */
+static double g_sealbl_chase_k = 1.0;  /* and both, times this: the chase zoom's nearest / its distance now */
 
 extern void sub_0007F0F0(void);
 
@@ -4754,6 +4755,7 @@ static void sealbl_place(void)
         int pct = g_lbl_pct;
         int32_t up = (pct > 0 && pct < 100 && !sealbl_edge_snap())
                    ? (SEALBL_CHASE_STACK * pct + 50) / 100 : SEALBL_CHASE_STACK;
+        up = (int32_t)floor(up * g_sealbl_chase_k + 0.5);
         y -= up;
         ye -= up;
         S60_MEM32(S60_MEM32(g_esp + 0x20u)) = y;
@@ -4952,7 +4954,8 @@ void sub_0007F0F0(void)
     g_sealbl.chase_y = (int32_t)y;
     g_sealbl.chase_z = (int32_t)z;
     g_sealbl.chase_scale = (uint32_t)S60_MEM32(0x0049C250u);
-    S60_MEM32(0x0049C250u) = (int32_t)(((int64_t)(int32_t)g_sealbl.chase_scale * SEALBL_CHASE_SCALE + 50) / 100);
+    S60_MEM32(0x0049C250u) = (int32_t)floor((double)(int32_t)g_sealbl.chase_scale *
+                                            SEALBL_CHASE_SCALE / 100.0 * g_sealbl_chase_k + 0.5);
     arg[3] = (uint32_t)(S60_MEM32(i * 0x45Cu + 0x004564C0u) / 2000);
     arg[4] = (uint32_t)SEALBL_CHASE_Z;
     sub_0007F0F0_gen();
@@ -5281,6 +5284,61 @@ static struct {
     int64_t stick_us, cam_us;  /* host time of the last map pass / camera frame */
 } g_seazoom = { 0, 0, 0, 0, -9999, 0.0, 0.0, 0, 0, 0 };
 
+/* The low camera behind the ship (the 0x40 mode, Select) zooms too, with
+ * sea_chase_zoom_max > 100 (RECOMP_PIRATES_SEA_CHASE_ZOOM_MAX; the default
+ * CHASEZOOM_MAX_DEFAULT) and sea_zoom_steps = 0. Its branch of the camera
+ * (0x7F6C4, with 0x80 clear) builds the view from the camera's zoom
+ * [0x507AE0], halved (z): the angle down 20 deg less z x 0x4DAC, the point
+ * looked at (z + 5000) / 8 up from the ship, the eye (z + 8000) x 0.64 back
+ * from it along that angle (sub_0009EFB0). The game left z at the zoom of
+ * the view from above, so the low view moved with it; here it is made from
+ * CHASEZOOM_ZOOM (level 8's: the view a career starts at, the nearest), and
+ * the eye's distance is multiplied by our own zoom, so zooming out pulls
+ * the eye straight back along its line, back and up, the angle kept. The
+ * right stick moves it as the zoom above (|y|^1.5, by the host clock, eased
+ * by SEAZOOM_TAU), from 100% to sea_chase_zoom_max % of that distance, in
+ * even ratios (the log of the distance moves at CHASEZOOM_RATE a second).
+ * Each camera keeps its own zoom when Select switches. In the low view R3
+ * (with sea_select_camera on) puts its zoom back to the nearest instead of
+ * switching the camera, as it does in the view from above. A ship's labels
+ * there shrink with the distance (g_sealbl_chase_k). */
+#define CHASEZOOM_ZOOM        4000      /* the camera's zoom the low view is made from: level 8's */
+#define CHASEZOOM_RATE        0.35      /* ln of the distance a second at full tilt */
+#define CHASEZOOM_MAX_DEFAULT 300       /* sea_chase_zoom_max, % of the nearest distance */
+#define CHASEZOOM_MAX_CAP     400
+static struct {
+    int     init;
+    double  max_ln;        /* ln(sea_chase_zoom_max / 100); 0: off */
+    double  target, cur;   /* ln of the distance's multiplier */
+    int64_t stick_us, cam_us;
+} g_chasezoom;
+
+static void seazoom_read(void);
+static int sail_select_camera(void);
+
+static int chasezoom_on(void)
+{
+    if (!g_chasezoom.init) {
+        int pct = recomp_config_int("RECOMP_PIRATES_SEA_CHASE_ZOOM_MAX", "sea_chase_zoom_max",
+                                    CHASEZOOM_MAX_DEFAULT);
+        seazoom_read();
+        g_chasezoom.init = 1;
+        if (pct > CHASEZOOM_MAX_CAP)
+            pct = CHASEZOOM_MAX_CAP;
+        g_chasezoom.max_ln = pct > 100 && !g_seazoom.steps ? log(pct / 100.0) : 0.0;
+        fprintf(stderr, "[PIRATES] sea_chase_zoom_max = %d: %s\n", pct,
+                g_chasezoom.max_ln > 0.0 ? "the low view behind the ship zooms out"
+                                         : "the console's low view");
+    }
+    return g_chasezoom.max_ln > 0.0;
+}
+
+/* The low view's mode, as its branch of the camera takes it. */
+static int chasezoom_mode(void)
+{
+    return (S60_MEM32(0x0049C298u) & 0xC0) == 0x40;
+}
+
 static void seazoom_read(void)
 {
     if (g_seazoom.init)
@@ -5346,6 +5404,14 @@ static int seazoom_guest_hook(uint32_t va)
                 double a = fabs((double)y) > 1.0 ? 1.0 : fabs((double)y);
                 double step = SEAZOOM_RATE * a * sqrt(a) * dt;
                 g_seazoom.target += y < 0.0f ? step : -step;
+            } else if (chasezoom_mode() && chasezoom_on() && y == y && y != 0.0f) {
+                double a = fabs((double)y) > 1.0 ? 1.0 : fabs((double)y);
+                double step = CHASEZOOM_RATE * a * sqrt(a) * dt;
+                g_chasezoom.target += y < 0.0f ? step : -step;
+                if (g_chasezoom.target < 0.0)
+                    g_chasezoom.target = 0.0;
+                if (g_chasezoom.target > g_chasezoom.max_ln)
+                    g_chasezoom.target = g_chasezoom.max_ln;
             }
             if (g_seazoom.target < 0.0)
                 g_seazoom.target = 0.0;
@@ -5369,7 +5435,30 @@ static int seazoom_guest_hook(uint32_t va)
                 S60_MEM32(0x0040D010u) = SEAZOOM_MID;
                 g_seazoom.written = SEAZOOM_MID;
             }
+        } else if (chasezoom_mode() && sail_select_camera() && chasezoom_on() &&
+                   (uint32_t)S60_MEM32(g_ecx + 0x004D41E4u) > g_edx) {
+            /* In the low view R3 puts its zoom back too; Select switches. */
+            S60_MEM32(g_ecx + 0x004D41E4u) = 0;
+            g_chasezoom.target = 0.0;
         }
+        break;
+    }
+    case 0x0007F6CCu: {                    /* esi: the camera's zoom, the low
+                                            * view's made from it next */
+        if (chasezoom_on())
+            g_esi = CHASEZOOM_ZOOM;
+        break;
+    }
+    case 0x0007F6FCu: {                    /* ecx: the low view's eye distance x 50 */
+        double dt = seazoom_dt(&g_chasezoom.cam_us), f;
+        if (!chasezoom_on())
+            break;
+        g_chasezoom.cur += (g_chasezoom.target - g_chasezoom.cur) * (1.0 - exp(-dt / SEAZOOM_TAU));
+        if (fabs(g_chasezoom.cur - g_chasezoom.target) < 1e-4)
+            g_chasezoom.cur = g_chasezoom.target;
+        f = exp(g_chasezoom.cur);
+        g_ecx = (uint32_t)(int32_t)floor((double)(int32_t)g_ecx * f + 0.5);
+        g_sealbl_chase_k = 1.0 / f;
         break;
     }
     case 0x0007F2DCu: {                    /* ecx: the camera's zoom, stored next */
@@ -5442,8 +5531,9 @@ static int seazoom_guest_hook(uint32_t va)
  * 0x76, the camera switch, and L3 gives 0x64, the controller diagram. Each
  * keeps the place in the map's order its old button had (Back after the
  * face buttons, L3 last), so nothing else the pad does changes. R3 keeps
- * its zoom reset; with the camera behind the ship the zoom hook leaves R3
- * alone, so R3 then switches back too, as on the console.
+ * its zoom reset, in the camera behind the ship that camera's own zoom
+ * (chasezoom); with no chase zoom (sea_chase_zoom_max = 0) the zoom hook
+ * leaves R3 alone there, so R3 then switches back too, as on the console.
  *
  * The SAILING diagram follows: it looks up its 13 labels by index in
  * text.ini's [CONTROLLER_SAILING] (sub_0013E4F0 at 0x769F4, section

@@ -824,6 +824,14 @@
   {
    "address": "0x0007F79F",
    "note": "sea zoom: the camera's distance past the game's 5000 ceiling"
+  },
+  {
+   "address": "0x0007F6CC",
+   "note": "chase zoom: the low view behind the ship made from level 8's zoom"
+  },
+  {
+   "address": "0x0007F6FC",
+   "note": "chase zoom: the low view's eye distance times the chase zoom"
   }
  ]
 }

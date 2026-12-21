@@ -59,6 +59,14 @@ static const struct {
       "# labels there: placed for the view from above, they hang near the top\n"
       "# of the screen, large, away from their ships. Read at start.\n"
       "#                                   [RECOMP_PIRATES_SEA_CHASE_LABELS]\n" },
+    { "sea_chase_zoom_max", "300",
+      "# How far the right stick zooms out in the low view behind the ship\n"
+      "# (Select), in % of the nearest view, the one the game had: 300, the\n"
+      "# default, takes the camera three times as far back, up to 400. Each\n"
+      "# view keeps its own zoom, and there R3 puts it back to the nearest.\n"
+      "# 0 (or 100) keeps the console's low view, which does not zoom. Needs\n"
+      "# sea_zoom_steps = 0. Read at start.\n"
+      "#                                 [RECOMP_PIRATES_SEA_CHASE_ZOOM_MAX]\n" },
     { "game_fps", "30",
       "# Experimental: the game's frame rate, in every scene, at the game's own\n"
       "# speed: 30 or console (the default) runs each scene at the console's\n"
