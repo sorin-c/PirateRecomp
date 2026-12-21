@@ -4613,7 +4613,12 @@ static void parch_move(uint32_t va)
 #define SEALBL_CHASE_Z      1375  /* a ship's labels, up, in the camera behind the ship: the name's height, over the masts */
 #define SEALBL_CHASE_SCALE  55    /* their size, % of the game's there: as from above at the start zoom */
 #define SEALBL_CHASE_STACK  42    /* px (of 480) the sighting's words go up: the name's box and pointer */
-static double g_sealbl_chase_k = 1.0;  /* and both, times this: the chase zoom's nearest / its distance now */
+#define SEALBL_CHASE_FIXED  22    /* of which fixed: the box's 12 around its text, the pointer and its gap 10 */
+static double g_sealbl_chase_k = 1.0;  /* the chase zoom's nearest distance / its distance now: the size's
+                                        * part, and the text's in the stack, times this */
+/* The ship's number: the caller's [esp+0x20] past the 5 arguments and the
+ * return address, in dwords from sub_0007F0F0's entry. */
+#define SEALBL_SHIP_ARG     ((0x20u + 5u * 4u + 4u) / 4u)
 
 extern void sub_0007F0F0(void);
 
@@ -4753,9 +4758,9 @@ static void sealbl_place(void)
     ye = (1.0 - (double)ny) * (double)S60_MEM32(0x0040EA3Cu);
     if (g_sealbl.chase == 2) {              /* the sighting's words over the name */
         int pct = g_lbl_pct;
-        int32_t up = (pct > 0 && pct < 100 && !sealbl_edge_snap())
-                   ? (SEALBL_CHASE_STACK * pct + 50) / 100 : SEALBL_CHASE_STACK;
-        up = (int32_t)floor(up * g_sealbl_chase_k + 0.5);
+        double full = SEALBL_CHASE_FIXED + (SEALBL_CHASE_STACK - SEALBL_CHASE_FIXED) * g_sealbl_chase_k;
+        int32_t up = (int32_t)floor(((pct > 0 && pct < 100 && !sealbl_edge_snap())
+                                     ? full * pct / 100.0 : full) + 0.5);
         y -= up;
         ye -= up;
         S60_MEM32(S60_MEM32(g_esp + 0x20u)) = y;
@@ -4781,16 +4786,18 @@ static void sealbl_off_screen(void)
 {
     double nx, ny;
 
-    if ((g_eax & 0xFFu) != 0 || sealbl_edge_snap())
+    if ((g_eax & 0xFFu) != 0 || (sealbl_edge_snap() && !sealbl_chase()))
         return;
     if (!sealbl_project(sealbl_float(g_esp), sealbl_float(g_esp + 4u),
                         sealbl_float(g_esp + 8u), &nx, &ny)) {
-        if (sealbl_chase()) {               /* behind the camera: out of sight */
-            sealbl_put(g_esp + 0x14u, -100.0f);
+        if (sealbl_chase()) {               /* behind the camera: out of sight, */
+            sealbl_put(g_esp + 0x14u, -100.0f);  /* also with the edge snap */
             sealbl_put(g_esp + 0x10u, -100.0f);
         }
         return;
     }
+    if (sealbl_edge_snap())                 /* in front: the console's place */
+        return;
     sealbl_put(g_esp + 0x14u, (float)nx);
     sealbl_put(g_esp + 0x10u, (float)ny);
 }
@@ -4941,10 +4948,14 @@ extern void sub_0007F0F0_gen(void);
 void sub_0007F0F0(void)
 {
     volatile uint32_t *arg = (volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset);
-    uint32_t ret = arg[0], i = arg[14], y, z;
+    uint32_t ret = arg[0], i, y, z;
 
-    if ((ret != 0x00080387u && ret != 0x00080EC9u) || i >= 256u || !sealbl_chase() ||
-        S60_MEM32(i * 0x45Cu + 0x004564BCu) / 2000 != (int32_t)arg[2]) {
+    if ((ret != 0x00080387u && ret != 0x00080EC9u) || !sealbl_chase()) {
+        sub_0007F0F0_gen();
+        return;
+    }
+    i = arg[SEALBL_SHIP_ARG];
+    if (i >= 256u || S60_MEM32(i * 0x45Cu + 0x004564BCu) / 2000 != (int32_t)arg[2]) {
         sub_0007F0F0_gen();
         return;
     }

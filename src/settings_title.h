@@ -63,9 +63,9 @@ static const struct {
       "# How far the right stick zooms out in the low view behind the ship\n"
       "# (Select), in % of the nearest view, the one the game had: 300, the\n"
       "# default, takes the camera three times as far back, up to 400. Each\n"
-      "# view keeps its own zoom, and there R3 puts it back to the nearest.\n"
-      "# 0 (or 100) keeps the console's low view, which does not zoom. Needs\n"
-      "# sea_zoom_steps = 0. Read at start.\n"
+      "# view keeps its own zoom, and there R3 puts it back to the nearest\n"
+      "# (with sea_select_camera = 1). 0 (or 100) keeps the console's low\n"
+      "# view, which does not zoom. Needs sea_zoom_steps = 0. Read at start.\n"
       "#                                 [RECOMP_PIRATES_SEA_CHASE_ZOOM_MAX]\n" },
     { "game_fps", "30",
       "# Experimental: the game's frame rate, in every scene, at the game's own\n"
