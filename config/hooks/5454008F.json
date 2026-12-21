@@ -846,6 +846,10 @@
    "note": "chase zoom: the low view behind the ship made from level 8's zoom"
   },
   {
+   "address": "0x0007F73F",
+   "note": "sea labels: the low view's camera matrices with its place for this frame"
+  },
+  {
    "address": "0x0007F6FC",
    "note": "chase zoom: the low view's eye distance times the chase zoom"
   }
