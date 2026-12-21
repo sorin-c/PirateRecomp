@@ -4607,18 +4607,34 @@ static void parch_move(uint32_t va)
  * after (the caller owns it) and is what is kept for a sighting drawn again
  * (sealbl_keep), so the view from above is unchanged. A label whose place
  * is behind the camera is put far off the screen. 0 keeps them as on the
- * console. */
+ * console.
+ * Two things of a town there, with it on:
+ *    - The plain name of a town ahead (within a quarter turn) that is off the
+ *      screen (0x82899 on) goes on a ring about the middle of the screen,
+ *      toward the town: from above that is by the screen's edge, but from
+ *      behind the ship it is on the sea or a hill that has nothing to do
+ *      with the town, and slides over them as the ship turns. It is left out
+ *      (0x82891); a town in sight has its boxed label.
+ *    - The label of a town, and its flag (a model as large as the town, made
+ *      at 0x81CFD, 0x82272 or 0x8276E), stand high over it. Once the town had
+ *      gone under the bottom of the screen or off a side of it they were left
+ *      in front of the camera by themselves: they go with the town
+ *      (sealbl_town_gone). */
 #define SEALBL_HALF_W  200.0  /* more than half of any label's width, px */
 #define SEALBL_HALF_H  60.0   /* and than from its place to its top or tip */
 #define SEALBL_CHASE_Z      1375  /* a ship's labels, up, in the camera behind the ship: the name's height, over the masts */
 #define SEALBL_CHASE_SCALE  55    /* their size, % of the game's there: as from above at the start zoom */
 #define SEALBL_CHASE_STACK  42    /* px (of 480) the sighting's words go up: the name's box and pointer */
+#define SEALBL_TOWN_R       800.0 /* a town's reach about its place, world: its houses stand up to 765 from it */
+#define SEALBL_SMALL_R      500.0 /* and that of the smaller places after the first 0x2C (as sub_000DE5F0 has it) */
 #define SEALBL_CHASE_FIXED  22    /* of which fixed: the box's 12 around its text, the pointer and its gap 10 */
-static double g_sealbl_chase_k = 1.0;  /* the chase zoom's nearest distance / its distance now: the size's
-                                        * part, and the text's in the stack, times this */
+static double g_sealbl_chase_k = 1.0;  /* the root of (the chase zoom's nearest distance / its distance now):
+                                        * the size's part, and the text's in the stack, times this. By the
+                                        * distance itself the names could not be read zoomed out */
 /* The ship's number: the caller's [esp+0x20] past the 5 arguments and the
  * return address, in dwords from sub_0007F0F0's entry. */
 #define SEALBL_SHIP_ARG     ((0x20u + 5u * 4u + 4u) / 4u)
+#define SEALBL_TOWN_ARG     ((0x18u + 5u * 4u + 4u) / 4u)  /* a town's record */
 
 extern void sub_0007F0F0(void);
 
@@ -4725,6 +4741,38 @@ static int sealbl_reaches(double x, double y, double z)
     ny = (1.0 - ny) * h;
     return nx > -SEALBL_HALF_W && nx < w + SEALBL_HALF_W &&
            ny > -SEALBL_HALF_H && ny < h + SEALBL_HALF_H;
+}
+
+/* Whether the label of the town with this record can reach the screen. */
+static int sealbl_town_reaches(uint32_t rec)
+{
+    return sealbl_reaches(S60_MEM32(rec + 0x0049DA00u), S60_MEM32(rec + 0x0049DA04u) - 1.0,
+                          S60_MEM32(0x0040D4B8u) * 1000.0 / 6.0);
+}
+
+/* In the camera behind the ship: whether the town with this record is out of
+ * sight behind the camera, under the bottom of the screen or off a side of
+ * it. One past the top is ahead, and is not gone. */
+static int sealbl_town_gone(uint32_t rec)
+{
+    static const signed char at[5][2] = { { 0, 0 }, { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 } };
+    double nx, ny, r = rec < 0x2Cu * 16u ? SEALBL_TOWN_R : SEALBL_SMALL_R;
+    int k;
+
+    for (k = 0; k < 5; k++)
+        if (sealbl_project(S60_MEM32(rec + 0x0049DA00u) + at[k][0] * r,
+                           S60_MEM32(rec + 0x0049DA04u) + at[k][1] * r, 0.0, &nx, &ny) &&
+            nx >= 0.0 && nx <= 1.0 && ny >= 0.0)
+            return 0;
+    return 1;
+}
+
+/* At 0x81CFD, 0x82272 and 0x8276E: a town's flag is made (model, x, y, z from
+ * [esp]; the town's record [esp+0x38]). Far under the sea when the town is gone. */
+static void sealbl_town_flag(void)
+{
+    if (sealbl_chase() && sealbl_town_gone((uint32_t)S60_MEM32(g_esp + 0x38u)))
+        S60_MEM32(g_esp + 0x0Cu) = -100000;
 }
 
 static int sealbl_log(void)
@@ -4943,13 +4991,18 @@ static void sealbl_ship_end(void)
 
 /* A label: (name, x, y, z, colour) past the return address, and the
  * caller's frame after them, where [esp+0x20] is the ship's number for the
- * two ship labels (0x80387, 0x80EC9; sealbl_ship_end calls as 0x80EC9). */
+ * two ship labels (0x80387, 0x80EC9; sealbl_ship_end calls as 0x80EC9), and
+ * [esp+0x18] the town's record for a town's (0x82DAA). */
 extern void sub_0007F0F0_gen(void);
 void sub_0007F0F0(void)
 {
     volatile uint32_t *arg = (volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset);
     uint32_t ret = arg[0], i, y, z;
 
+    if (ret == 0x00082DAAu && sealbl_chase() && sealbl_town_gone(arg[SEALBL_TOWN_ARG])) {
+        g_esp += 4u;                        /* no label: back to the caller, */
+        return;                             /* which drops the arguments */
+    }
     if ((ret != 0x00080387u && ret != 0x00080EC9u) || !sealbl_chase()) {
         sub_0007F0F0_gen();
         return;
@@ -4989,6 +5042,16 @@ static int sealbl_guest_hook(uint32_t va)
     case 0x0007F1E4u:
         sealbl_tip();
         break;
+    case 0x00082891u:                       /* eax: is the town on the screen, or
+                                             * else: its plain name */
+        if (sealbl_chase())
+            g_eax = 1;
+        break;
+    case 0x00081CFDu:
+    case 0x00082272u:
+    case 0x0008276Eu:
+        sealbl_town_flag();
+        break;
     case 0x00082A83u:                       /* eax: is the town on the screen,
                                              * for its label? (its record
                                              * [esp+0x18], number [esp+0x1C];
@@ -4996,9 +5059,7 @@ static int sealbl_guest_hook(uint32_t va)
         g_sealbl.town_only = 0;
         if (!g_eax && !sealbl_edge_snap() && !PM_MEM8(g_ebp + 0x14u)) {
             uint32_t rec = (uint32_t)S60_MEM32(g_esp + 0x18u), i = (uint32_t)S60_MEM32(g_esp + 0x1Cu);
-            if (i < 64u &&
-                sealbl_reaches(S60_MEM32(rec + 0x0049DA00u), S60_MEM32(rec + 0x0049DA04u) - 1.0,
-                               S60_MEM32(0x0040D4B8u) * 1000.0 / 6.0)) {
+            if (i < 64u && sealbl_town_reaches(rec)) {
                 g_sealbl.town_only = (int)i + 1;
                 g_sealbl.town_4C730C = PM_MEM32(0x004C730Cu);
                 g_eax = 1;
@@ -5469,7 +5530,7 @@ static int seazoom_guest_hook(uint32_t va)
             g_chasezoom.cur = g_chasezoom.target;
         f = exp(g_chasezoom.cur);
         g_ecx = (uint32_t)(int32_t)floor((double)(int32_t)g_ecx * f + 0.5);
-        g_sealbl_chase_k = 1.0 / f;
+        g_sealbl_chase_k = sqrt(1.0 / f);
         break;
     }
     case 0x0007F2DCu: {                    /* ecx: the camera's zoom, stored next */

@@ -55,7 +55,9 @@ static const struct {
     { "sea_chase_labels", "1",
       "# In the low view behind the ship (Select): 1, the default, puts each\n"
       "# ship's name over its own masts at the size it has from above, and\n"
-      "# hides a label whose place is behind the camera. 0 keeps the console's\n"
+      "# hides a label whose place is behind the camera. The plain names\n"
+      "# of towns off the screen are left out, and a town's label and flag\n"
+      "# go with the town at the bottom and sides. 0 keeps the console's\n"
       "# labels there: placed for the view from above, they hang near the top\n"
       "# of the screen, large, away from their ships. Read at start.\n"
       "#                                   [RECOMP_PIRATES_SEA_CHASE_LABELS]\n" },
