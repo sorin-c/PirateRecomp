@@ -4637,6 +4637,7 @@ static double g_sealbl_chase_k = 1.0;  /* the root of (the chase zoom's nearest 
 #define SEALBL_TOWN_ARG     ((0x18u + 5u * 4u + 4u) / 4u)  /* a town's record */
 
 extern void sub_0007F0F0(void);
+extern void sub_00155E80(void);
 
 /* What a ship's sighting says, as last drawn (the call at 0x80EC4). */
 struct sealbl_ship {
@@ -5029,9 +5030,34 @@ void sub_0007F0F0(void)
     g_sealbl.chase = 0;
 }
 
+/* At 0x7F73F: the camera behind the ship is placed for this frame, and
+ * sub_000DCC50 has brought its matrices up to date only as far as its new
+ * angle, with the last frame's place still in them. As our ship turns, that
+ * camera swings round it, so the labels, placed with those matrices, stood
+ * off from their towns and ships by a frame's swing: more or less of it as
+ * the frames were longer or shorter. Bring them up to date again. */
+static void sealbl_chase_camera(void)
+{
+    uint32_t sv_eax = g_eax, sv_ebx = g_ebx, sv_ecx = g_ecx, sv_edx = g_edx;
+    uint32_t sv_esi = g_esi, sv_edi = g_edi, sv_esp = g_esp;
+    uint32_t sv_ebp = g_ebp, sv_seh = g_seh_ebp;
+
+    if (!sealbl_chase() || !S60_MEM32(0x004F90ECu))
+        return;
+    g_esi = (uint32_t)S60_MEM32(0x004F90ECu);
+    pm_push(0);
+    pm_call(sub_00155E80, 0x0007F73Fu);
+    g_eax = sv_eax; g_ebx = sv_ebx; g_ecx = sv_ecx; g_edx = sv_edx;
+    g_esi = sv_esi; g_edi = sv_edi; g_esp = sv_esp;
+    g_ebp = sv_ebp; g_seh_ebp = sv_seh;
+}
+
 static int sealbl_guest_hook(uint32_t va)
 {
     switch (va) {
+    case 0x0007F73Fu:
+        sealbl_chase_camera();
+        break;
     case 0x000DE5A1u:
         if (S60_MEM32(g_esp + 0x0Cu) == 0x0007F1A5)
             sealbl_off_screen();
