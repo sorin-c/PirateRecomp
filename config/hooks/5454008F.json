@@ -526,6 +526,22 @@
    "note": "sea labels: the name's size"
   },
   {
+   "address": "0x00081CFD",
+   "note": "sea labels: a town's flag goes with the town in the low view"
+  },
+  {
+   "address": "0x00082272",
+   "note": "sea labels: a town's flag goes with the town in the low view"
+  },
+  {
+   "address": "0x0008276E",
+   "note": "sea labels: a town's flag goes with the town in the low view (its other place)"
+  },
+  {
+   "address": "0x00082891",
+   "note": "sea labels: no plain town names in the low view"
+  },
+  {
    "address": "0x00082A83",
    "note": "sea labels: a town's label is drawn while it reaches the screen"
   },
