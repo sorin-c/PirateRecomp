@@ -52,6 +52,21 @@ static const struct {
       "# click of the left stick (L3) show the controller diagram. 0 keeps the\n"
       "# console's buttons: Select shows the diagram. Read at start.\n"
       "#                                  [RECOMP_PIRATES_SEA_SELECT_CAMERA]\n" },
+    { "sea_chase_labels", "1",
+      "# In the low view behind the ship (Select): 1, the default, puts each\n"
+      "# ship's name over its own masts at the size it has from above, and\n"
+      "# hides a label whose place is behind the camera. 0 keeps the console's\n"
+      "# labels there: placed for the view from above, they hang near the top\n"
+      "# of the screen, large, away from their ships. Read at start.\n"
+      "#                                   [RECOMP_PIRATES_SEA_CHASE_LABELS]\n" },
+    { "sea_chase_zoom_max", "300",
+      "# How far the right stick zooms out in the low view behind the ship\n"
+      "# (Select), in % of the nearest view, the one the game had: 300, the\n"
+      "# default, takes the camera three times as far back, up to 400. Each\n"
+      "# view keeps its own zoom, and there R3 puts it back to the nearest\n"
+      "# (with sea_select_camera = 1). 0 (or 100) keeps the console's low\n"
+      "# view, which does not zoom. Needs sea_zoom_steps = 0. Read at start.\n"
+      "#                                 [RECOMP_PIRATES_SEA_CHASE_ZOOM_MAX]\n" },
     { "game_fps", "30",
       "# Experimental: the game's frame rate, in every scene, at the game's own\n"
       "# speed: 30 or console (the default) runs each scene at the console's\n"
