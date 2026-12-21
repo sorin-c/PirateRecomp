@@ -4583,9 +4583,36 @@ static void parch_move(uint32_t va)
  * scale is a whole number of 256ths, so the pieces still meet exactly.
  *
  * sea_label_edge_snap = 1 (RECOMP_PIRATES_SEA_LABEL_EDGE_SNAP) keeps both
- * as on the console, and the scaled labels hidden near the edge (g_lbl). */
+ * as on the console, and the scaled labels hidden near the edge (g_lbl).
+ *
+ * In the camera behind the ship (the 0x40 mode of 0x49C298, which Select
+ * switches): a ship's two labels have places made for the camera from
+ * above. Its name (the call at 0x80382) is 1000 north of the ship (none
+ * with [0x4C7310] set) and 1375 up, what its sighting says (0x80EC4) 1000
+ * north and 1000 up. Seen from low behind our ship that is far over the
+ * ship, and the northward part turns with the camera, so the label hung
+ * near the top of the screen and slid away from its ship. Its size
+ * ([0x49C250], set by the caller) follows the camera's distance (0x80309),
+ * 500 in that mode, so every ship's label had the largest. And a town whose
+ * label's place was behind the camera got the label in a corner of the
+ * screen (sub_00205BE0 gives up there).
+ * sea_chase_labels = 1 (RECOMP_PIRATES_SEA_CHASE_LABELS, the default), in
+ * that mode only: sub_0007F0F0, called for one of a ship's labels, is given
+ * the ship's own place at the name's height (SEALBL_CHASE_Z, which clears
+ * the masts of the largest ships), and SEALBL_CHASE_SCALE of the size,
+ * about what it has from above at the zoom a career starts at. The
+ * sighting's words (also drawn from sealbl_ship_end) go up a label's height
+ * on the screen (sealbl_place), over the name; from above they are under
+ * it, but here under the name are the masts. What the call had is put back
+ * after (the caller owns it) and is what is kept for a sighting drawn again
+ * (sealbl_keep), so the view from above is unchanged. A label whose place
+ * is behind the camera is put far off the screen. 0 keeps them as on the
+ * console. */
 #define SEALBL_HALF_W  200.0  /* more than half of any label's width, px */
 #define SEALBL_HALF_H  60.0   /* and than from its place to its top or tip */
+#define SEALBL_CHASE_Z      1375  /* a ship's labels, up, in the camera behind the ship: the name's height, over the masts */
+#define SEALBL_CHASE_SCALE  55    /* their size, % of the game's there: as from above at the start zoom */
+#define SEALBL_CHASE_STACK  42    /* px (of 480) the sighting's words go up: the name's box and pointer */
 
 extern void sub_0007F0F0(void);
 
@@ -4609,6 +4636,10 @@ static struct {
     int      ship_only;        /* this ship (+ 1) gets its label and no more */
     uint32_t ship_4C730C, ship_49C250, ship_flags, ship_xy;
     uint16_t ship_sighting;
+    int      chase;            /* a ship's label moved for the camera behind the ship:
+                                * 1 its name, 2 its sighting's words */
+    int32_t  chase_y, chase_z; /* the y and z the call had */
+    uint32_t chase_scale;      /* and the scale ([0x49C250]) */
     struct sealbl_ship ship[256];
 } g_sealbl;
 
@@ -4626,6 +4657,17 @@ static int sealbl_edge_snap(void)
     if (snap < 0)
         snap = recomp_config_bool("RECOMP_PIRATES_SEA_LABEL_EDGE_SNAP", "sea_label_edge_snap", 0);
     return snap;
+}
+
+/* The camera behind the ship, with sea_chase_labels on. */
+static int sealbl_chase(void)
+{
+    static int on = -1;
+    if (on < 0) {
+        on = recomp_config_bool("RECOMP_PIRATES_SEA_CHASE_LABELS", "sea_chase_labels", 1);
+        fprintf(stderr, "[PIRATES] sea_chase_labels = %d\n", on);
+    }
+    return on && (PM_MEM32(0x0049C298u) & 0x40u);
 }
 
 static float sealbl_float(uint32_t va)
@@ -4708,6 +4750,14 @@ static void sealbl_place(void)
     memcpy(&ny, (uint8_t *)((uintptr_t)(g_esp + 0x10u) + g_xbox_mem_offset), 4);
     xe = (double)nx * (double)S60_MEM32(0x0040EA38u);
     ye = (1.0 - (double)ny) * (double)S60_MEM32(0x0040EA3Cu);
+    if (g_sealbl.chase == 2) {              /* the sighting's words over the name */
+        int pct = g_lbl_pct;
+        int32_t up = (pct > 0 && pct < 100 && !sealbl_edge_snap())
+                   ? (SEALBL_CHASE_STACK * pct + 50) / 100 : SEALBL_CHASE_STACK;
+        y -= up;
+        ye -= up;
+        S60_MEM32(S60_MEM32(g_esp + 0x20u)) = y;
+    }
     g_sealbl.fx = g_sealbl.fy = 0.0f;
     if (!sealbl_snap()) {
         g_sealbl.fx = sealbl_part(xe, x);
@@ -4729,10 +4779,16 @@ static void sealbl_off_screen(void)
 {
     double nx, ny;
 
-    if ((g_eax & 0xFFu) != 0 || sealbl_edge_snap() ||
-        !sealbl_project(sealbl_float(g_esp), sealbl_float(g_esp + 4u),
-                        sealbl_float(g_esp + 8u), &nx, &ny))
+    if ((g_eax & 0xFFu) != 0 || sealbl_edge_snap())
         return;
+    if (!sealbl_project(sealbl_float(g_esp), sealbl_float(g_esp + 4u),
+                        sealbl_float(g_esp + 8u), &nx, &ny)) {
+        if (sealbl_chase()) {               /* behind the camera: out of sight */
+            sealbl_put(g_esp + 0x14u, -100.0f);
+            sealbl_put(g_esp + 0x10u, -100.0f);
+        }
+        return;
+    }
     sealbl_put(g_esp + 0x14u, (float)nx);
     sealbl_put(g_esp + 0x10u, (float)ny);
 }
@@ -4799,10 +4855,11 @@ static void sealbl_keep(void)
     if (!l->drawn)
         return;
     memcpy(l->text, text, n + 1);
-    l->dy = S60_MEM32(g_esp + 0x38u) - S60_MEM32(i * 0x45Cu + 0x004564C0u) / 2000;
-    l->z = S60_MEM32(g_esp + 0x3Cu);
+    l->dy = (g_sealbl.chase ? g_sealbl.chase_y : S60_MEM32(g_esp + 0x38u)) -
+            S60_MEM32(i * 0x45Cu + 0x004564C0u) / 2000;
+    l->z = g_sealbl.chase ? g_sealbl.chase_z : S60_MEM32(g_esp + 0x3Cu);
     l->colour = (uint32_t)S60_MEM32(g_esp + 0x40u);
-    l->scale = (uint32_t)S60_MEM32(0x0049C250u);
+    l->scale = g_sealbl.chase ? g_sealbl.chase_scale : (uint32_t)S60_MEM32(0x0049C250u);
     sealbl_who(i * 0x45Cu, l->who);
 }
 
@@ -4824,7 +4881,8 @@ static void sealbl_ship_begin(void)
         return;
     x = S60_MEM32(g_ebx + 0x004564BCu) / 2000;
     y = S60_MEM32(g_ebx + 0x004564C0u) / 2000;
-    if (!sealbl_reaches(x, y - 1000.0, 1000.0))
+    if (sealbl_chase() ? !sealbl_reaches(x, y, SEALBL_CHASE_Z)
+                       : !sealbl_reaches(x, y - 1000.0, 1000.0))
         return;
     g_sealbl.ship_only = (int)i + 1;
     g_sealbl.ship_4C730C = PM_MEM32(0x004C730Cu);
@@ -4872,6 +4930,36 @@ static void sealbl_ship_end(void)
     }
     PM_MEM32(0x0049C250u) = g_sealbl.ship_49C250;
     g_eax |= 0x00400000u;                    /* the name is cleared next, as it was */
+}
+
+/* A label: (name, x, y, z, colour) past the return address, and the
+ * caller's frame after them, where [esp+0x20] is the ship's number for the
+ * two ship labels (0x80387, 0x80EC9; sealbl_ship_end calls as 0x80EC9). */
+extern void sub_0007F0F0_gen(void);
+void sub_0007F0F0(void)
+{
+    volatile uint32_t *arg = (volatile uint32_t *)((uintptr_t)g_esp + g_xbox_mem_offset);
+    uint32_t ret = arg[0], i = arg[14], y, z;
+
+    if ((ret != 0x00080387u && ret != 0x00080EC9u) || i >= 256u || !sealbl_chase() ||
+        S60_MEM32(i * 0x45Cu + 0x004564BCu) / 2000 != (int32_t)arg[2]) {
+        sub_0007F0F0_gen();
+        return;
+    }
+    y = arg[3];
+    z = arg[4];
+    g_sealbl.chase = ret == 0x00080387u ? 1 : 2;
+    g_sealbl.chase_y = (int32_t)y;
+    g_sealbl.chase_z = (int32_t)z;
+    g_sealbl.chase_scale = (uint32_t)S60_MEM32(0x0049C250u);
+    S60_MEM32(0x0049C250u) = (int32_t)(((int64_t)(int32_t)g_sealbl.chase_scale * SEALBL_CHASE_SCALE + 50) / 100);
+    arg[3] = (uint32_t)(S60_MEM32(i * 0x45Cu + 0x004564C0u) / 2000);
+    arg[4] = (uint32_t)SEALBL_CHASE_Z;
+    sub_0007F0F0_gen();
+    arg[3] = y;                             /* through the pointer from entry: */
+    arg[4] = z;                             /* the call's ret moved g_esp */
+    S60_MEM32(0x0049C250u) = (int32_t)g_sealbl.chase_scale;
+    g_sealbl.chase = 0;
 }
 
 static int sealbl_guest_hook(uint32_t va)
