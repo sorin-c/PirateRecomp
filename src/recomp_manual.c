@@ -4625,7 +4625,8 @@ static void parch_move(uint32_t va)
 #define SEALBL_CHASE_Z      1375  /* a ship's labels, up, in the camera behind the ship: the name's height, over the masts */
 #define SEALBL_CHASE_SCALE  55    /* their size, % of the game's there: as from above at the start zoom */
 #define SEALBL_CHASE_STACK  42    /* px (of 480) the sighting's words go up: the name's box and pointer */
-#define SEALBL_TOWN_R       500.0 /* a town's reach about its place, world (sub_000DE5F0's) */
+#define SEALBL_TOWN_R       800.0 /* a town's reach about its place, world: its houses stand up to 765 from it */
+#define SEALBL_SMALL_R      500.0 /* and that of the smaller places after the first 0x2C (as sub_000DE5F0 has it) */
 #define SEALBL_CHASE_FIXED  22    /* of which fixed: the box's 12 around its text, the pointer and its gap 10 */
 static double g_sealbl_chase_k = 1.0;  /* the root of (the chase zoom's nearest distance / its distance now):
                                         * the size's part, and the text's in the stack, times this. By the
@@ -4754,13 +4755,13 @@ static int sealbl_town_reaches(uint32_t rec)
  * it. One past the top is ahead, and is not gone. */
 static int sealbl_town_gone(uint32_t rec)
 {
-    static const signed char at[5][2] = { { 0, 0 }, { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } };
-    double nx, ny;
+    static const signed char at[5][2] = { { 0, 0 }, { 1, 1 }, { -1, 1 }, { 1, -1 }, { -1, -1 } };
+    double nx, ny, r = rec < 0x2Cu * 16u ? SEALBL_TOWN_R : SEALBL_SMALL_R;
     int k;
 
     for (k = 0; k < 5; k++)
-        if (sealbl_project(S60_MEM32(rec + 0x0049DA00u) + at[k][0] * SEALBL_TOWN_R,
-                           S60_MEM32(rec + 0x0049DA04u) + at[k][1] * SEALBL_TOWN_R, 0.0, &nx, &ny) &&
+        if (sealbl_project(S60_MEM32(rec + 0x0049DA00u) + at[k][0] * r,
+                           S60_MEM32(rec + 0x0049DA04u) + at[k][1] * r, 0.0, &nx, &ny) &&
             nx >= 0.0 && nx <= 1.0 && ny >= 0.0)
             return 0;
     return 1;
