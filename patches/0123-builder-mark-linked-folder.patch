@@ -1,0 +1,33 @@
+diff --git a/tools/builder/src/main.rs b/tools/builder/src/main.rs
+index a3ad286..0e14cf3 100644
+--- a/tools/builder/src/main.rs
++++ b/tools/builder/src/main.rs
+@@ -563,6 +563,11 @@ fn is_save_folder(name: &std::ffi::OsStr) -> bool {
+     upper == "UDATA" || upper == "TDATA"
+ }
+ 
++/// Made beside the game folder while it links into a folder the player picked.
++/// recomplauncher.json looks for it, so RecompLauncher doesn't offer to delete
++/// that folder.
++const LINKED_MARK: &str = "linked";
++
+ /// A folder of links to the player's own copy: folders as symlinks, files as
+ /// hard links where the file system allows, symlinks where it does not. The
+ /// game's save folders are left out, so it writes into real, empty ones here
+@@ -1146,6 +1151,7 @@ fn prepare_game(source: &Path, user: &Path, fresh: bool, check: GameCheck) -> Re
+         carry_saves(&game, &partial)?;
+         write_json(&user.join("source.next.json"), &record)?;
+         publish_game(user, &record, "extracted game")?;
++        let _ = fs::remove_dir(user.join(LINKED_MARK));
+     } else {
+         if !source.join("default.xbe").is_file() {
+             return fail(format!("{} has no default.xbe: choose the folder the game's \
+@@ -1161,6 +1167,8 @@ fn prepare_game(source: &Path, user: &Path, fresh: bool, check: GameCheck) -> Re
+             return Err(e);
+         }
+         carry_saves(&game, &partial)?;
++        fs::create_dir_all(user.join(LINKED_MARK))
++            .or_else(|e| fail(format!("cannot mark the game folder as linked: {e}")))?;
+         write_json(&user.join("source.next.json"), &record)?;
+         publish_game(user, &record, "game folder")?;
+         progress("game", 1, 1, "");

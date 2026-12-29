@@ -1530,3 +1530,11 @@ Each one, with the reason it exists:
   Pirates clears the soft dark rim of the compass glass on the career battle
   HUD sheet with it, which showed as a faint ring around the battle compass
   (`pirates_texel_edit`, recomp_manual.c; `compass_halo = 1` keeps it).
+- **0123-builder-mark-linked-folder** (`tools/builder/src/main.rs`). A folder
+  the player picks is linked into the game folder, not copied, so deleting it
+  breaks the game. `recomplauncher.json` sets `keeps_copy`, and RecompLauncher
+  then offers to delete the player's copy. The builder now makes an empty
+  `linked` folder beside `game` when it lays out a picked folder, and removes
+  it when it unpacks an image. `recomplauncher.json` lists it first in
+  `folders.game`: while it is there the launcher finds nothing kept and makes
+  no offer. An image is unpacked as before and can still be deleted.

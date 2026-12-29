@@ -37,7 +37,10 @@
     { "id": "main", "format": "ini", "file": [{ "path": "{data}/5454008F/pirates.ini" }] }
   ],
   "folders": {
-    "game": [{ "path": "{data}/5454008F" }],
+    "game": [
+      { "path": "{data}/5454008F/linked", "if": "{data}/5454008F/linked" },
+      { "path": "{data}/5454008F" }
+    ],
     "logs": [{ "path": "{data}/5454008F" }]
   },
   "actions": [
